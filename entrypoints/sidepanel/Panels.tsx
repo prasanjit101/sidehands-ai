@@ -1,0 +1,311 @@
+// Secondary sidebar sections: datasets (spec §9.5.5), task grants (§10.1), page tools (§9.6, A39),
+// and the debug view (§14: technical details live only here).
+
+import { useEffect, useState } from 'react';
+import type { PanelState } from '../../lib/shared/protocol';
+import type { DatasetSummary, SessionRecord } from '../../lib/shared/types';
+import { downloadText, safeFilename, useCommand, type Send } from './client';
+
+/** Two-step destructive button: no native confirm() dialog, keyboard friendly. */
+export function ConfirmButton(props: { label: string; prompt: string; confirmLabel: string; onConfirm(): void; disabled?: boolean }) {
+  const [asking, setAsking] = useState(false);
+  if (!asking) {
+    return (
+      <button type="button" disabled={props.disabled} onClick={() => setAsking(true)}>
+        {props.label}
+      </button>
+    );
+  }
+  return (
+    <span className="confirm" role="group" aria-label={props.prompt}>
+      <span>{props.prompt}</span>
+      <button
+        type="button"
+        className="danger"
+        disabled={props.disabled}
+        onClick={() => {
+          setAsking(false);
+          props.onConfirm();
+        }}
+      >
+        {props.confirmLabel}
+      </button>
+      <button type="button" autoFocus onClick={() => setAsking(false)}>
+        Cancel
+      </button>
+    </span>
+  );
+}
+
+export function ErrorText({ error }: { error: string | null }) {
+  return error ? (
+    <p className="error" role="alert">
+      {error}
+    </p>
+  ) : null;
+}
+
+// --- Datasets --------------------------------------------------------------------------------------
+
+type Row = Record<string, unknown>;
+const PAGE = 25;
+
+// Reply data isn't typed by the protocol; these match the controller: dataset_page {rows, offset, total,
+// fields, truncated}, dataset_export {filename, mimeType, text}, diagnostics_export {json}.
+function pageRows(data: unknown): Row[] {
+  const rows = Array.isArray(data) ? data : (data as { rows?: unknown } | null)?.rows;
+  return Array.isArray(rows) ? rows.filter((r): r is Row => !!r && typeof r === 'object') : [];
+}
+
+function replyText(data: unknown, field: 'text' | 'json'): string | null {
+  if (typeof data === 'string') return data;
+  const c = (data as Record<string, unknown> | null)?.[field];
+  return typeof c === 'string' ? c : null;
+}
+
+function cell(v: unknown): string {
+  if (v === undefined) return '';
+  if (v === null || typeof v !== 'object') return String(v);
+  return JSON.stringify(v);
+}
+
+export function Datasets({ datasets, send }: { datasets: DatasetSummary[]; send: Send }) {
+  return (
+    <ul className="plain datasets">
+      {datasets.map((d) => (
+        <DatasetItem key={d.datasetId} d={d} send={send} />
+      ))}
+    </ul>
+  );
+}
+
+function DatasetItem({ d, send }: { d: DatasetSummary; send: Send }) {
+  const [open, setOpen] = useState(false);
+  const { run, busy, error, setError } = useCommand(send);
+
+  const exportAs = async (format: 'json' | 'csv') => {
+    const r = await run({ type: 'dataset_export', datasetId: d.datasetId, format });
+    if (!r.ok) return;
+    const text = replyText(r.data, 'text');
+    if (text === null) return setError('The export came back empty. Try again.');
+    downloadText(text, safeFilename(d.label, format), format === 'csv' ? 'text/csv;charset=utf-8' : 'application/json');
+  };
+
+  return (
+    <li className="dataset">
+      <div>
+        <strong className="text">{d.label}</strong>{' '}
+        <span className="muted">
+          {d.rowCount} {d.rowCount === 1 ? 'row' : 'rows'}
+          {d.truncated ? ' · partial' : ''}
+          {d.batches > 1 ? ` · ${d.batches} batches` : ''}
+        </span>
+      </div>
+      <div className="actions">
+        <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? 'Hide preview' : 'Preview'}
+        </button>
+        <button type="button" disabled={busy} onClick={() => exportAs('json')}>
+          Export JSON
+        </button>
+        <button type="button" disabled={busy} onClick={() => exportAs('csv')}>
+          Export CSV
+        </button>
+        <ConfirmButton
+          label="Delete"
+          prompt="Delete this dataset?"
+          confirmLabel="Delete"
+          disabled={busy}
+          onConfirm={() => void run({ type: 'dataset_delete', datasetId: d.datasetId })}
+        />
+      </div>
+      <ErrorText error={error} />
+      {open && <Preview d={d} send={send} />}
+    </li>
+  );
+}
+
+function Preview({ d, send }: { d: DatasetSummary; send: Send }) {
+  const [offset, setOffset] = useState(0);
+  const [rows, setRows] = useState<Row[] | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const { run, busy, error } = useCommand(send);
+
+  useEffect(() => {
+    let live = true;
+    void run({ type: 'dataset_page', datasetId: d.datasetId, offset, limit: PAGE }).then((r) => {
+      if (live && r.ok) setRows(pageRows(r.data));
+    });
+    return () => {
+      live = false;
+    };
+    // Re-read when new batches land (updatedAt), the page changes, or the user retries.
+  }, [d.datasetId, d.updatedAt, offset, attempt]);
+
+  if (error) {
+    return (
+      <div>
+        <ErrorText error={error} />
+        <button type="button" disabled={busy} onClick={() => setAttempt(attempt + 1)}>
+          Retry
+        </button>
+      </div>
+    );
+  }
+  if (!rows) return <p className="muted">Loading…</p>;
+  const fields = d.fields.length ? d.fields : [...new Set(rows.flatMap((r) => Object.keys(r)))];
+  const end = offset + rows.length;
+  return (
+    <div>
+      <div className="table-wrap" tabIndex={0} role="region" aria-label={`Preview of ${d.label}`}>
+        <table>
+          <thead>
+            <tr>
+              {fields.map((f) => (
+                <th key={f} scope="col">
+                  {f}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r, i) => (
+              <tr key={offset + i}>
+                {fields.map((f) => (
+                  <td key={f} className={r[f] === undefined ? 'missing' : undefined}>
+                    {cell(r[f])}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="actions">
+        <button type="button" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - PAGE))}>
+          Previous
+        </button>
+        <span className="muted">
+          {rows.length ? `Rows ${offset + 1}–${end} of ${d.rowCount}` : 'No rows'}
+        </span>
+        <button type="button" disabled={end >= d.rowCount || rows.length < PAGE} onClick={() => setOffset(offset + PAGE)}>
+          Next
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// --- Grants (spec §10.1) ---------------------------------------------------------------------------
+
+export function Grants({ session, send }: { session: SessionRecord; send: Send }) {
+  const { run, busy, error } = useCommand(send);
+  if (!session.grants.length) return null;
+  return (
+    <section className="card" aria-labelledby="grants-h">
+      <h2 id="grants-h">Allowed for this task</h2>
+      <ul className="plain">
+        {session.grants.map((g) => (
+          <li key={g.grantId} className="grant">
+            <div>
+              <div className="text">
+                {g.kind === 'webmcp' ? `Page tool “${g.toolName ?? ''}”` : 'Action scripts that only change UI state or form values'}
+              </div>
+              <div className="muted">{g.origin}</div>
+            </div>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void run({ type: 'revoke_grant', sessionId: session.sessionId, grantId: g.grantId })}
+            >
+              Revoke
+            </button>
+          </li>
+        ))}
+      </ul>
+      <ErrorText error={error} />
+    </section>
+  );
+}
+
+// --- Page tools (spec §9.6, §14, A39) --------------------------------------------------------------
+
+export function PageTools({ session }: { session: SessionRecord }) {
+  if (!session.task) return null; // nothing detected before the first observation
+  if (!session.webmcp.available) {
+    return <p className="muted">Page tools (WebMCP) aren't available here, so the agent uses the page's regular controls.</p>;
+  }
+  const n = session.pageTools.length;
+  if (!n) return null;
+  return (
+    <details className="page-tools">
+      <summary>
+        This page offers {n} {n === 1 ? 'tool' : 'tools'}
+      </summary>
+      <ul>
+        {session.pageTools.map((t) => (
+          <li key={`${t.frameId}:${t.name}`} className="text">
+            {t.name}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+// --- Debug (spec §14, §15) -------------------------------------------------------------------------
+
+export function Debug({ state, connected, send }: { state: PanelState; connected: boolean; send: Send }) {
+  const { run, busy, error } = useCommand(send);
+  const s = state.session;
+  const exportDiagnostics = async () => {
+    const r = await run({ type: 'diagnostics_export' });
+    if (!r.ok) return;
+    const text = replyText(r.data, 'json') ?? JSON.stringify(r.data ?? null, null, 2);
+    downloadText(text, `gentic-diagnostics-${new Date().toISOString().replace(/[:.]/g, '-')}.json`, 'application/json');
+  };
+  return (
+    <>
+      <dl className="facts">
+        <dt>Tab ID</dt>
+        <dd>{state.tabId}</dd>
+        <dt>Connection</dt>
+        <dd>{connected ? 'Connected' : 'Reconnecting'}</dd>
+        {s && (
+          <>
+            <dt>Session</dt>
+            <dd className="mono">{s.sessionId}</dd>
+            <dt>Run</dt>
+            <dd className="mono">
+              {s.currentRunId ?? '—'} (generation {s.generation})
+            </dd>
+            <dt>Engine</dt>
+            <dd>
+              {s.engineId} {s.engineVersion}
+            </dd>
+            <dt>Model</dt>
+            <dd className="mono">{s.modelId}</dd>
+            <dt>Usage</dt>
+            <dd>
+              {s.usage.modelRequests} model requests, {s.usage.actions} actions, {s.usage.inputTokens} in /{' '}
+              {s.usage.outputTokens} out tokens
+            </dd>
+            <dt>WebMCP</dt>
+            <dd>{s.webmcp.available ? `available (${s.webmcp.apiShape ?? 'unknown API'})` : 'unavailable'}</dd>
+          </>
+        )}
+        {state.environmentError && (
+          <>
+            <dt>Environment</dt>
+            <dd className="text">{state.environmentError}</dd>
+          </>
+        )}
+      </dl>
+      <button type="button" disabled={busy} onClick={exportDiagnostics}>
+        Export diagnostics
+      </button>
+      <p className="muted">Diagnostics are redacted: no key, field values, or page text.</p>
+      <ErrorText error={error} />
+    </>
+  );
+}

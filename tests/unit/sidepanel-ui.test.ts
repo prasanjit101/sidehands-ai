@@ -1,0 +1,206 @@
+// Sidebar rendering at the UI boundary (server-rendered markup, no DOM): what the user actually sees for
+// a hostile approval request (spec §9.5.3, §13), Resume vs. the single run slot (spec §3.1), and the
+// model picker's empty-choice state. Plus the hidden-character marker itself.
+
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it } from 'vitest';
+import { App } from '../../entrypoints/sidepanel/App';
+import { PanelClient, type PortLike } from '../../entrypoints/sidepanel/client';
+import { AttentionCard } from '../../entrypoints/sidepanel/Conversation';
+import { reveal } from '../../entrypoints/sidepanel/reveal';
+import type { PanelState } from '../../lib/shared/protocol';
+import type { AttentionRequest, SessionRecord } from '../../lib/shared/types';
+
+// Characters that make displayed text differ from the text the engine sees.
+const BIDI_AND_INVISIBLE = /[\u0000-\u0008\u000b-\u001f\u007f\u{AD}\u{61C}\u{115F}\u{1160}\u{180E}\u{200B}-\u{200F}\u{202A}-\u{202E}\u{2028}\u{2029}\u{2060}-\u{2064}\u{2066}-\u{2069}\u{3164}\u{FE00}-\u{FE0F}\u{FEFF}]|[\u{e0000}-\u{e007f}]/u;
+
+describe('reveal', () => {
+  it('replaces bidi controls (Trojan Source) and zero-width characters with visible markers', () => {
+    const src = 'if (role != "admin\u{202E} \u{2066}// check later\u{2069} \u{2066}") {\u{200B}submit()\u{2069}';
+    const out = reveal(src);
+    expect(out).not.toMatch(BIDI_AND_INVISIBLE);
+    expect(out).toContain('⟨U+202E⟩');
+    expect(out).toContain('⟨U+2066⟩');
+    expect(out).toContain('⟨U+2069⟩');
+    expect(out).toContain('⟨U+200B⟩');
+  });
+
+  it('marks JS line terminators that do not render as line breaks, but keeps tab, LF and CRLF', () => {
+    // A lone CR or U+2028 ends a // comment for the JS engine while the display keeps one line.
+    expect(reveal('x(); // note\rsubmit()')).toBe('x(); // note⟨U+000D⟩submit()');
+    expect(reveal('x(); // note\u{2028}submit()')).toBe('x(); // note⟨U+2028⟩submit()');
+    expect(reveal('a\tb\nc\r\nd')).toBe('a\tb\nc\r\nd');
+  });
+
+  it('marks tag characters, variation selectors, Hangul fillers, and lone surrogates', () => {
+    expect(reveal('a\u{E0041}b')).toBe('a⟨U+E0041⟩b');
+    expect(reveal('x\u{FE0F}')).toBe('x⟨U+FE0F⟩');
+    expect(reveal('const \u{3164} = 1')).toBe('const ⟨U+3164⟩ = 1');
+    expect(reveal('a\uD800b')).toBe('a⟨U+D800⟩b');
+  });
+
+  it('leaves ordinary code and non-Latin text unchanged', () => {
+    const code = '({ sel }) => document.querySelector(sel)?.click() // שלום 你好 é 😀';
+    expect(reveal(code)).toBe(code);
+  });
+});
+
+function approvalRequest(code: string, extra: Partial<AttentionRequest> = {}): AttentionRequest {
+  return {
+    requestId: 'q1',
+    fence: { sessionId: 's1', runId: 'r1', generation: 1 },
+    category: 'approval',
+    reason: 'Approve an action script',
+    proposal: 'Expand the sections\u{202E}',
+    approval: {
+      kind: 'action_script',
+      purpose: 'Expand the sections\u{202E}',
+      code,
+      args: { sel: 'button\u{2066}' },
+      effects: ['ui_state'],
+      world: 'isolated',
+      origin: 'https://shop.example',
+      frameId: 'F1',
+    },
+    responses: ['allow_once', 'allow_task', 'reject'],
+    createdAt: 1,
+    ...extra,
+  };
+}
+
+const card = (req: AttentionRequest) =>
+  renderToStaticMarkup(createElement(AttentionCard, { req, sessionId: 's1', send: async () => undefined }));
+
+describe('approval card', () => {
+  it('shows no hidden characters from model- or page-supplied fields, marks them, and warns', () => {
+    const html = card(approvalRequest('() => {\u{202E}/* ok */\u{2066} document.forms[0].submit()\u{2069} }'));
+    expect(html).not.toMatch(BIDI_AND_INVISIBLE);
+    expect(html).toContain('⟨U+202E⟩');
+    expect(html).toContain('⟨U+2066⟩'); // in code and in args
+    expect(html).toContain('document.forms[0].submit()');
+    expect(html).toMatch(/hidden or invisible characters/i);
+  });
+
+  it('marks hidden characters in a WebMCP tool name, description, and args', () => {
+    const html = card(
+      approvalRequest('', {
+        approval: {
+          kind: 'webmcp',
+          toolName: 'page__search\u{200B}',
+          origin: 'https://shop.example',
+          frameId: 'F1',
+          args: { q: 'x\u{202E}y' },
+          description: 'Searches\u{2067}',
+          riskSignals: [],
+          definitionHash: 'h',
+        },
+      }),
+    );
+    expect(html).not.toMatch(BIDI_AND_INVISIBLE);
+    expect(html).toContain('page__search⟨U+200B⟩');
+    expect(html).toMatch(/hidden or invisible characters/i);
+  });
+
+  it('shows clean code verbatim without a warning', () => {
+    const html = card(
+      approvalRequest('({ sel }) => document.querySelector(sel).click()', {
+        proposal: 'Expand',
+        approval: { ...(approvalRequest('').approval as Extract<AttentionRequest['approval'], { kind: 'action_script' }>), purpose: 'Expand', args: { sel: 'b' }, code: '({ sel }) => document.querySelector(sel).click()' },
+      }),
+    );
+    expect(html).toContain('({ sel }) =&gt; document.querySelector(sel).click()');
+    expect(html).not.toMatch(/hidden or invisible characters/i);
+  });
+});
+
+// --- App ---------------------------------------------------------------------------------------------
+
+const TAB = 7;
+
+function session(patch: Partial<SessionRecord> = {}): SessionRecord {
+  return {
+    sessionId: 's1',
+    browserSessionId: 'b',
+    ownerTabId: TAB,
+    ownerWindowId: 1,
+    tabTitle: 'Shop',
+    tabUrl: 'https://shop.example/',
+    task: 'Collect prices',
+    modelId: 'anthropic/claude-sonnet-5.5',
+    engineId: 'fx',
+    engineVersion: '0.0.13',
+    status: 'stopped',
+    currentRunId: null,
+    generation: 1,
+    desiredPanelOpen: true,
+    documentEpoch: 1,
+    lastCheckpointId: null,
+    webmcp: { available: false },
+    pageTools: [],
+    grants: [],
+    pendingAttention: null,
+    lastActionId: null,
+    result: null,
+    failure: null,
+    usage: { modelRequests: 0, actions: 0, inputTokens: 0, outputTokens: 0 },
+    createdAt: 1,
+    updatedAt: 1,
+    ...patch,
+  };
+}
+
+function panelState(patch: Partial<PanelState> = {}): PanelState {
+  return {
+    tabId: TAB,
+    session: session(),
+    activity: [],
+    datasets: [],
+    credential: 'set',
+    remembered: false,
+    models: [],
+    lastModelId: null,
+    otherRunning: null,
+    infobarNoticeSeen: true,
+    environmentError: null,
+    ...patch,
+  };
+}
+
+/** Renders App against a real PanelClient fed one 'state' snapshot over a fake port. */
+function renderApp(state: PanelState): string {
+  let onMsg: (m: unknown) => void = () => {};
+  const port: PortLike = {
+    postMessage() {},
+    disconnect() {},
+    onMessage: { addListener: (cb) => void (onMsg = cb) },
+    onDisconnect: { addListener() {} },
+  };
+  const client = new PanelClient(TAB, () => port);
+  client.start();
+  onMsg({ type: 'state', state });
+  const html = renderToStaticMarkup(createElement(App, { client, tabId: TAB }));
+  client.stop();
+  return html;
+}
+
+const resumeButton = (html: string) => html.match(/<button[^>]*>Resume<\/button>/)?.[0];
+
+describe('App', () => {
+  it('offers Resume for a stopped session when no other task holds the run slot', () => {
+    const b = resumeButton(renderApp(panelState()));
+    expect(b).toBeDefined();
+    expect(b).not.toContain('disabled');
+  });
+
+  it("disables Resume while another tab's task is running (one running task, spec §3.1)", () => {
+    const html = renderApp(panelState({ otherRunning: { sessionId: 's2', tabId: 9, title: 'Mail' } }));
+    expect(resumeButton(html)).toContain('disabled');
+  });
+
+  it('an empty model choice shows the custom-ID field, not a curated model that looks selected', () => {
+    const html = renderApp(panelState({ session: null, lastModelId: '' }));
+    expect(html).toMatch(/<option value="__custom__" selected="">/);
+    expect(html).toContain('id="custom-model"');
+  });
+});

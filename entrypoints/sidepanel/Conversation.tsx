@@ -1,0 +1,385 @@
+// Conversation/activity log and the attention card (spec §3.5, §10, §14). Every model or page string is
+// rendered as React text (never as HTML): it is untrusted (spec §13).
+
+import { useEffect, useRef, useState } from 'react';
+import type {
+  ActivityEntry,
+  ApprovalDetail,
+  AttentionCategory,
+  AttentionRequest,
+  AttentionResponseKind,
+  DatasetSummary,
+  ScriptEffect,
+} from '../../lib/shared/types';
+import { useCommand, type Send } from './client';
+import { ErrorText } from './Panels';
+import { hasHidden, reveal } from './reveal';
+
+// --- Activity --------------------------------------------------------------------------------------
+
+type ToolEntry = Extract<ActivityEntry, { kind: 'tool' }>;
+
+export function ActivityLog({ entries, datasets }: { entries: ActivityEntry[]; datasets: DatasetSummary[] }) {
+  // Follow new entries only while the reader is already at the bottom of the page.
+  const atBottom = useRef(true);
+  useEffect(() => {
+    const onScroll = () => {
+      atBottom.current = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 48;
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+  const lastEntry = entries[entries.length - 1];
+  useEffect(() => {
+    if (atBottom.current) window.scrollTo({ top: document.documentElement.scrollHeight });
+  }, [entries.length, lastEntry]);
+
+  if (!entries.length) return null;
+  // No live region here: streamed text must not be announced token by token (spec §14).
+  return (
+    <ol className="log" aria-label="Conversation and activity">
+      {entries.map((e) => (
+        <li key={e.id} className={`entry kind-${e.kind}`}>
+          <Entry e={e} datasets={datasets} />
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function Entry({ e, datasets }: { e: ActivityEntry; datasets: DatasetSummary[] }) {
+  switch (e.kind) {
+    case 'user':
+      return (
+        <>
+          <div className="who">{e.steering ? 'You · steering' : 'You'}</div>
+          <p className="text">{e.text}</p>
+        </>
+      );
+    case 'assistant':
+      return (
+        <>
+          <div className="who">Agent</div>
+          <p className="text">{e.text}</p>
+        </>
+      );
+    case 'tool':
+      return <ToolRow e={e} datasets={datasets} />;
+    case 'status':
+      return <p className="text muted">{e.text}</p>;
+    case 'error':
+      return (
+        <>
+          <p className="text">{e.text}</p>
+          {e.action && <p className="text next">Next: {e.action}</p>}
+        </>
+      );
+    case 'result':
+      return <Result text={e.text} evidence={e.evidence} />;
+  }
+}
+
+export function Result({ text, evidence }: { text: string; evidence?: string }) {
+  return (
+    <>
+      <div className="who">Result</div>
+      <p className="text">{text}</p>
+      {evidence && (
+        <>
+          <div className="label">Evidence</div>
+          <p className="text">{evidence}</p>
+        </>
+      )}
+    </>
+  );
+}
+
+const TOOL_STATUS: Record<string, string> = { running: 'running', success: 'done' };
+
+function ToolRow({ e, datasets }: { e: ToolEntry; datasets: DatasetSummary[] }) {
+  const status = TOOL_STATUS[e.status] ?? e.status.replace(/_/g, ' ');
+  const dataset = e.datasetId ? datasets.find((d) => d.datasetId === e.datasetId) : undefined;
+  return (
+    <details className="tool">
+      <summary>
+        <span className="mono">{e.tool}</span> <span className={`chip ${e.status}`}>{status}</span>{' '}
+        <span className="text">{e.summary}</span>
+      </summary>
+      <dl className="facts">
+        {e.script && (
+          <>
+            <dt>Mode</dt>
+            <dd>{e.script.mode === 'extract' ? 'Extract (read-only)' : 'Action (changes the page)'}</dd>
+            <dt>Purpose</dt>
+            <dd className="text">{reveal(e.script.purpose)}</dd>
+            {e.script.world && (
+              <>
+                <dt>World</dt>
+                <dd>{e.script.world === 'page' ? 'Page world' : 'Isolated world'}</dd>
+              </>
+            )}
+          </>
+        )}
+        {e.datasetId && (
+          <>
+            <dt>Dataset</dt>
+            <dd className="text">{dataset ? `${dataset.label} (${dataset.rowCount} rows)` : 'Deleted'}</dd>
+          </>
+        )}
+      </dl>
+      {e.script && (
+        <pre className="code" tabIndex={0} aria-label="Script source">
+          {reveal(e.script.code)}
+        </pre>
+      )}
+    </details>
+  );
+}
+
+// --- Attention card (spec §10, §9.5.3, §9.6.5) -----------------------------------------------------
+
+const CATEGORY: Record<AttentionCategory, string> = {
+  approval: 'Approval needed',
+  information: 'Information needed',
+  manual_step: 'Your action is needed on the page',
+  dialog: 'The page is asking',
+  foreground: 'The page needs to be in front',
+  sidebar_closed: 'Paused: the sidebar was closed',
+  user_navigation: 'The tab was navigated',
+  uncertain_outcome: 'The outcome is uncertain',
+  popup: 'The page opened a new tab or window',
+  debugger: 'The browser connection was lost',
+  recovery: 'Recovery needed',
+};
+
+const EFFECT: Record<ScriptEffect, string> = {
+  ui_state: 'UI state',
+  form_values: 'form values',
+  submit: 'submits a form',
+  navigate: 'navigates',
+  network: 'network requests',
+  destructive: 'destructive',
+};
+
+// provide_info is rendered with its text field; everything else is a plain button, in this order.
+const BUTTONS: AttentionResponseKind[] = [
+  'allow_once',
+  'allow_task',
+  'completed',
+  'dialog_accept',
+  'dialog_dismiss',
+  'resume',
+  'reject',
+  'stop',
+];
+
+function buttonLabel(r: AttentionResponseKind, req: AttentionRequest): string {
+  const leave = req.dialog?.dialogType === 'beforeunload';
+  switch (r) {
+    case 'allow_once':
+      return 'Allow once';
+    case 'allow_task':
+      return 'Allow this tool for this task';
+    case 'completed':
+      return 'I’ve completed this step';
+    case 'dialog_accept':
+      return leave ? 'Leave page' : 'Accept';
+    case 'dialog_dismiss':
+      return leave ? 'Stay on page' : 'Dismiss';
+    case 'resume':
+      return 'Resume';
+    case 'reject':
+      return 'Reject';
+    case 'stop':
+      return 'Stop task';
+    case 'provide_info':
+      return 'Send answer';
+  }
+}
+
+function json(v: unknown): string {
+  return v === undefined ? '(none)' : (JSON.stringify(v, null, 2) ?? String(v));
+}
+
+/** Risk signals are fixed-vocabulary strings ("annotation: …", "<source>: <word>", webmcp.md). */
+function riskText(s: string): string {
+  const [source, word] = s.split(': ');
+  if (!word) return s;
+  if (source === 'annotation') return `The page marks this tool as ${word}`;
+  if (source === 'purpose') return `The agent’s purpose mentions “${word}”`;
+  return `The tool’s ${source} mentions “${word}”`;
+}
+
+/** Keyed by requestId, so a new request resets the local state. */
+export function AttentionCard({ req, sessionId, send }: { req: AttentionRequest; sessionId: string; send: Send }) {
+  // Buttons stay disabled after a response until the state replaces this request (no duplicates).
+  const [sent, setSent] = useState(false);
+  const [text, setText] = useState(req.dialog?.defaultPrompt ?? '');
+  const { run, error } = useCommand(send);
+  const has = (r: AttentionResponseKind) => req.responses.includes(r);
+  const isPrompt = req.dialog?.dialogType === 'prompt';
+  const a = req.approval;
+  const hidden = hasHidden(
+    req.reason,
+    req.proposal,
+    req.evidence,
+    req.dialog?.message,
+    ...(a?.kind === 'action_script'
+      ? [a.purpose, a.code, json(a.args), a.worldReason]
+      : a
+        ? [a.toolName, a.description, json(a.args)]
+        : []),
+  );
+
+  const respond = async (response: AttentionResponseKind) => {
+    if (sent) return;
+    setSent(true);
+    const withText = response === 'provide_info' || (response === 'dialog_accept' && isPrompt) ? text : undefined;
+    const r = await run({
+      type: 'respond',
+      sessionId,
+      requestId: req.requestId,
+      generation: req.fence.generation,
+      response,
+      text: withText,
+    });
+    if (!r.ok) setSent(false);
+  };
+
+  return (
+    <section className="card attention" aria-labelledby="att-h">
+      <h2 id="att-h">{CATEGORY[req.category] ?? 'Needs your attention'}</h2>
+      <p className="text">{reveal(req.reason)}</p>
+      {hidden && (
+        <div className="warn" role="note">
+          <strong>This request contains hidden or invisible characters</strong>, shown as ⟨U+…⟩. They can make
+          code or text look different from what actually runs. Reject it unless you expected them.
+        </div>
+      )}
+      {req.proposal && (
+        <>
+          <div className="label">Proposed</div>
+          <p className="text">{reveal(req.proposal)}</p>
+        </>
+      )}
+      {a && <ApprovalDetails a={a} />}
+      {req.dialog && (
+        <>
+          <div className="label">Message from {req.dialog.url}</div>
+          <p className="text untrusted">{reveal(req.dialog.message)}</p>
+        </>
+      )}
+      {req.evidence && (
+        <>
+          <div className="label">Evidence</div>
+          <p className="text">{reveal(req.evidence)}</p>
+        </>
+      )}
+      {(has('provide_info') || (isPrompt && has('dialog_accept'))) && (
+        <>
+          <label htmlFor="att-text">{isPrompt ? 'Text to enter' : 'Your answer'}</label>
+          {isPrompt ? (
+            <input id="att-text" value={text} onChange={(e) => setText(e.target.value)} disabled={sent} />
+          ) : (
+            <textarea id="att-text" rows={3} value={text} onChange={(e) => setText(e.target.value)} disabled={sent} />
+          )}
+        </>
+      )}
+      <div className="actions">
+        {has('provide_info') && (
+          <button type="button" className="primary" disabled={sent || !text.trim()} onClick={() => respond('provide_info')}>
+            {buttonLabel('provide_info', req)}
+          </button>
+        )}
+        {BUTTONS.filter(has).map((r) => (
+          <button
+            key={r}
+            type="button"
+            className={r === 'allow_once' || r === 'completed' || r === 'resume' ? 'primary' : r === 'stop' || r === 'reject' ? 'danger' : undefined}
+            disabled={sent}
+            onClick={() => respond(r)}
+          >
+            {buttonLabel(r, req)}
+          </button>
+        ))}
+      </div>
+      <ErrorText error={error} />
+    </section>
+  );
+}
+
+function ApprovalDetails({ a }: { a: ApprovalDetail }) {
+  if (a.kind === 'action_script') {
+    return (
+      <>
+        <dl className="facts">
+          <dt>Purpose</dt>
+          <dd className="text">{reveal(a.purpose)}</dd>
+          <dt>World</dt>
+          <dd>{a.world === 'page' ? <strong className="warn-text">Page world</strong> : 'Isolated world'}</dd>
+          <dt>Effects</dt>
+          <dd>{a.effects.length ? a.effects.map((x) => EFFECT[x] ?? x).join(', ') : 'none declared'}</dd>
+          <dt>Origin</dt>
+          <dd className="text">{a.origin}</dd>
+          <dt>Frame</dt>
+          <dd className="mono">{a.frameId}</dd>
+        </dl>
+        {a.world === 'page' && (
+          <div className="warn" role="note">
+            <strong>Runs in the page’s own JavaScript.</strong> The page can see and tamper with this script, and its
+            result can’t be trusted. A task-wide allowance never covers page-world scripts.
+            {a.worldReason && (
+              <>
+                {' '}
+                Reason given: <span className="text">{reveal(a.worldReason)}</span>
+              </>
+            )}
+          </div>
+        )}
+        <p className="muted">
+          Effects are declared by the agent, not verified. Navigation, network requests, or dialogs during the run stop it
+          for your review.
+        </p>
+        {/* Full height and wrapped: nothing that runs may sit outside the visible card (spec §9.5.3). */}
+        <div className="label">Arguments</div>
+        <pre className="code full" tabIndex={0} aria-label="Script arguments">
+          {reveal(json(a.args))}
+        </pre>
+        <div className="label">Full source</div>
+        <pre className="code full" tabIndex={0} aria-label="Script source">
+          {reveal(a.code)}
+        </pre>
+      </>
+    );
+  }
+  return (
+    <>
+      <dl className="facts">
+        <dt>Page tool</dt>
+        <dd className="text">{reveal(a.toolName)}</dd>
+        <dt>Origin</dt>
+        <dd className="text">{a.origin}</dd>
+        <dt>Frame</dt>
+        <dd className="mono">{a.frameId}</dd>
+      </dl>
+      <div className="label">Arguments</div>
+      <pre className="code full" tabIndex={0} aria-label="Tool arguments">
+        {reveal(json(a.args))}
+      </pre>
+      <div className="label">
+        Page’s description <span className="tag warn-text">untrusted: written by the page</span>
+      </div>
+      <p className="text untrusted">{reveal(a.description)}</p>
+      {a.riskSignals.length > 0 && (
+        <>
+          <div className="label">Why this needs approval</div>
+          <ul>
+            {a.riskSignals.map((s) => (
+              <li key={s}>{riskText(s)}</li>
+            ))}
+          </ul>
+        </>
+      )}
+    </>
+  );
+}

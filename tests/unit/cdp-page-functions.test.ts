@@ -1,0 +1,330 @@
+import { describe, expect, test } from 'vitest';
+import { click, fill, scroll } from '../../lib/cdp/actions';
+import { extractContent, RefRegistry } from '../../lib/cdp/snapshot';
+import type { TabTarget } from '../../lib/cdp/target';
+
+// The security checks for secrets, new tabs, and fill verification live in page-side function strings that the
+// driver sends with Runtime.callFunctionOn/evaluate. These tests run those real strings against small DOM stand-ins
+// instead of canned answers. Tests may compile code; extension contexts never do (MV3 CSP).
+
+class FakeEvent {
+  constructor(
+    public type: string,
+    public init: Record<string, unknown> = {},
+  ) {}
+}
+
+class El {
+  nodeType = 1;
+  isConnected = true;
+  isContentEditable = false;
+  readOnly = false;
+  maxLength = -1;
+  /** Simulates a framework that drops typed input. */
+  swallow = false;
+  parentElement: El | null = null;
+  children: El[] = [];
+  events: string[] = [];
+  ownerDocument!: FakeDoc;
+  style = { overflowX: 'visible', overflowY: 'visible' };
+  scrollTop = 0;
+  scrollLeft = 0;
+  scrollHeight = 0;
+  clientHeight = 0;
+  scrollWidth = 0;
+  clientWidth = 0;
+  validationMessage = '';
+  private stored = '';
+  constructor(
+    public nodeName: string,
+    public attrs: Record<string, string> = {},
+    ...kids: El[]
+  ) {
+    for (const k of kids) {
+      k.parentElement = this;
+      this.children.push(k);
+    }
+  }
+  get id() {
+    return this.attrs.id ?? '';
+  }
+  get type() {
+    const t = (this.attrs.type ?? '').toLowerCase();
+    return this.nodeName === 'BUTTON' ? t || 'submit' : this.nodeName === 'INPUT' ? t || 'text' : t;
+  }
+  get value() {
+    return this.stored;
+  }
+  set value(v: string) {
+    this.stored = String(v);
+  }
+  get parentNode() {
+    return this.parentElement;
+  }
+  get form(): El | null {
+    let p = this.parentElement;
+    while (p && p.nodeName !== 'FORM') p = p.parentElement;
+    return p;
+  }
+  get href() {
+    return this.attrs.href ? new URL(this.attrs.href, 'https://shop.test/').href : '';
+  }
+  get validity() {
+    return { valid: true };
+  }
+  get innerText(): string {
+    return this.attrs.text ?? this.children.map((c): string => c.innerText).join('\n');
+  }
+  getAttribute(n: string) {
+    return n in this.attrs ? this.attrs[n]! : null;
+  }
+  hasAttribute(n: string) {
+    return n in this.attrs;
+  }
+  matches(sel: string): boolean {
+    if (sel === ':disabled') return 'disabled' in this.attrs;
+    return sel.split(',').some((s) => {
+      const m = /^([a-z]+)(?:\[([a-z]+)\])?$/i.exec(s.trim());
+      if (!m) throw new Error(`stand-in does not support selector ${s}`);
+      return this.nodeName === m[1]!.toUpperCase() && (!m[2] || this.hasAttribute(m[2]));
+    });
+  }
+  closest(sel: string) {
+    for (let e: El | null = this; e; e = e.parentElement) if (e.matches(sel)) return e;
+    return null;
+  }
+  dispatchEvent(e: FakeEvent) {
+    this.events.push(e.type);
+    return true;
+  }
+  setSelectionRange() {}
+  checkVisibility() {
+    return true;
+  }
+  getClientRects() {
+    return [{}];
+  }
+  scrollBy(o: { top?: number; left?: number }) {
+    this.scrollTop = Math.min(Math.max(this.scrollTop + (o.top ?? 0), 0), Math.max(0, this.scrollHeight - this.clientHeight));
+  }
+}
+
+class FakeDoc {
+  nodeType = 9;
+  documentElement = new El('HTML');
+  body = new El('BODY');
+  /** What elementFromPoint returns. */
+  hit: El | null = null;
+  defaultView = { innerWidth: 1280, innerHeight: 800, getComputedStyle: (e: El) => e.style };
+  constructor(...kids: El[]) {
+    this.documentElement.children.push(this.body);
+    this.body.parentElement = this.documentElement;
+    for (const k of kids) {
+      k.parentElement = this.body;
+      this.body.children.push(k);
+    }
+    for (const e of this.all()) e.ownerDocument = this;
+  }
+  get scrollingElement() {
+    return this.documentElement;
+  }
+  all(): El[] {
+    const out: El[] = [];
+    const walk = (e: El) => (out.push(e), e.children.forEach(walk));
+    walk(this.documentElement);
+    return out;
+  }
+  querySelector(sel: string) {
+    return this.all().find((e) => e.matches(sel)) ?? null;
+  }
+  getElementsByName(n: string) {
+    return this.all().filter((e) => e.getAttribute('name') === n);
+  }
+  elementFromPoint() {
+    return this.hit;
+  }
+}
+
+const compile = (src: string, doc: FakeDoc) =>
+  new Function('HTMLInputElement', 'HTMLTextAreaElement', 'InputEvent', 'Event', 'document', `return (${src});`)(El, El, FakeEvent, FakeEvent, doc);
+const byValue = (v: unknown) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+
+/** A tab whose page functions really run against `doc`. `nodes` maps backendNodeId to elements. */
+function pageTab(doc: FakeDoc, nodes: Record<number, El>) {
+  const objects = new Map<string, unknown>();
+  const mouse: string[] = [];
+  let focused: El | null = null;
+  const handle = (v: unknown) => {
+    const id = `o${objects.size + 1}`;
+    objects.set(id, v);
+    return id;
+  };
+  const t: TabTarget = {
+    tabId: 3,
+    attached: true,
+    documentEpoch: 1,
+    mainFrameId: 'MAIN',
+    url: 'https://shop.test/',
+    async send(method: string, p: any = {}): Promise<any> {
+      switch (method) {
+        case 'DOM.resolveNode':
+          return { object: { objectId: handle(nodes[p.backendNodeId]) } };
+        case 'Runtime.callFunctionOn':
+          try {
+            const v = compile(p.functionDeclaration, doc).apply(objects.get(p.objectId), (p.arguments ?? []).map((a: { value: unknown }) => a.value));
+            return { result: p.returnByValue === false ? (v ? { objectId: handle(v) } : {}) : { value: byValue(v) } };
+          } catch (e) {
+            return { exceptionDetails: { text: String(e) } };
+          }
+        case 'Runtime.evaluate':
+          return { result: { value: byValue(compile(p.expression, doc)) } };
+        case 'DOM.focus':
+          focused = (p.objectId ? objects.get(p.objectId) : nodes[p.backendNodeId]) as El;
+          return {};
+        case 'Input.insertText':
+          if (focused && !focused.swallow) {
+            const v = focused.value + p.text;
+            focused.value = focused.maxLength >= 0 ? v.slice(0, focused.maxLength) : v;
+          }
+          return {};
+        case 'Input.dispatchMouseEvent':
+          mouse.push(p.type);
+          return {};
+        case 'DOM.getContentQuads':
+          return { quads: [[100, 100, 200, 100, 200, 140, 100, 140]] };
+        case 'Page.getLayoutMetrics':
+          return { cssLayoutViewport: { clientWidth: 1280, clientHeight: 800 } };
+        default:
+          return {};
+      }
+    },
+    on: () => () => {},
+    detach: async () => {},
+    handleDialog: async () => {},
+    expectNavigation: () => {},
+    consoleEntries: () => [],
+  };
+  const refs = new RefRegistry();
+  refs.sync(1);
+  const ref = (backendNodeId: number, role: string, name: string) => refs.assign({ backendNodeId, frameId: 'MAIN', epoch: 1, snapshotId: 's1', role, name });
+  return { t, refs, ref, mouse };
+}
+const live = () => new AbortController().signal;
+
+describe('secret fields, decided by the page-side check', () => {
+  test.each([
+    ['a password', { type: 'password', name: 'pw' }],
+    ['a card number', { autocomplete: 'cc-number', name: 'c1' }],
+    ['an API key', { name: 'api_key' }],
+    ['a token id', { id: 'session-token' }],
+  ])('fill never echoes %s value, even when the page alters it', async (_, attrs) => {
+    const field = new El('INPUT', attrs);
+    field.maxLength = 4; // the page keeps "s3cr"
+    const tab = pageTab(new FakeDoc(field), { 5: field });
+    const out = await fill(tab.t, tab.refs, { ref: tab.ref(5, 'textbox', 'Secret'), value: 's3cret-pass' }, live());
+    expect(out).toMatchObject({ status: 'uncertain', evidence: 'the field holds 4 chars' });
+    expect(JSON.stringify(out)).not.toMatch(/s3cr/);
+  });
+
+  test('extract hides secret field values and shows ordinary ones', async () => {
+    const pw = new El('INPUT', { type: 'password', name: 'pw' });
+    const email = new El('INPUT', { type: 'email', name: 'email' });
+    pw.value = 'hunter2';
+    email.value = 'a@b.co';
+    const tab = pageTab(new FakeDoc(pw, email), { 1: pw, 2: email });
+    expect(await extractContent(tab.t, tab.refs, { ref: tab.ref(1, 'textbox', 'Password') })).toMatchObject({ data: { text: '[value hidden]' } });
+    expect(await extractContent(tab.t, tab.refs, { ref: tab.ref(2, 'textbox', 'Email') })).toMatchObject({ data: { text: 'a@b.co' } });
+  });
+});
+
+describe('fill verification', () => {
+  test('a value the page constrained (maxlength, mask) is reported, not forced through the setter (regression)', async () => {
+    const field = new El('INPUT', { type: 'text', name: 'nickname' });
+    field.maxLength = 3;
+    const tab = pageTab(new FakeDoc(field), { 5: field });
+    const out = await fill(tab.t, tab.refs, { ref: tab.ref(5, 'textbox', 'Nickname'), value: 'abcdef' }, live());
+    expect(out).toMatchObject({ status: 'uncertain', evidence: 'the field shows "abc"' });
+    expect(field.value).toBe('abc');
+  });
+
+  test('typing that never arrived falls back to the value setter once and is verified', async () => {
+    const field = new El('INPUT', { type: 'text', name: 'city' });
+    field.swallow = true;
+    const tab = pageTab(new FakeDoc(field), { 5: field });
+    const out = await fill(tab.t, tab.refs, { ref: tab.ref(5, 'textbox', 'City'), value: 'Paris' }, live());
+    expect(out).toMatchObject({ status: 'success', evidence: expect.stringContaining('value setter') });
+    expect(field.value).toBe('Paris');
+  });
+});
+
+describe('click: targets that would open a new tab (spec §3.2, §9.4)', () => {
+  const clickIn = async (doc: FakeDoc, target: El) => {
+    doc.hit = target;
+    const tab = pageTab(doc, { 9: target });
+    const out = await click(tab.t, tab.refs, { ref: tab.ref(9, 'button', 'Go') }, live());
+    return { out, mouse: tab.mouse };
+  };
+
+  test('a plain link under <base target=_blank> is refused before any input (regression)', async () => {
+    const link = new El('A', { href: '/docs' });
+    const { out, mouse } = await clickIn(new FakeDoc(new El('BASE', { target: '_blank' }), link), link);
+    expect(out).toMatchObject({ status: 'not_interactable', hint: 'Open it in this tab with navigate {"url": "https://shop.test/docs"}.' });
+    expect(mouse).toEqual([]);
+  });
+
+  test('submit buttons that post into a new tab are refused (regression)', async () => {
+    for (const [form, button] of [
+      [new El('FORM', { target: '_blank' }), new El('BUTTON', { text: 'Pay' })],
+      [new El('FORM', {}), new El('BUTTON', { formtarget: '_blank' })],
+      [new El('FORM', {}), new El('INPUT', { type: 'submit', formtarget: 'receipt' })],
+    ] as const) {
+      form.children.push(button);
+      button.parentElement = form;
+      const { out, mouse } = await clickIn(new FakeDoc(form), button);
+      expect(out).toMatchObject({ status: 'not_interactable', summary: expect.stringContaining('new tab') });
+      expect(mouse).toEqual([]);
+    }
+  });
+
+  test('same-tab targets are still clicked', async () => {
+    const own = new El('A', { href: '/x', target: '_self' });
+    expect((await clickIn(new FakeDoc(new El('BASE', { target: '_blank' }), own), own)).out.status).toBe('success');
+
+    const framed = new El('A', { href: '/x', target: 'preview' });
+    expect((await clickIn(new FakeDoc(framed, new El('IFRAME', { name: 'preview' })), framed)).out.status).toBe('success');
+
+    const plain = new El('BUTTON', { type: 'button' });
+    const form = new El('FORM', { target: '_blank' }, plain);
+    const { out, mouse } = await clickIn(new FakeDoc(form), plain);
+    expect(out.status).toBe('success');
+    expect(mouse).toEqual(['mouseMoved', 'mousePressed', 'mouseReleased']);
+  });
+});
+
+describe('scroll without a ref', () => {
+  const app = (overflowY: string) => {
+    const item = new El('DIV');
+    const feed = new El('MAIN', { id: 'feed' }, item);
+    Object.assign(feed, { scrollHeight: 5_000, clientHeight: 700, style: { overflowX: 'hidden', overflowY } });
+    const doc = new FakeDoc(feed);
+    Object.assign(doc.documentElement, { scrollHeight: 800, clientHeight: 800 }); // html/body do not scroll
+    doc.hit = item;
+    return { doc, feed };
+  };
+
+  test('scrolls the inner region under the viewport center when the document cannot scroll (regression)', async () => {
+    const { doc, feed } = app('auto');
+    const tab = pageTab(doc, {});
+    const out = await scroll(tab.t, tab.refs, { direction: 'down' }, live());
+    expect(out).toMatchObject({ status: 'success', summary: 'Scrolled main#feed down by 560px', data: { moved: true, atEnd: false } });
+    expect(feed.scrollTop).toBe(560);
+  });
+
+  test('does not claim the end of the content when nothing can scroll', async () => {
+    const tab = pageTab(app('visible').doc, {});
+    const out = await scroll(tab.t, tab.refs, { direction: 'down' }, live());
+    expect(out.summary).not.toContain('already at the end');
+    expect(out.data).toMatchObject({ moved: false, scrollable: false });
+    expect(out.data).not.toHaveProperty('atEnd');
+  });
+});

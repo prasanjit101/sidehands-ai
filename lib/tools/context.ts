@@ -1,0 +1,88 @@
+// Contract between the host tools (lib/tools/index.ts) and the session controller that implements it.
+// One ToolContext per run; every member is bound to that run's fence (spec §8.3).
+
+import type { RefRegistry } from '../cdp/snapshot';
+import type { TabTarget } from '../cdp/target';
+import type {
+  ActionRecord,
+  AttentionRequest,
+  AttentionResponseKind,
+  Grant,
+  PageToolRecord,
+  RunFence,
+  ToolOutcome,
+  ToolStatus,
+} from '../shared/types';
+
+export interface ToolActivity {
+  tool: string;
+  status: 'running' | ToolStatus;
+  summary: string;
+  script?: { mode: 'extract' | 'action'; purpose: string; code: string; world?: 'isolated' | 'page' };
+  datasetId?: string;
+}
+
+export interface ToolContext {
+  readonly fence: RunFence;
+  readonly target: TabTarget;
+  readonly refs: RefRegistry;
+  /** Engine supports image tool results AND the session's model accepts images (capture_page). */
+  readonly imageResults: boolean;
+
+  /**
+   * Resolves true when the run may dispatch effects now. Blocks while the session is
+   * needs_attention (dialog, sidebar-closed pause, approval pending elsewhere). Resolves false when
+   * the fence no longer holds (stopped, new generation, tab gone, signal aborted) — the tool then
+   * returns {status:'cancelled'} without any effect.
+   */
+  gate(signal: AbortSignal): Promise<boolean>;
+
+  /** Host budgets (spec §11.3). Returns a rejecting outcome when exceeded, else null. Counts the action. */
+  checkBudget(tool: string, args: unknown): ToolOutcome | null;
+
+  /** Action journal (spec §11.1). Record intent before dispatch, then settle. */
+  journalPrepare(entry: {
+    tool: string;
+    argsSummary: string;
+    frameId?: string;
+    precondition?: string;
+    retry: ActionRecord['retry'];
+    grantId?: string;
+  }): Promise<string>;
+  journalSettle(actionId: string, patch: { status: ActionRecord['status']; evidence?: string }): Promise<void>;
+
+  /** Tool activity rows in the sidebar. start() returns an id for update(). */
+  activityStart(a: ToolActivity): string;
+  activityUpdate(id: string, patch: Partial<ToolActivity>): void;
+
+  /**
+   * Pause for the user (spec §10). Sets needs_attention + badge while pending, resolves with the
+   * response, or 'cancelled' when the run ends first. Stale/duplicate responses never resolve it.
+   */
+  requestAttention(
+    req: Omit<AttentionRequest, 'requestId' | 'fence' | 'createdAt'>,
+  ): Promise<{ response: AttentionResponseKind | 'cancelled'; text?: string }>;
+
+  /** Active task grants (spec §10.1). */
+  grants(): Grant[];
+  addGrant(g: Omit<Grant, 'grantId' | 'createdAt'>): Grant;
+  revokeGrant(grantId: string, reason: string): void;
+
+  /** Current top-level origin of the assigned tab. */
+  origin(): string;
+
+  /** WebMCP registry (spec §9.6). refresh() re-lists via the bridge and updates the session. */
+  webmcpAvailable(): boolean;
+  pageTools(): PageToolRecord[];
+  refreshPageTools(): Promise<PageToolRecord[]>;
+
+  /** Append extracted rows to the run's dataset `label` (spec §9.5.5). */
+  appendDataset(
+    label: string,
+    rows: Record<string, unknown>[],
+    meta: { url: string; frameId: string; codeHash: string; truncated: boolean; dedupeKey?: string },
+  ): Promise<{ datasetId: string; rowCount: number; added: number; duplicates: number; truncated: boolean }>;
+
+  /** finish tool: proposes completion; the controller validates and records it (spec §9 finish). */
+  finish(result: { status: 'success' | 'partial' | 'failed'; summary: string; evidence: string }): ToolOutcome;
+}
