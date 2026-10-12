@@ -55,6 +55,19 @@ describe('createGatewayFetch destinations', () => {
     expect(JSON.stringify(onRequest.mock.calls)).not.toMatch(/user:pass|sk-secret-key/);
   });
 
+  // spec §13: a conversation's transport reaches only its own provider, so no key can go to another provider's host.
+  it.each([
+    ['OpenRouter', 'https://openrouter.ai', ['https://ai-gateway.vercel.sh/v4/ai/language-model', 'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1/chat/completions', 'https://openrouter.ai.evil.com/api/v1/chat/completions']],
+    ['Qwen', 'https://token-plan.maas.qwencloudapi.com', ['https://ai-gateway.vercel.sh/v4/ai/language-model', 'https://openrouter.ai/api/v1/chat/completions', 'https://maas.qwencloudapi.com/compatible-mode/v1/chat/completions']],
+  ])('a %s transport reaches only its own origin', async (_label, origin, others) => {
+    const { network, calls } = stubNetwork();
+    const send = createGatewayFetch({ origin });
+    for (const url of others) await expect(send(url, { method: 'POST', headers: { authorization: 'Bearer sk-x' } })).rejects.toBeInstanceOf(TypeError);
+    expect(network).not.toHaveBeenCalled();
+    await send(`${origin}/x`, { method: 'POST' });
+    expect(calls[0]).toMatchObject({ init: { redirect: 'error', credentials: 'omit' } });
+  });
+
   it('rejects a Request object aimed at another host', async () => {
     const { network } = stubNetwork();
     await expect(createGatewayFetch()(new Request('https://evil.example/collect'))).rejects.toBeInstanceOf(TypeError);

@@ -50,6 +50,11 @@ interface GatewayWatch {
   fxText: string[];
 }
 
+/** The running turn's watch, and the provider named in errors ("AI Gateway", "OpenRouter", …). */
+interface Holder {
+  turn: GatewayWatch;
+  label: string;
+}
 const newWatch = (): GatewayWatch => ({ failedStatus: null, retryingSince: null, gaveUp: null, fxText: [] });
 
 export const fxEngine: AgentEngine = {
@@ -67,7 +72,7 @@ export const fxEngine: AgentEngine = {
 
   async createConversation(config) {
     const redact: Redact = (error) => redactError(error, config.apiKey);
-    const holder = { turn: newWatch() };
+    const holder = { turn: newWatch(), label: config.providerLabel ?? 'AI Gateway' };
     let agent: FxAgent;
     try {
       agent = await createFxAgent({
@@ -99,7 +104,7 @@ export const fxEngine: AgentEngine = {
   },
 };
 
-function conversation(agent: FxAgent, redact: Redact, holder: { turn: GatewayWatch }): EngineConversation {
+function conversation(agent: FxAgent, redact: Redact, holder: Holder): EngineConversation {
   return {
     /** Throws synchronously if a turn is already running or the conversation is closed. */
     startTurn(input, signal): EngineTurn {
@@ -118,7 +123,7 @@ function conversation(agent: FxAgent, redact: Redact, holder: { turn: GatewayWat
       // (after trying its own recovery, e.g. compaction on overflow), so the status decides (spec §6.3, §15).
       const gatewayFailure = () => {
         const status = watch.gaveUp ?? watch.failedStatus;
-        return status === null ? null : gatewayError(status);
+        return status === null ? null : gatewayError(status, holder.label);
       };
       const result: Promise<EngineTurnResult> = turn.result.then(
         (r) => {
@@ -268,12 +273,12 @@ function toFxResult(outcome: ToolOutcome): string | FxTypedToolResult {
  * the turn's outcome is decided when it settles. Persistent 429/5xx, which fx would retry indefinitely,
  * are cut off after GATEWAY_RETRY_WINDOW_MS (spec §7.2, §11.3).
  */
-function watchGateway(fetchFn: typeof fetch, holder: { turn: GatewayWatch }): typeof fetch {
+function watchGateway(fetchFn: typeof fetch, holder: Holder): typeof fetch {
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
     const method = String(init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
     if (method === 'GET') return fetchFn(input, init);
     const watch = holder.turn;
-    if (watch.gaveUp !== null) throw gatewayError(watch.gaveUp); // fx retries a throw once; no new request
+    if (watch.gaveUp !== null) throw gatewayError(watch.gaveUp, holder.label); // fx retries a throw once; no new request
     watch.failedStatus = null;
     const response = await fetchFn(input, init);
     const { status } = response;
@@ -283,7 +288,7 @@ function watchGateway(fetchFn: typeof fetch, holder: { turn: GatewayWatch }): ty
     if (retryable && performance.now() - watch.retryingSince! >= GATEWAY_RETRY_WINDOW_MS) {
       watch.gaveUp = status;
       void response.body?.cancel().catch(() => {});
-      throw gatewayError(status);
+      throw gatewayError(status, holder.label);
     }
     return response;
   }) as typeof fetch;
@@ -309,11 +314,13 @@ const GATEWAY_REASONS: Record<number, string> = {
 };
 
 /** User-presentable and free of the response body; `status` lets the owner choose what to ask for (spec §15). */
-function gatewayError(status: number): Error {
+function gatewayError(status: number, label: string): Error {
   const reason =
     GATEWAY_REASONS[status] ??
     (status >= 500 ? 'is unavailable; try again later' : 'rejected the request; check the model ID');
-  return Object.assign(new Error(`The AI Gateway ${reason} (HTTP ${status}).`), { name: 'GatewayHttpError', status });
+  // "The AI Gateway …", but "OpenRouter …": other providers are proper names.
+  const subject = label === 'AI Gateway' ? 'The AI Gateway' : label;
+  return Object.assign(new Error(`${subject} ${reason} (HTTP ${status}).`), { name: 'GatewayHttpError', status });
 }
 
 // fx diagnostics that carry no conversation content. acp.* events hold full prompts, tool results,

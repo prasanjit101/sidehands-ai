@@ -5,9 +5,10 @@
 import type {
   ActivityEntry,
   AttentionResponseKind,
-  CredentialState,
   DatasetSummary,
   ModelOption,
+  ProviderCredential,
+  ProviderId,
   SessionRecord,
   SessionStatus,
 } from './types';
@@ -36,11 +37,13 @@ export type PanelCommandBody =
       text?: string;
     }
   | { type: 'revoke_grant'; sessionId: string; grantId: string }
-  | { type: 'credential_set'; key: string; remember?: { passphrase: string } }
-  | { type: 'credential_unlock'; passphrase: string }
-  | { type: 'credential_lock' }
-  | { type: 'credential_forget' }
-  | { type: 'list_models' }
+  /** Credentials are per model provider (spec §13.1): each has its own key, passphrase, and lock state. */
+  | { type: 'credential_set'; provider: ProviderId; key: string; remember?: { passphrase: string } }
+  | { type: 'credential_unlock'; provider: ProviderId; passphrase: string }
+  | { type: 'credential_lock'; provider: ProviderId }
+  | { type: 'credential_forget'; provider: ProviderId }
+  /** The provider's supported models; OpenRouter's are fetched and then included in `state.models`. */
+  | { type: 'list_models'; provider: ProviderId }
   | { type: 'dataset_page'; datasetId: string; offset: number; limit: number }
   | { type: 'dataset_export'; datasetId: string; format: 'json' | 'csv' }
   | { type: 'dataset_delete'; datasetId: string }
@@ -76,8 +79,8 @@ export interface PanelState {
   datasets: DatasetSummary[];
   /** Most recent first, bounded. */
   earlier: EarlierSession[];
-  credential: CredentialState;
-  remembered: boolean;
+  credentials: Record<ProviderId, ProviderCredential>;
+  /** Every provider's supported models (OpenRouter's once listed), plus the session's own if it is none of them. */
   models: ModelOption[];
   lastModelId: string | null;
   /** A running task on another tab blocks starting here (spec §3.1). */

@@ -70,8 +70,10 @@ export interface CreateConversationConfig {
   instructions: string;
   tools: HostToolSpec[];
   checkpoint?: Uint8Array;
-  /** Destination-restricted transport (lib/engine/gateway-fetch.ts). */
+  /** Destination-restricted transport (lib/engine/gateway-fetch.ts), routed for non-Gateway providers (route-fetch.ts). */
   fetch: typeof fetch;
+  /** Names the provider in transport errors; default "AI Gateway". */
+  providerLabel?: string;
   onDiagnostic?(d: EngineDiagnostic): void;
 }
 

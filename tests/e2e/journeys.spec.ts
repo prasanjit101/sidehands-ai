@@ -1884,3 +1884,106 @@ test('J26 the toolbar button on tab B gives B its own sidebar while A\'s task ru
     await panelA.detach();
   }
 });
+
+// --- Model providers (spec §7.2, §13) ----------------------------------------------------------------------------------
+
+/** Choose `provider` in A's sidebar and connect it with a dummy key (only the stub ever sees it). */
+async function connectProvider(sb: Page, provider: 'openrouter' | 'qwen', keyLabel: string, key: string): Promise<void> {
+  await sb.locator('#provider').selectOption(provider);
+  await sb.getByLabel(keyLabel).fill(key);
+  await sb.getByRole('button', { name: 'Save key' }).click();
+  await expect(sb.locator('#msg')).toBeVisible();
+  const gotIt = sb.getByRole('button', { name: 'Got it' });
+  if (await gotIt.isVisible()) await gotIt.click();
+}
+
+/** Forget the provider's key and the remembered model, so later journeys start on the Gateway as before. */
+async function resetProvider(ext: ExtensionBrowser, sb: Page, tabId: number, provider: string): Promise<void> {
+  await sendRaw(sb, tabId, { id: `forget-${provider}`, type: 'credential_forget', provider });
+  await ext.sw.evaluate(async () => {
+    const p = (await chrome.storage.local.get('prefs')).prefs as Record<string, unknown> | undefined;
+    await chrome.storage.local.set({ prefs: { ...p, lastModelId: null } });
+  });
+}
+
+const OPENROUTER_CHAT = 'https://openrouter.ai/api/v1/chat/completions';
+const QWEN_CHAT = 'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1/chat/completions';
+
+// J27 — spec §7.2, §13: an OpenRouter session. Only models that take images and text and call tools are offered; the task
+// runs on A through OpenRouter's chat completions API with the OpenRouter key; the screenshot reaches the model as an
+// image; nothing goes to the AI Gateway.
+test('J27 an OpenRouter session offers only image- and tool-capable models and works A through OpenRouter alone', async ({ ext }) => {
+  const a = await tab(ext, 'form.html');
+  const sb = track(await sidebarFor(ext, a.tabId));
+  try {
+    await connectProvider(sb, 'openrouter', 'OpenRouter API key', 'sk-or-v1-e2e-dummy-0123456789');
+    await expect.poll(() => sb.locator('#model option').allTextContents()).toEqual(['Acme Vision Agent (untested)']);
+
+    stub!.script(
+      callTool('inspect_page', { mode: 'interactive' }),
+      (req) => callTool('fill', { ref: ref(req, /textbox "Name"/), value: 'Ada Lovelace' }),
+      () => callTool('capture_page', {}),
+      () => callTool('finish', { status: 'success', summary: 'Filled in the name.', evidence: 'The Name field shows Ada Lovelace.' }),
+      done('Your name is filled in.'),
+    );
+    await startTask(sb, 'Fill in my name.');
+    await expect(statusOf(sb)).toHaveText(/Completed/, { timeout: 45_000 });
+    expect(await a.page.locator('#name').inputValue()).toBe('Ada Lovelace');
+
+    expect(stub!.requests.length).toBeGreaterThanOrEqual(4);
+    expect(stub!.requests.every((r) => r.url === OPENROUTER_CHAT && r.bearer)).toBe(true);
+    expect(JSON.parse(stub!.requests[0]!.raw)).toMatchObject({ model: 'acme/vision-agent', stream: true });
+    expect(offeredTools(stub!.requests[0]!)).toContain('capture_page');
+    // The page screenshot went to the model as an image (fx forwards it because the route lists the model as vision-capable).
+    expect(stub!.requests.some((r) => /"image_url":\{"url":"data:image\/(png|jpeg);base64,/.test(r.raw))).toBe(true);
+  } finally {
+    await resetProvider(ext, sb, a.tabId, 'openrouter');
+  }
+});
+
+// J28 — spec §7.2: a Qwen Token Plan session offers the listed multimodal Qwen models, warns about the plan's terms, and
+// runs on the Token Plan endpoint, asking for usage in the stream.
+test('J28 a Qwen Token Plan session offers the multimodal Qwen models and runs through the Token Plan endpoint', async ({ ext }) => {
+  const a = await tab(ext, 'form.html');
+  const sb = track(await sidebarFor(ext, a.tabId));
+  try {
+    await sb.locator('#provider').selectOption('qwen');
+    await expect(sb.getByText('Qwen’s Token Plan is for interactive use in agent and coding tools.', { exact: false })).toBeVisible();
+    await connectProvider(sb, 'qwen', 'Token Plan API key', 'sk-sp-e2e-dummy-0123456789');
+    expect(await sb.locator('#model option').allTextContents()).toEqual([
+      'Qwen3.8 Max (untested)',
+      'Qwen3.8 Flash (untested)',
+      'Qwen3.7 Plus (untested)',
+      'Qwen3.6 Flash (untested)',
+    ]);
+
+    stub!.script(
+      callTool('inspect_page', { mode: 'interactive' }),
+      () => callTool('finish', { status: 'success', summary: 'Read the form.', evidence: 'The form has Name, Email and Message fields.' }),
+      done('The form has three fields.'),
+    );
+    await startTask(sb, 'What fields does this form have?');
+    await expect(statusOf(sb)).toHaveText(/Completed/, { timeout: 45_000 });
+    expect(stub!.requests.every((r) => r.url === QWEN_CHAT && r.bearer)).toBe(true);
+    expect(JSON.parse(stub!.requests[0]!.raw)).toMatchObject({ model: 'qwen3.8-max', stream: true, stream_options: { include_usage: true } });
+  } finally {
+    await resetProvider(ext, sb, a.tabId, 'qwen');
+  }
+});
+
+// J28b — spec §7.2, §15: a provider's refusal is reported in that provider's terms, and nothing is retried against
+// another destination.
+test('J28b a key the Token Plan rejects fails the task with a Qwen message, contacting nothing else', async ({ ext }) => {
+  const a = await tab(ext, 'form.html');
+  const sb = track(await sidebarFor(ext, a.tabId));
+  try {
+    await connectProvider(sb, 'qwen', 'Token Plan API key', 'sk-sp-e2e-revoked-0123456789');
+    stub!.script(401);
+    await startTask(sb, 'Read the page.');
+    await expect(statusOf(sb)).toHaveText(/Failed/, { timeout: 45_000 });
+    await expect(sb.getByText('Qwen Cloud Token Plan rejected your key.').first()).toBeVisible();
+    expect(stub!.requests.map((r) => r.url)).toEqual([QWEN_CHAT]);
+  } finally {
+    await resetProvider(ext, sb, a.tabId, 'qwen');
+  }
+});

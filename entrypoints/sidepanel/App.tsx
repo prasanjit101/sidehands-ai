@@ -2,14 +2,14 @@
 // never owns the agent loop. The tab comes only from ?tabId= (main.tsx), never the active tab.
 
 import { useEffect, useState, type KeyboardEvent } from 'react';
-import { CURATED_MODELS, isValidModelId } from '../../lib/agent/models';
+import { CURATED_MODELS, isValidModelId, PROVIDERS, providerOf } from '../../lib/agent/models';
 import { acceptsMessage, canResume, isActive } from '../../lib/session/state';
 import type { PanelState } from '../../lib/shared/protocol';
 import { openSidebar } from '../../lib/shared/sidebar';
-import type { ModelOption, SessionRecord, SessionStatus } from '../../lib/shared/types';
+import type { ModelOption, ProviderId, SessionRecord, SessionStatus } from '../../lib/shared/types';
 import { useCommand, usePanel, type PanelClient, type Send } from './client';
 import { ActivityLog, AttentionCard, Result } from './Conversation';
-import { KeySettings, KeySetup, PrivacyNote, Unlock } from './Credentials';
+import { KeySettings, KeySetup, LimitsNote, PrivacyNote, Unlock } from './Credentials';
 import { ConfirmButton, Datasets, Debug, ErrorText, Grants, PageTools } from './Panels';
 
 const STATUS: Record<SessionStatus, string> = {
@@ -121,6 +121,7 @@ function Sidebar({ client, tabId }: { client: PanelClient; tabId: number }) {
   const tab = useTabInfo(tabId);
   const send = client.send;
   const [choice, setChoice] = useState<string | null>(null);
+  const [providerChoice, setProviderChoice] = useState<ProviderId | null>(null);
 
   if (!state) {
     return (
@@ -135,10 +136,18 @@ function Sidebar({ client, tabId }: { client: PanelClient; tabId: number }) {
 
   const s = state.session;
   const models = state.models.length ? state.models : CURATED_MODELS;
-  // The model is fixed once a session has a task (spec §2, §7.2).
+  // The model is fixed once a session has a task (spec §2, §7.2), and so is its provider.
   const sessionModel = s?.task ? s.modelId : null;
-  const modelId = choice ?? sessionModel ?? state.lastModelId ?? models[0]?.id ?? '';
-  const keyReady = state.credential === 'set';
+  const preferred = choice ?? sessionModel ?? state.lastModelId ?? models[0]?.id ?? '';
+  // A session's provider is its model's; otherwise the user's pick, else the preferred model's.
+  const provider = sessionModel ? providerOf(sessionModel) : (providerChoice ?? providerOf(preferred));
+  const ofProvider = models.filter((m) => m.provider === provider);
+  // What is shown is what is sent: OpenRouter and Qwen accept only an offered model (a remembered one may be gone);
+  // the Gateway also takes a custom ID.
+  const offered = provider === 'gateway' || ofProvider.some((m) => m.id === preferred);
+  const modelId = providerOf(preferred) === provider && offered ? preferred : (ofProvider[0]?.id ?? '');
+  const credential = state.credentials[provider];
+  const keyReady = credential.state === 'set';
   const fresh = !s?.task;
   const hasResult = state.activity.some((e) => e.kind === 'result');
 
@@ -158,8 +167,18 @@ function Sidebar({ client, tabId }: { client: PanelClient; tabId: number }) {
       )}
       {state.otherRunning && state.otherRunning.tabId !== tabId && <OtherRunning other={state.otherRunning} send={send} />}
 
-      {state.credential === 'not_set' && <KeySetup send={send} />}
-      {state.credential === 'locked' && <Unlock send={send} />}
+      {!(s && isActive(s.status)) && (
+        <ProviderPicker
+          value={provider}
+          locked={sessionModel !== null}
+          onChange={(p) => {
+            setProviderChoice(p);
+            setChoice(null);
+          }}
+        />
+      )}
+      {credential.state === 'not_set' && <KeySetup key={provider} provider={provider} send={send} />}
+      {credential.state === 'locked' && <Unlock key={provider} provider={provider} send={send} />}
 
       {s && <PageTools session={s} />}
       {s && <Grants session={s} send={send} />}
@@ -189,7 +208,12 @@ function Sidebar({ client, tabId }: { client: PanelClient; tabId: number }) {
       )}
       <details className="section">
         <summary>Settings</summary>
-        {state.credential === 'set' && <KeySettings remembered={state.remembered} send={send} />}
+        {(Object.keys(PROVIDERS) as ProviderId[])
+          .filter((p) => state.credentials[p].state === 'set') // a locked key's Forget is on its Unlock card
+          .map((p) => (
+            <KeySettings key={p} provider={p} credential={state.credentials[p]} send={send} />
+          ))}
+        {Object.values(state.credentials).some((c) => c.remembered) && <LimitsNote />}
         <PrivacyNote />
         <ClearHistory state={state} send={send} />
       </details>
@@ -201,7 +225,7 @@ function Sidebar({ client, tabId }: { client: PanelClient; tabId: number }) {
       {/* Steering stays usable for the whole run (spec §3.6, A47), even if the key is locked meanwhile. */}
       {(keyReady || (s && isActive(s.status))) && (
         <footer className="composer">
-          <ModelPicker models={models} value={modelId} onChange={setChoice} session={s} tabId={tabId} send={send} />
+          <ModelPicker models={ofProvider} provider={provider} value={modelId} onChange={setChoice} session={s} tabId={tabId} send={send} />
           <Composer state={state} send={send} modelId={modelId} />
         </footer>
       )}
@@ -425,21 +449,63 @@ function EarlierSessions({ state, send }: { state: PanelState; send: Send }) {
 
 const CUSTOM = '__custom__';
 
+/** Where model requests go (spec §7.2). Each provider has its own key; a session keeps its model's (`locked`). */
+function ProviderPicker({ value, locked, onChange }: { value: ProviderId; locked: boolean; onChange(p: ProviderId): void }) {
+  return (
+    <div className="model provider">
+      <label htmlFor="provider">Model provider</label>
+      <select id="provider" disabled={locked} value={value} onChange={(e) => onChange(e.target.value as ProviderId)}>
+        {(Object.keys(PROVIDERS) as ProviderId[]).map((p) => (
+          <option key={p} value={p}>
+            {PROVIDERS[p].label}
+          </option>
+        ))}
+      </select>
+      {locked && <p className="muted">This session uses {PROVIDERS[value].label}. Start a new session to use another provider.</p>}
+      {!locked && value !== 'gateway' && <p className="muted">Only models that accept images and text and support tools are offered.</p>}
+    </div>
+  );
+}
+
 function ModelPicker(props: {
+  /** This provider's models. */
   models: ModelOption[];
+  provider: ProviderId;
   value: string;
   onChange(id: string): void;
   session: SessionRecord | null;
   tabId: number;
   send: Send;
 }) {
-  const { models, value, onChange, session } = props;
+  const { models, value, onChange, session, provider } = props;
   const [customMode, setCustomMode] = useState(false);
   const { run, busy, error } = useCommand(props.send);
-  // An empty or non-curated value is custom, so the select never shows a curated model it isn't using
+  const list = useCommand(props.send);
+  // OpenRouter's list is fetched on demand (by the worker, from openrouter.ai).
+  const needList = provider === 'openrouter' && models.length === 0;
+  useEffect(() => {
+    if (needList) void list.run({ type: 'list_models', provider: 'openrouter' });
+  }, [needList]);
+  // Only the Gateway takes custom IDs; OpenRouter and Qwen offer only the supported (multimodal, tool-capable) models.
+  // An empty or non-curated Gateway value is custom, so the select never shows a curated model it isn't using
   // (customMode survives typing a curated ID; it is lost on remount, value isn't).
-  const custom = customMode || !models.some((m) => m.id === value);
+  const custom = provider === 'gateway' && (customMode || !models.some((m) => m.id === value));
   const locked = session?.task ? session.modelId : null;
+  if (needList) {
+    return (
+      <div className="model">
+        <p className="muted" role="status">
+          {list.busy ? 'Loading OpenRouter models…' : 'OpenRouter’s model list isn’t available.'}
+        </p>
+        {!list.busy && (
+          <button type="button" onClick={() => void list.run({ type: 'list_models', provider: 'openrouter' })}>
+            Try again
+          </button>
+        )}
+        <ErrorText error={list.error} />
+      </div>
+    );
+  }
   return (
     <div className="model">
       <label htmlFor="model">Model</label>
@@ -458,7 +524,7 @@ function ModelPicker(props: {
             {m.tested ? '' : ' (untested)'}
           </option>
         ))}
-        <option value={CUSTOM}>Custom model ID (untested)…</option>
+        {provider === 'gateway' && <option value={CUSTOM}>Custom model ID (untested)…</option>}
       </select>
       {custom && (
         <>

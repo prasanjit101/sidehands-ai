@@ -40,8 +40,11 @@ function state(patch: Partial<PanelState> = {}): PanelState {
     activity: [],
     datasets: [],
     earlier: [],
-    credential: 'set',
-    remembered: false,
+    credentials: {
+      gateway: { state: 'set', remembered: false },
+      openrouter: { state: 'not_set', remembered: false },
+      qwen: { state: 'not_set', remembered: false },
+    },
     models: [],
     lastModelId: null,
     otherRunning: null,
@@ -102,11 +105,11 @@ describe('PanelClient', () => {
   });
 
   it('correlates replies by id: data resolves, an error rejects with its text, unknown ids are ignored', async () => {
-    const a = client.send({ type: 'list_models' });
-    const b = client.send({ type: 'credential_lock' });
+    const a = client.send({ type: 'list_models', provider: 'gateway' });
+    const b = client.send({ type: 'credential_lock', provider: 'gateway' });
     const [ca, cb] = last().sent;
-    expect(ca).toMatchObject({ type: 'list_models' });
-    expect(cb).toMatchObject({ type: 'credential_lock' });
+    expect(ca).toMatchObject({ type: 'list_models', provider: 'gateway' });
+    expect(cb).toMatchObject({ type: 'credential_lock', provider: 'gateway' });
     expect(ca!.id).not.toBe(cb!.id);
 
     last().emit({ type: 'reply', id: 'nope', ok: true, data: 'wrong' });
@@ -192,11 +195,11 @@ describe('PanelClient', () => {
 
   it('rejects sends while disconnected', async () => {
     last().drop();
-    await expect(client.send({ type: 'list_models' })).rejects.toThrow(/Not connected/);
+    await expect(client.send({ type: 'list_models', provider: 'gateway' })).rejects.toThrow(/Not connected/);
   });
 
   it('stop() disconnects, fails pending commands, and never reconnects', async () => {
-    const p = client.send({ type: 'list_models' });
+    const p = client.send({ type: 'list_models', provider: 'gateway' });
     const port = last();
     client.stop();
     expect(port.closed).toBe(true);

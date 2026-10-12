@@ -4,7 +4,7 @@ A Chrome and Microsoft Edge extension (Manifest V3) that puts an AI agent in a s
 agent inspects and operates that tab through `chrome.debugger` (the Chrome DevTools Protocol): it navigates, clicks,
 fills forms, scrolls, runs scraping and action scripts, and calls tools the page offers through WebMCP. You can keep
 working in other tabs in the meantime. There is no backend: everything runs in the extension, and models are reached
-through Vercel AI Gateway with your own key. [`spec.md`](spec.md) is the specification;
+with your own key through Vercel AI Gateway, OpenRouter, or the Qwen Cloud Token Plan. [`spec.md`](spec.md) is the specification;
 [`docs/implementation/`](docs/implementation/README.md) documents how it is built.
 
 ## Requirements
@@ -14,7 +14,7 @@ through Vercel AI Gateway with your own key. [`spec.md`](spec.md) is the specifi
   [Microsoft Edge](#microsoft-edge). The agent engine also needs
   JavaScript Promise Integration (JSPI) in the service worker; if it is missing, the sidebar shows a banner and won't
   start tasks.
-- A Vercel AI Gateway API key.
+- An API key for at least one model provider: Vercel AI Gateway, OpenRouter, or a Qwen Cloud Token Plan.
 - To build: Node.js and pnpm (the repo pins `pnpm@12.4.1` in `package.json`; development used Node 25).
 
 ## Build and load
@@ -36,8 +36,9 @@ After a rebuild, click the reload icon on the extension's card. Reloading or upd
 session storage, so the extension treats it like a browser restart (see
 [below](#closing-the-sidebar-the-tab-or-the-browser)).
 
-The extension asks for `sidePanel`, `debugger`, `storage`, and `tabs`, plus host access to
-`https://ai-gateway.vercel.sh/*` only. It has no content scripts and no access to other sites' storage.
+The extension asks for `sidePanel`, `debugger`, `storage`, and `tabs`, plus host access to the three model providers
+only: `https://ai-gateway.vercel.sh/*`, `https://openrouter.ai/*`, and `https://token-plan.maas.qwencloudapi.com/*`.
+It has no content scripts and no access to other sites' storage.
 
 ## Enabling WebMCP (optional)
 
@@ -55,14 +56,36 @@ localhost). When page tools are found, the sidebar shows "This page offers N too
 available and the agent uses the page's regular controls. Only tools from the top page and its same-origin frames are
 listed (spec §9.6, [webmcp.md](docs/implementation/webmcp.md)).
 
-## Your Gateway key
+## Model providers
 
-Create an API key in the AI Gateway section of your Vercel dashboard. Use a dedicated key you can revoke, with a
-spending limit if your account supports one.
+Choose the **Model provider** at the top of the sidebar. Each provider has its own key, stored and locked separately.
+A session keeps its model, and so its provider.
 
-Open the sidebar, paste the key into **Connect to Vercel AI Gateway**, and click **Save key**. The field clears
-straight away, and the sidebar never shows the key again: it only knows whether a key is set, locked, or not set
-(spec §13.1).
+| Provider | Key | Models offered |
+| --- | --- | --- |
+| **Vercel AI Gateway** | From the AI Gateway section of your Vercel dashboard | Five curated models, or any Gateway model ID (untested) |
+| **OpenRouter** | openrouter.ai → Settings → Keys (`sk-or-…`) | Every OpenRouter model that takes **image and text** input and supports **tools**, loaded from OpenRouter's model list. Text-only and tool-less models are not offered. |
+| **Qwen Cloud Token Plan** | Your Token Plan key (`sk-sp-…`; pay-as-you-go keys don't work on this endpoint) | The plan's multimodal models: Qwen3.8 Max, Qwen3.8 Flash, Qwen3.7 Plus, Qwen3.6 Flash |
+
+How OpenRouter and Qwen work:
+
+- The agent engine only speaks the AI Gateway's protocol. For OpenRouter and Qwen, the extension translates each
+  request to the provider's OpenAI-compatible chat API, and the reply back
+  ([providers.md](docs/implementation/providers.md)).
+- Their models are marked "untested" until they have passed a run against the real API.
+- Qwen's Personal Token Plan is for interactive use in agent and coding tools. Qwen may suspend keys used for
+  automation or batch jobs.
+
+Use a dedicated key you can revoke, with a spending limit where the provider supports one. Paste it into **Connect to
+…** and click **Save key**. The field clears straight away, and the sidebar never shows the key again: it only knows
+whether a key is set, locked, or not set (spec §13.1).
+
+**Checking a provider with your own key.** `pnpm test:live` runs the real engine against the real API:
+
+- It needs `OPENROUTER_API_KEY` and/or `QWEN_TOKEN_PLAN_KEY` exported in your shell. `OPENROUTER_MODEL` and
+  `QWEN_MODEL` are optional.
+- It checks that a tool call round trip works and that the model can see an image a tool returned.
+- It makes a few small, paid requests. The key is sent only to its own provider.
 
 | Mode | Where the key lives | Lifetime |
 | --- | --- | --- |
@@ -83,9 +106,9 @@ Details: [persistence-and-credentials.md](docs/implementation/persistence-and-cr
 1. **Open the sidebar on the tab you want worked on** (tab A) by clicking the toolbar button. Each tab has its own
    sidebar; there is no global panel (spec §12.3).
 2. **First task only:** read **Before your first task** (about the browser's debugging bar, below) and click **Got it**.
-3. **Pick a model.** Five curated models are listed. **Custom model ID (untested)…** accepts any `provider/model`
-   Gateway ID. A session keeps its model; to change it, start a **New session**. Text-only models (GLM 5.3, and any
-   custom ID) never get screenshots.
+3. **Pick a provider and a model** ([Model providers](#model-providers)). For the Gateway, **Custom model ID
+   (untested)…** accepts any `provider/model` ID. A session keeps its model; to change it, start a **New session**.
+   Text-only models (GLM 5.3, and any custom Gateway ID) never get screenshots.
 4. **Describe the task** and press Enter. The agent attaches to tab A, looks at the page, and works step by step. The
    activity log shows each step; script rows expand to show their mode, purpose, and source.
 5. **Switch tabs freely.** A's sidebar hides with A and the task keeps running. The agent never brings A to the front,
@@ -182,9 +205,11 @@ and the debugging bar work as in Chrome. Edge's sidebar is the difference
 
 ## Privacy
 
-- **No backend, no analytics.** The only network destination is `https://ai-gateway.vercel.sh`. The extension's CSP
-  (`connect-src`) and a fetch wrapper enforce this; the wrapper refuses other hosts, redirects, and cookies.
-- **What goes to the Gateway**, and from it to the selected model's provider:
+- **No backend, no analytics.** The only network destinations are the three model providers. Each task's requests go
+  to its own provider only, so a key never reaches another provider. The extension's CSP (`connect-src`) and a fetch
+  wrapper enforce this; the wrapper refuses other hosts, redirects, and cookies. OpenRouter's model list is fetched
+  from openrouter.ai without a key.
+- **What goes to the chosen provider** (Gateway, OpenRouter, or Qwen Cloud), and from it to the model's maker:
   - your task and messages;
   - instructions that include tab A's URL and title;
   - observations of tab A: the accessibility snapshot with page text and labels (password and secret-looking field
@@ -230,6 +255,10 @@ and the debugging bar work as in Chrome. Edge's sidebar is the difference
   carry no stated purpose, so only their name, description, schema, and annotations decide whether they need approval.
 - Edge's sidebar costs an extra click on a second tab, may stay hidden after a tab switch, and pauses rather than
   stops when closed ([Microsoft Edge](#microsoft-edge)).
+- OpenRouter and Qwen requests are translated from the AI Gateway protocol. The translation is tested against
+  captured engine traffic and scripted providers, not yet against the live APIs (run `pnpm test:live` with a key). A
+  Qwen error mid-stream, or one that OpenRouter streams after output began, makes the engine retry and then end the
+  task.
 - Nothing has run against the real Gateway yet: the curated models are untested with real providers (acceptance A22).
   Testing so far is headless Chromium 156, Chrome for Testing 142, and Edge 155. The native sidebar close button, the
   infobar's Cancel, and branded Chrome still need manual checks
@@ -247,6 +276,7 @@ Each module doc ends with its own list of limitations.
 | `pnpm compile` | Type-check (`tsc --noEmit`) |
 | `pnpm test` | Unit tests (Vitest, `tests/unit/`). `fx-engine.test.ts` runs the real libfx WASM core and is skipped on a Node without JSPI. |
 | `pnpm test:e2e` | `wxt build --mode e2e` (same code, output `.output/chrome-mv3-e2e/`), then Playwright (`tests/e2e/`) |
+| `pnpm test:live` | Opt-in live provider checks (`tests/live/`); needs `OPENROUTER_API_KEY` and/or `QWEN_TOKEN_PLAN_KEY` ([Model providers](#model-providers)) |
 
 The first time on a machine, run `pnpm exec playwright install chromium`.
 

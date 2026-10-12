@@ -39,6 +39,8 @@ const h = vi.hoisted(() => ({
   closed: 0,
   /** When set, steer() waits for it and then refuses, as fx does for a steer that lands as its turn ends. */
   steerRefusal: null as null | Promise<void>,
+  /** Model and provider of every conversation created. */
+  configs: [] as { modelId: string; providerLabel?: string }[],
 }));
 
 vi.mock('../../lib/cdp/script', async (orig) => ({
@@ -88,11 +90,13 @@ vi.mock('../../lib/engine/fx', () => ({
     capabilities: { checkpoint: false, steer: true, imageToolResults: false },
     checkSupport: async () => {},
     listModels: async () => [],
-    createConversation: async (o: { instructions: string; tools: typeof h.tools; fetch: typeof fetch }) => {
+    createConversation: async (o: { modelId: string; apiKey: string; providerLabel?: string; instructions: string; tools: typeof h.tools; fetch: typeof fetch }) => {
+      h.configs.push({ modelId: o.modelId, providerLabel: o.providerLabel });
       h.instructions.push(o.instructions);
       h.tools = o.tools;
       // A model request of this conversation, sent the way fx sends one: a POST through the transport it was given.
-      h.request = () => o.fetch('https://ai-gateway.vercel.sh/v1/ai/language-model', { method: 'POST', body: '{}' });
+      h.request = () =>
+        o.fetch('https://ai-gateway.vercel.sh/v4/ai/language-model', { method: 'POST', headers: { authorization: `Bearer ${o.apiKey}` }, body: '{}' });
       return {
         close: async () => void h.closed++,
         startTurn: (input: string) => {
@@ -130,7 +134,8 @@ vi.mock('../../lib/engine/fx', () => ({
 }));
 
 vi.mock('../../lib/credentials/vault', () => ({
-  vault: { getKey: async () => 'vck_test', state: async () => 'unlocked', remembered: async () => false },
+  // A distinct key per provider, so a test can tell which one a request carried.
+  keyVault: (p: string) => ({ getKey: async () => (p === 'gateway' ? 'vck_test' : `key-${p}`), state: async () => 'set', remembered: async () => false }),
 }));
 vi.mock('../../lib/webmcp/bridge', async (orig) => ({
   ...(await orig<typeof import('../../lib/webmcp/bridge')>()),
@@ -159,6 +164,7 @@ beforeEach(() => {
   h.pageTools = null;
   h.closed = 0;
   h.steerRefusal = null;
+  h.configs = [];
   // Startup reconciliation lists debugger targets; nothing stale here.
   vi.spyOn(fakeBrowser.debugger, 'getTargets').mockImplementation((async () => []) as never);
   // The Gateway behind h.request(): an empty answer, no network.
@@ -1017,4 +1023,58 @@ test("a new document's page tools are rediscovered without the agent asking", as
   await vi.waitFor(() => expect(p.state()?.session?.pageTools.map((t) => t.name)).toEqual(['list_reviews', 'add_review']), { timeout: 3_000 });
   expect(p.state()!.session!.webmcp.available).toBe(true);
   await p.send({ type: 'stop', sessionId });
+});
+
+describe('model providers (spec §7.2, §13)', () => {
+  const OPENROUTER_CATALOG = {
+    data: [
+      { id: 'acme/vision', name: 'Acme Vision', architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] }, supported_parameters: ['tools'] },
+      { id: 'acme/text', name: 'Acme Text', architecture: { input_modalities: ['text'], output_modalities: ['text'] }, supported_parameters: ['tools'] },
+    ],
+  };
+  const network = () => {
+    const fetchSpy = vi.mocked(globalThis.fetch);
+    fetchSpy.mockImplementation((async (input: RequestInfo | URL) =>
+      String(input).startsWith('https://openrouter.ai/api/v1/models') ? Response.json(OPENROUTER_CATALOG) : new Response('{}')) as never);
+    return () => fetchSpy.mock.calls.map(([u, init]) => ({ url: String(u), auth: new Headers((init as RequestInit | undefined)?.headers).get('authorization') }));
+  };
+
+  test('an OpenRouter model must take images and text and call tools; its list comes from openrouter.ai alone', async () => {
+    const calls = network();
+    const p = await sidebar();
+    const refused = await p.send({ type: 'start', tabId: p.tabId, task: 'Look at this page', modelId: 'openrouter:acme/text' });
+    expect(refused).toMatchObject({ ok: false, error: expect.stringContaining('only models that accept images and text and support tools') });
+    expect(h.inputs).toHaveLength(0);
+
+    const listed = await p.send({ type: 'list_models', provider: 'openrouter' });
+    expect((listed as { data: { models: { id: string }[] } }).data.models.map((m) => m.id)).toEqual(['openrouter:acme/vision']);
+    await vi.waitFor(() => expect(p.state()?.models.map((m) => m.id)).toContain('openrouter:acme/vision'));
+
+    expect(await p.send({ type: 'start', tabId: p.tabId, task: 'Look at this page', modelId: 'openrouter:acme/vision' })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    expect(h.configs.at(-1)).toEqual({ modelId: 'openrouter:acme/vision', providerLabel: 'OpenRouter' });
+    // The conversation's transport: fx's Gateway model request goes to OpenRouter's chat API with the OpenRouter key.
+    await h.request();
+    const sent = calls();
+    expect(sent.filter((c) => c.url === 'https://openrouter.ai/api/v1/chat/completions')).toEqual([{ url: 'https://openrouter.ai/api/v1/chat/completions', auth: 'Bearer key-openrouter' }]);
+    expect(sent.every((c) => c.url.startsWith('https://openrouter.ai/'))).toBe(true); // never the Gateway
+  });
+
+  test("when OpenRouter's model list can't be loaded, the start says so instead of blaming the model (regression)", async () => {
+    vi.mocked(globalThis.fetch).mockImplementation((async () => new Response('down', { status: 503 })) as never);
+    const p = await sidebar();
+    const r = await p.send({ type: 'start', tabId: p.tabId, task: 'Look', modelId: 'openrouter:acme/vision' });
+    expect(r).toMatchObject({ ok: false, error: 'Couldn’t load OpenRouter’s model list. Check your connection, then try again.' });
+    expect(h.inputs).toHaveLength(0);
+  });
+
+  test('a Qwen model must be one of the listed multimodal Token Plan models', async () => {
+    const calls = network();
+    const p = await sidebar();
+    expect(await p.send({ type: 'start', tabId: p.tabId, task: 'Look', modelId: 'qwen:qwen3.7-max' })).toMatchObject({ ok: false, error: 'Choose one of the listed Qwen models.' });
+    expect(await p.send({ type: 'start', tabId: p.tabId, task: 'Look', modelId: 'qwen:qwen3.8-max' })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(h.configs.at(-1)).toEqual({ modelId: 'qwen:qwen3.8-max', providerLabel: 'Qwen Cloud Token Plan' }));
+    await h.request();
+    expect(calls()).toEqual([{ url: 'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1/chat/completions', auth: 'Bearer key-qwen' }]);
+  });
 });

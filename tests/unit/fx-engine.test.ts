@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fxEngine } from '../../lib/engine/fx';
 import { createGatewayFetch } from '../../lib/engine/gateway-fetch';
+import { createRouteFetch } from '../../lib/engine/route-fetch';
 import type {
   CreateConversationConfig,
   EngineConversation,
@@ -411,5 +412,85 @@ describe.skipIf(!jspi)('fxEngine with the libfx wasm core', () => {
   it('lists Gateway models through the restricted fetch', async () => {
     gateway([], VISION_CATALOG);
     expect(await fxEngine.listModels(API_KEY, createGatewayFetch())).toEqual(['anthropic/claude-sonnet-5.5']);
+  });
+});
+
+// spec §7.2: an OpenRouter or Qwen session runs the same fx core, with its Gateway calls answered by the provider's
+// chat completions API (lib/engine/route-fetch.ts). Only the provider's origin is ever contacted.
+describe.skipIf(!jspi)('fxEngine through a provider route', () => {
+  const OR_KEY = 'sk-or-v1-ROUTE-SECRET-0123456789';
+  const chunk = (delta: Record<string, unknown>, finish_reason: string | null = null) => ({ choices: [{ index: 0, delta, finish_reason }] });
+
+  /** A scripted OpenAI-compatible provider; records every request that left the extension. */
+  function openRouter(script: unknown[][]) {
+    const requests: { url: string; headers: Record<string, string>; body: { messages: { role: string; content: unknown }[]; tools?: unknown[] } }[] = [];
+    const others: string[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url === browser.runtime.getURL('/fx-core.wasm' as '/')) return new Response(wasmBytes);
+      if (url !== 'https://openrouter.ai/api/v1/chat/completions') {
+        others.push(url);
+        return new Response('unexpected', { status: 500 });
+      }
+      requests.push({ url, headers: Object.fromEntries(new Headers(init.headers).entries()), body: JSON.parse(String(init.body)) });
+      const events = script.shift() ?? [chunk({ content: 'Done.' }, 'stop')];
+      return new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\ndata: [DONE]\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } });
+    });
+    return { requests, others };
+  }
+
+  it('runs a tool turn on OpenRouter, sends the tool image to the model, and never contacts the Gateway', async () => {
+    const net = openRouter([[chunk({ tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'capture_page', arguments: '{}' } }] }, 'tool_calls')]]);
+    const executed: unknown[] = [];
+    const capture = tool('capture_page', async (input) => {
+      executed.push(input);
+      return { status: 'success', summary: 'Captured the page.', images: [{ mimeType: 'image/png', data: PNG_1PX }] } as ToolOutcome;
+    });
+    const { conversation } = await converse([capture], {
+      modelId: 'openrouter:qwen/qwen3-vl-plus',
+      apiKey: OR_KEY,
+      providerLabel: 'OpenRouter',
+      fetch: createRouteFetch(
+        { label: 'OpenRouter', chatUrl: 'https://openrouter.ai/api/v1/chat/completions', model: 'qwen/qwen3-vl-plus', catalogId: 'openrouter:qwen/qwen3-vl-plus', maxOutput: 16_000, dialect: 'openrouter' },
+        createGatewayFetch({ origin: 'https://openrouter.ai' }),
+      ),
+    });
+    const turn = conversation.startTurn('What does the page look like?', new AbortController().signal);
+    const events = await drain(turn);
+    expect((await turn.result).stopReason).not.toBe('cancelled');
+    expect(executed).toEqual([{}]);
+    expect(events.filter((e) => e.type === 'text').map((e) => (e as { delta: string }).delta).join('')).toContain('Done.');
+
+    expect(net.others).toEqual([]); // the Gateway and everything else stayed untouched
+    expect(net.requests).toHaveLength(2);
+    expect(net.requests.every((r) => r.headers.authorization === `Bearer ${OR_KEY}`)).toBe(true);
+    expect(net.requests[0]!.body.tools).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'function', function: expect.objectContaining({ name: 'capture_page' }) })]));
+    const second = net.requests[1]!.body.messages;
+    expect(second.find((m) => m.role === 'tool')).toMatchObject({ role: 'tool', tool_call_id: 'call_1' });
+    // The catalog tags the model as image-capable, so fx forwards the screenshot; chat completions get it as image_url.
+    expect(JSON.stringify(second)).toContain(`data:image/png;base64,${PNG_1PX}`);
+  });
+
+  it("reports the provider's own error status in its terms", async () => {
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url === browser.runtime.getURL('/fx-core.wasm' as '/')) return new Response(wasmBytes);
+      return Response.json({ error: { code: 'insufficient_quota', message: 'Your token-plan quota has been exhausted.' } }, { status: 429 });
+    });
+    const { conversation } = await converse([], {
+      modelId: 'qwen:qwen3.8-max',
+      apiKey: 'sk-sp-QWEN-SECRET-0123456789',
+      providerLabel: 'Qwen Cloud Token Plan',
+      fetch: createRouteFetch(
+        { label: 'Qwen Cloud Token Plan', chatUrl: 'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1/chat/completions', model: 'qwen3.8-max', catalogId: 'qwen:qwen3.8-max', dialect: 'qwen' },
+        createGatewayFetch({ origin: 'https://token-plan.maas.qwencloudapi.com' }),
+      ),
+    });
+    const turn = conversation.startTurn('Hi', new AbortController().signal);
+    await drain(turn).catch(() => {});
+    const error = await turn.result.then(() => null, (e: Error & { status?: number }) => e);
+    expect(error).toMatchObject({ name: 'GatewayHttpError', status: 402 });
+    expect(error!.message).toBe('Qwen Cloud Token Plan reports insufficient credits (HTTP 402).');
+    expect(error!.message).not.toContain('QWEN-SECRET');
   });
 });

@@ -1,4 +1,5 @@
-// Gateway credential vault (spec §13.1, §6.5). Service worker only.
+// Model-provider credential vault (spec §13.1, §6.5): one key per provider (AI Gateway, OpenRouter, Qwen), each with
+// its own session copy, ciphertext, and unlock backoff. Service worker only.
 //
 // - Session copy: worker memory + chrome.storage.session (trusted contexts only). Gone after a
 //   browser restart; survives a worker restart.
@@ -9,7 +10,7 @@
 //   message (spec §13, A25). The sidebar only ever sees CredentialState.
 
 import { LIMITS } from '../shared/limits';
-import type { CredentialState } from '../shared/types';
+import type { CredentialState, ProviderId } from '../shared/types';
 
 export interface EncryptedSecret {
   v: 1;
@@ -19,9 +20,12 @@ export interface EncryptedSecret {
   iterations: number;
 } // base64 fields
 
-const SESSION_KEY = 'gatewayKey'; // storage.session
-const CIPHER_KEY = 'gatewayKeyEncrypted'; // storage.local
-const FAILURES_KEY = 'gatewayKeyUnlockFailures'; // storage.local: { count, lastAt }
+/** Storage names per provider; the Gateway's predate the other providers and keep their names. */
+const names = (p: ProviderId) => ({
+  session: `${p}Key`, // storage.session
+  cipher: `${p}KeyEncrypted`, // storage.local
+  failures: `${p}KeyUnlockFailures`, // storage.local: { count, lastAt }
+});
 
 const KEY_MAX = 4096;
 const PASSPHRASE_MIN = 8;
@@ -101,28 +105,9 @@ function backoffMs(failures: number): number {
   return failures <= 3 ? 0 : Math.min(1_000 * 2 ** (failures - 4), 5 * 60_000);
 }
 
-async function readFailures(): Promise<{ count: number; lastAt: number }> {
-  const f = (await browser.storage.local.get(FAILURES_KEY))[FAILURES_KEY] as { count?: unknown; lastAt?: unknown } | undefined;
-  return Number.isSafeInteger(f?.count) && Number.isFinite(f?.lastAt)
-    ? { count: f!.count as number, lastAt: f!.lastAt as number }
-    : { count: 0, lastAt: 0 };
-}
-
-async function readCipher(): Promise<EncryptedSecret | null> {
-  const b = (await browser.storage.local.get(CIPHER_KEY))[CIPHER_KEY];
-  return parseSecret(b) ? (b as EncryptedSecret) : null; // a corrupt blob can never unlock: treat it as absent
-}
-
 // undefined = not loaded in this worker yet; null = known absent. Writers set it before touching
 // storage, so a read that raced a lock/set never resurrects a stale value.
-let sessionKey: string | null | undefined;
-
-async function readSessionKey(): Promise<string | null> {
-  if (sessionKey !== undefined) return sessionKey;
-  const stored = (await browser.storage.session.get(SESSION_KEY))[SESSION_KEY];
-  if (sessionKey === undefined) sessionKey = typeof stored === 'string' ? stored : null;
-  return sessionKey;
-}
+const sessionKeys = new Map<ProviderId, string | null>();
 
 /**
  * Hide the area from content scripts before writing a secret to it (spec §6.5). Already the default
@@ -137,13 +122,6 @@ async function trustedOnly(area: 'local' | 'session'): Promise<void> {
   }
 }
 
-async function writeSessionKey(key: string | null): Promise<void> {
-  sessionKey = key;
-  if (key === null) return browser.storage.session.remove(SESSION_KEY);
-  await trustedOnly('session');
-  await browser.storage.session.set({ [SESSION_KEY]: key });
-}
-
 // Mutations run one at a time: parallel unlocks cannot slip past the backoff gate, and a Lock or
 // Forget issued during an unlock applies after it instead of being undone by it.
 let queue: Promise<unknown> = Promise.resolve();
@@ -153,89 +131,124 @@ function serial<T>(fn: () => Promise<T>): Promise<T> {
   return next;
 }
 
-export const vault = {
-  async state(): Promise<CredentialState> {
-    if (await readSessionKey()) return 'set';
-    return (await readCipher()) ? 'locked' : 'not_set';
-  },
+/** The vault for one provider's key. */
+export function keyVault(provider: ProviderId) {
+  const n = names(provider);
 
-  async remembered(): Promise<boolean> {
-    return (await readCipher()) !== null;
-  },
+  async function readFailures(): Promise<{ count: number; lastAt: number }> {
+    const f = (await browser.storage.local.get(n.failures))[n.failures] as { count?: unknown; lastAt?: unknown } | undefined;
+    return Number.isSafeInteger(f?.count) && Number.isFinite(f?.lastAt)
+      ? { count: f!.count as number, lastAt: f!.lastAt as number }
+      : { count: 0, lastAt: 0 };
+  }
 
-  /**
-   * Trims and sanity-checks the key (printable ASCII, no whitespace, ≤ 4096 chars), then makes it the
-   * session copy. With `remember`, also stores it encrypted (passphrase 8–1024 chars). Without it,
-   * any previously remembered key is deleted: the new key is session-only, as the user chose.
-   */
-  setKey(key: string, remember?: { passphrase: string }): Promise<void> {
-    return serial(async () => {
-      const k = typeof key === 'string' ? key.trim() : '';
-      if (!/^[\x21-\x7e]+$/.test(k) || k.length > KEY_MAX) throw new Error('Enter a valid Gateway key.');
-      if (remember) {
-        const p = remember.passphrase;
-        if (typeof p !== 'string' || p.length < PASSPHRASE_MIN || p.length > PASSPHRASE_MAX) {
-          throw new Error(`The passphrase must be ${PASSPHRASE_MIN}–${PASSPHRASE_MAX} characters.`);
+  async function readCipher(): Promise<EncryptedSecret | null> {
+    const b = (await browser.storage.local.get(n.cipher))[n.cipher];
+    return parseSecret(b) ? (b as EncryptedSecret) : null; // a corrupt blob can never unlock: treat it as absent
+  }
+
+  async function readSessionKey(): Promise<string | null> {
+    const known = sessionKeys.get(provider);
+    if (known !== undefined) return known;
+    const stored = (await browser.storage.session.get(n.session))[n.session];
+    if (!sessionKeys.has(provider)) sessionKeys.set(provider, typeof stored === 'string' ? stored : null);
+    return sessionKeys.get(provider)!;
+  }
+
+  async function writeSessionKey(key: string | null): Promise<void> {
+    sessionKeys.set(provider, key);
+    if (key === null) return browser.storage.session.remove(n.session);
+    await trustedOnly('session');
+    await browser.storage.session.set({ [n.session]: key });
+  }
+
+  return {
+    async state(): Promise<CredentialState> {
+      if (await readSessionKey()) return 'set';
+      return (await readCipher()) ? 'locked' : 'not_set';
+    },
+
+    async remembered(): Promise<boolean> {
+      return (await readCipher()) !== null;
+    },
+
+    /**
+     * Trims and sanity-checks the key (printable ASCII, no whitespace, ≤ 4096 chars), then makes it the
+     * session copy. With `remember`, also stores it encrypted (passphrase 8–1024 chars). Without it,
+     * any previously remembered key is deleted: the new key is session-only, as the user chose.
+     */
+    setKey(key: string, remember?: { passphrase: string }): Promise<void> {
+      return serial(async () => {
+        const k = typeof key === 'string' ? key.trim() : '';
+        if (!/^[\x21-\x7e]+$/.test(k) || k.length > KEY_MAX) throw new Error('Enter a valid API key.');
+        if (remember) {
+          const p = remember.passphrase;
+          if (typeof p !== 'string' || p.length < PASSPHRASE_MIN || p.length > PASSPHRASE_MAX) {
+            throw new Error(`The passphrase must be ${PASSPHRASE_MIN}–${PASSPHRASE_MAX} characters.`);
+          }
+          const blob = await encryptSecret(k, p);
+          await trustedOnly('local');
+          await browser.storage.local.set({ [n.cipher]: blob });
+        } else {
+          await browser.storage.local.remove(n.cipher);
         }
-        const blob = await encryptSecret(k, p);
-        await trustedOnly('local');
-        await browser.storage.local.set({ [CIPHER_KEY]: blob });
-      } else {
-        await browser.storage.local.remove(CIPHER_KEY);
-      }
-      await browser.storage.local.remove(FAILURES_KEY);
-      await writeSessionKey(k);
-    });
-  },
+        await browser.storage.local.remove(n.failures);
+        await writeSessionKey(k);
+      });
+    },
 
-  /**
-   * Decrypts the remembered key into the session copy. A wrong passphrase gets a generic failure;
-   * after repeated failures, attempts inside the backoff window are refused without decrypting.
-   * The counter lives in storage.local so a worker restart does not reset it.
-   */
-  unlock(passphrase: string): Promise<{ ok: true } | { ok: false; retryAfterMs: number }> {
-    return serial(async () => {
-      const blob = await readCipher();
-      if (!blob) return { ok: false, retryAfterMs: 0 };
-      const f = await readFailures();
-      const now = Date.now();
-      if (f.lastAt > now) {
-        // The clock went backwards: restart the window now instead of locking out until it catches up.
-        f.lastAt = now;
-        await browser.storage.local.set({ [FAILURES_KEY]: f });
-      }
-      const remaining = f.lastAt + backoffMs(f.count) - now;
-      if (remaining > 0) return { ok: false, retryAfterMs: remaining };
+    /**
+     * Decrypts the remembered key into the session copy. A wrong passphrase gets a generic failure;
+     * after repeated failures, attempts inside the backoff window are refused without decrypting.
+     * The counter lives in storage.local so a worker restart does not reset it.
+     */
+    unlock(passphrase: string): Promise<{ ok: true } | { ok: false; retryAfterMs: number }> {
+      return serial(async () => {
+        const blob = await readCipher();
+        if (!blob) return { ok: false, retryAfterMs: 0 };
+        const f = await readFailures();
+        const now = Date.now();
+        if (f.lastAt > now) {
+          // The clock went backwards: restart the window now instead of locking out until it catches up.
+          f.lastAt = now;
+          await browser.storage.local.set({ [n.failures]: f });
+        }
+        const remaining = f.lastAt + backoffMs(f.count) - now;
+        if (remaining > 0) return { ok: false, retryAfterMs: remaining };
 
-      let key: string;
-      try {
-        key = await decryptSecret(blob, passphrase);
-      } catch {
-        const count = f.count + 1;
-        await browser.storage.local.set({ [FAILURES_KEY]: { count, lastAt: Date.now() } });
-        return { ok: false, retryAfterMs: backoffMs(count) };
-      }
-      await browser.storage.local.remove(FAILURES_KEY);
-      await writeSessionKey(key);
-      return { ok: true };
-    });
-  },
+        let key: string;
+        try {
+          key = await decryptSecret(blob, passphrase);
+        } catch {
+          const count = f.count + 1;
+          await browser.storage.local.set({ [n.failures]: { count, lastAt: Date.now() } });
+          return { ok: false, retryAfterMs: backoffMs(count) };
+        }
+        await browser.storage.local.remove(n.failures);
+        await writeSessionKey(key);
+        return { ok: true };
+      });
+    },
 
-  /** Clears the session copy only; a remembered key becomes 'locked'. */
-  lock(): Promise<void> {
-    return serial(() => writeSessionKey(null));
-  },
+    /** Clears the session copy only; a remembered key becomes 'locked'. */
+    lock(): Promise<void> {
+      return serial(() => writeSessionKey(null));
+    },
 
-  /** Clears the session copy, the ciphertext, and the failure counter. */
-  forget(): Promise<void> {
-    return serial(async () => {
-      await writeSessionKey(null);
-      await browser.storage.local.remove([CIPHER_KEY, FAILURES_KEY]);
-    });
-  },
+    /** Clears the session copy, the ciphertext, and the failure counter. */
+    forget(): Promise<void> {
+      return serial(async () => {
+        await writeSessionKey(null);
+        await browser.storage.local.remove([n.cipher, n.failures]);
+      });
+    },
 
-  /** The session copy, for the Gateway transport. Never send it to the sidebar. */
-  getKey(): Promise<string | null> {
-    return readSessionKey();
-  },
-};
+    /** The session copy, for this provider's transport only. Never send it to the sidebar. */
+    getKey(): Promise<string | null> {
+      return readSessionKey();
+    },
+  };
+}
+
+/** The AI Gateway key's vault. */
+export const vault = keyVault('gateway');

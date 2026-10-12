@@ -174,6 +174,11 @@ The adapter therefore lets HTTP errors through, so that fx's recovery still work
 
 ### Gateway transport (`gateway-fetch.ts`)
 
+`createGatewayFetch({ origin })` allows one provider origin, the AI Gateway by default. OpenRouter and Qwen sessions
+pass their own origin and wrap the transport in `createRouteFetch` (`route-fetch.ts`), which answers fx's Gateway calls
+by translating them to the provider's chat completions API (`openai-chat.ts`). See [providers.md](providers.md). fx
+names the provider in transport errors through `CreateConversationConfig.providerLabel`.
+
 - **Allowed destinations.**
   - `https:` URLs whose `origin === GATEWAY_ORIGIN` and that contain no username or password.
   - The extension's own `chrome-extension://<id>/` assets. These are matched on protocol and host, because WHATWG `URL` gives non-special schemes the origin `"null"` outside Chrome.

@@ -1,7 +1,9 @@
-// Gateway key setup, unlock, Lock and Forget (spec §13, §13.1). The sidebar never shows or keeps the
-// key: it sends it once and clears the field; afterwards it sees only not_set / locked / set.
+// Model-provider key setup, unlock, Lock and Forget, one key per provider (spec §13, §13.1). The sidebar never shows
+// or keeps a key: it sends it once and clears the field; afterwards it sees only not_set / locked / set.
 
 import { useEffect, useState, type FormEvent } from 'react';
+import { PROVIDERS } from '../../lib/agent/models';
+import type { ProviderCredential, ProviderId } from '../../lib/shared/types';
 import { useCommand, type Send } from './client';
 import { ConfirmButton, ErrorText } from './Panels';
 
@@ -12,8 +14,18 @@ const PASS_MAX = 1024;
 export function PrivacyNote() {
   return (
     <p className="muted">
-      What the agent sees on this tab and the task details you give are sent to Vercel AI Gateway and the selected
-      model's provider.
+      What the agent sees on this tab and the task details you give are sent to the model provider you choose (Vercel AI
+      Gateway, OpenRouter, or Qwen Cloud) and, through it, to the model's maker.
+    </p>
+  );
+}
+
+/** Qwen's Personal Token Plan terms limit it to interactive use in agent and coding tools (docs.qwencloud.com). */
+function QwenTermsNote() {
+  return (
+    <p className="muted">
+      Qwen’s Token Plan is for interactive use in agent and coding tools. Qwen may suspend keys used for automation or
+      batch jobs, so keep tasks interactive. The key works only with the Token Plan endpoint.
     </p>
   );
 }
@@ -22,13 +34,14 @@ function LimitsNote() {
   return (
     <p className="muted">
       Remembering encrypts the key with your passphrase. That protects a copied browser profile or disk, not malware
-      running as you while the key is unlocked. Use a dedicated Gateway key you can revoke, with a spending limit if
-      your account supports one.
+      running as you while the key is unlocked. Use a dedicated key you can revoke, with a spending limit if your
+      account supports one.
     </p>
   );
 }
 
-export function KeySetup({ send }: { send: Send }) {
+export function KeySetup({ provider, send }: { provider: ProviderId; send: Send }) {
+  const p = PROVIDERS[provider];
   const [key, setKey] = useState('');
   const [remember, setRemember] = useState(false);
   const [pass, setPass] = useState('');
@@ -48,7 +61,7 @@ export function KeySetup({ send }: { send: Send }) {
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (busy || !key.trim() || passError) return;
-    const body = { type: 'credential_set' as const, key, remember: remember ? { passphrase: pass } : undefined };
+    const body = { type: 'credential_set' as const, provider, key, remember: remember ? { passphrase: pass } : undefined };
     // The key never stays in the sidebar after submit (spec §13.1).
     setKey('');
     setPass('');
@@ -58,8 +71,8 @@ export function KeySetup({ send }: { send: Send }) {
 
   return (
     <form className="card" onSubmit={submit} aria-labelledby="key-h">
-      <h2 id="key-h">Connect to Vercel AI Gateway</h2>
-      <label htmlFor="gw-key">Gateway API key</label>
+      <h2 id="key-h">Connect to {p.label}</h2>
+      <label htmlFor="gw-key">{p.keyLabel}</label>
       <input
         id="gw-key"
         type="password"
@@ -68,7 +81,8 @@ export function KeySetup({ send }: { send: Send }) {
         value={key}
         onChange={(e) => setKey(e.target.value)}
       />
-      <p className="muted">Without “Remember”, the key is kept only until you close the browser.</p>
+      <p className="muted">{p.keyHint} Without “Remember”, the key is kept only until you close the browser.</p>
+      {provider === 'qwen' && <QwenTermsNote />}
       <label className="check">
         <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> Remember on this
         device
@@ -124,7 +138,7 @@ function useCountdown(until: number): number {
   return Math.max(0, Math.ceil((until - now) / 1000));
 }
 
-export function Unlock({ send }: { send: Send }) {
+export function Unlock({ provider, send }: { provider: ProviderId; send: Send }) {
   const [pass, setPass] = useState('');
   const [failed, setFailed] = useState(false);
   const [until, setUntil] = useState(0);
@@ -138,7 +152,7 @@ export function Unlock({ send }: { send: Send }) {
     const passphrase = pass;
     setPass('');
     setFailed(false);
-    const r = await run({ type: 'credential_unlock', passphrase });
+    const r = await run({ type: 'credential_unlock', provider, passphrase });
     // Controller reply: { unlocked, retryAfterMs }; success also arrives as a new state.
     const d = r.ok ? (r.data as { unlocked?: unknown; retryAfterMs?: unknown } | undefined) : undefined;
     if (d?.unlocked === false) {
@@ -149,7 +163,7 @@ export function Unlock({ send }: { send: Send }) {
 
   return (
     <form className="card" onSubmit={submit} aria-labelledby="unlock-h">
-      <h2 id="unlock-h">Unlock your Gateway key</h2>
+      <h2 id="unlock-h">Unlock your {PROVIDERS[provider].short} key</h2>
       <p className="muted">Your key is remembered on this device. Enter your passphrase to use it until the browser closes.</p>
       <label htmlFor="unlock-pass">Passphrase</label>
       <input
@@ -174,7 +188,7 @@ export function Unlock({ send }: { send: Send }) {
           prompt="Delete the remembered key from this device?"
           confirmLabel="Forget"
           disabled={forget.busy}
-          onConfirm={() => void forget.run({ type: 'credential_forget' })}
+          onConfirm={() => void forget.run({ type: 'credential_forget', provider })}
         />
       </div>
       <ErrorText error={forget.error} />
@@ -182,18 +196,19 @@ export function Unlock({ send }: { send: Send }) {
   );
 }
 
-/** Settings: credential state without the key, plus Lock and Forget (spec §13.1, §14). */
-export function KeySettings({ remembered, send }: { remembered: boolean; send: Send }) {
+/** Settings: one provider's set key, without the key itself, plus Lock and Forget (spec §13.1, §14). */
+export function KeySettings({ provider, credential, send }: { provider: ProviderId; credential: ProviderCredential; send: Send }) {
   const { run, busy, error } = useCommand(send);
+  const { remembered } = credential;
   return (
-    <>
+    <div className="key-row">
       <p>
-        Gateway key: <strong>set</strong>{' '}
+        {PROVIDERS[provider].short} key: <strong>set</strong>{' '}
         <span className="muted">{remembered ? '(remembered on this device, encrypted)' : '(this browser session only)'}</span>
       </p>
       <div className="actions">
         {remembered && (
-          <button type="button" disabled={busy} onClick={() => void run({ type: 'credential_lock' })}>
+          <button type="button" disabled={busy} onClick={() => void run({ type: 'credential_lock', provider })}>
             Lock
           </button>
         )}
@@ -202,11 +217,12 @@ export function KeySettings({ remembered, send }: { remembered: boolean; send: S
           prompt="Remove the key from this browser?"
           confirmLabel="Forget"
           disabled={busy}
-          onConfirm={() => void run({ type: 'credential_forget' })}
+          onConfirm={() => void run({ type: 'credential_forget', provider })}
         />
       </div>
       <ErrorText error={error} />
-      {remembered && <LimitsNote />}
-    </>
+    </div>
   );
 }
+
+export { LimitsNote };

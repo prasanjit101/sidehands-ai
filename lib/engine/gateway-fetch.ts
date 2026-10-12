@@ -1,6 +1,7 @@
 // Destination-restricted transport for the engine (spec §7.2, §13).
-// Only the AI Gateway (and the extension's own packaged assets) can be reached; anything else is
-// rejected before any network I/O, so page content can never steer requests elsewhere.
+// Exactly one model provider's origin (the AI Gateway unless `origin` says otherwise) and the extension's own packaged
+// assets can be reached; anything else is rejected before any network I/O, so page content can never steer requests
+// elsewhere, and a provider's key can never reach another provider.
 
 import { GATEWAY_ORIGIN, LIMITS } from '../shared/limits';
 
@@ -14,12 +15,14 @@ export interface GatewayRequestInfo {
 }
 
 /**
- * `timeoutMs` bounds the wait for response headers; `idleMs` bounds each silence in a Gateway response body after them
- * (spec §11.3, A21: a stream that stalls mid-turn fails instead of hanging until the turn's time limit).
+ * `timeoutMs` bounds the wait for response headers; `idleMs` bounds each silence in a provider's response body after
+ * them (spec §11.3, A21: a stream that stalls mid-turn fails instead of hanging until the turn's time limit). `origin`
+ * is the one provider origin allowed (one of PROVIDERS' origins; default: the AI Gateway).
  */
 export function createGatewayFetch(
-  opts: { timeoutMs?: number; idleMs?: number; onRequest?(info: GatewayRequestInfo): void } = {},
+  opts: { timeoutMs?: number; idleMs?: number; origin?: string; onRequest?(info: GatewayRequestInfo): void } = {},
 ): typeof fetch {
+  const origin = opts.origin ?? GATEWAY_ORIGIN;
   const timeoutMs = opts.timeoutMs ?? LIMITS.gatewayRequestTimeoutMs;
   const idleMs = opts.idleMs ?? LIMITS.gatewayIdleTimeoutMs;
   const report = (info: GatewayRequestInfo) => {
@@ -32,10 +35,10 @@ export function createGatewayFetch(
 
   const gatewayFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const raw = input instanceof Request ? input.url : String(input);
-    const target = classify(raw);
+    const target = classify(raw, origin);
     if (!target) {
       report({ url: describe(raw), ms: 0, error: 'blocked_destination' });
-      throw new TypeError(`Blocked request to a destination other than the AI Gateway: ${describe(raw)}`);
+      throw new TypeError(`Blocked request to a destination other than the model provider: ${describe(raw)}`);
     }
 
     // Keep every caller signal (init and Request) and add the timeout (spec §7.2).
@@ -44,7 +47,7 @@ export function createGatewayFetch(
     if (input instanceof Request) signals.push(input.signal);
     if (init?.signal) signals.push(init.signal);
     const timer = setTimeout(
-      () => timeout.abort(new DOMException(`Gateway request timed out after ${timeoutMs} ms`, 'TimeoutError')),
+      () => timeout.abort(new DOMException(`Model request timed out after ${timeoutMs} ms`, 'TimeoutError')),
       timeoutMs,
     );
 
@@ -55,10 +58,10 @@ export function createGatewayFetch(
         ...init,
         signal: AbortSignal.any(signals),
         // A redirect would re-send the credential and page-derived prompt to wherever it points (spec §13).
-        ...(target === 'gateway' ? { redirect: 'error' as const, credentials: 'omit' as const } : {}),
+        ...(target === 'provider' ? { redirect: 'error' as const, credentials: 'omit' as const } : {}),
       });
       report({ url: describe(raw), status: response.status, ms: ms() });
-      return target === 'gateway' ? idleBounded(response, idleMs, timeout) : response;
+      return target === 'provider' ? idleBounded(response, idleMs, timeout) : response;
     } catch (error) {
       report({ url: describe(raw), ms: ms(), error: error instanceof Error ? error.name : 'Error' });
       throw error;
@@ -78,7 +81,7 @@ function idleBounded(response: Response, ms: number, request: AbortController): 
   const arm = () => {
     clearTimeout(timer);
     timer = setTimeout(() => {
-      const reason = new DOMException(`The Gateway response stalled for ${ms} ms`, 'TimeoutError');
+      const reason = new DOMException(`The model response stalled for ${ms} ms`, 'TimeoutError');
       try {
         stream.error(reason);
       } catch {
@@ -103,7 +106,7 @@ function idleBounded(response: Response, ms: number, request: AbortController): 
   return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
 }
 
-function classify(raw: string): 'gateway' | 'extension' | null {
+function classify(raw: string, origin: string): 'provider' | 'extension' | null {
   let url: URL;
   try {
     url = new URL(raw);
@@ -111,7 +114,7 @@ function classify(raw: string): 'gateway' | 'extension' | null {
     return null;
   }
   if (url.username || url.password) return null;
-  if (url.protocol === 'https:' && url.origin === GATEWAY_ORIGIN) return 'gateway';
+  if (url.protocol === 'https:' && url.origin === origin) return 'provider';
   // Compare protocol + host, not `origin`: non-special schemes have origin "null" outside Chrome.
   const own = extensionBase();
   if (own && own.host && url.protocol === own.protocol && url.host === own.host) return 'extension';

@@ -144,6 +144,12 @@ pnpm exec playwright test tests/e2e/journeys.spec.ts --project=webmcp-flag      
 
 ### Scripted Gateway
 
+The stub also plays OpenRouter and the Qwen Token Plan. It answers `GET openrouter.ai/api/v1/models` with
+`OPENROUTER_CATALOG`, parks `POST …/chat/completions` like a Gateway request, and re-encodes the scripted Gateway
+parts as OpenAI chat-completion chunks: text, tool calls, a finish reason, then a usage chunk. Such a request's body
+(`messages`) is also given a `prompt` view (`asPrompt`), so `snapshotText`, `ref`, `lastOutcome`, and `offeredTools`
+work on it unchanged.
+
 - `GatewayStub.install(ext.sw)` replaces `globalThis.fetch` in the worker. The engine reads it lazily
   (`lib/engine/gateway-fetch.ts`). `chrome-extension://` URLs, such as fx's WASM, pass through to the real
   fetch. A GET to `…/models` gets a small catalog. Every POST to `https://ai-gateway.vercel.sh/` is parked.
@@ -223,10 +229,16 @@ pnpm exec playwright test tests/e2e/journeys.spec.ts --project=webmcp-flag      
 | J24 | A38 | Flag on: a grant for `search_products`, then the page re-defines it: the grant ends, `page__` is unavailable, `webmcp_call` asks again and reaches the new definition. |
 | J25 | A40 A42 | Flag on: `quick_checkout` (annotated read-only, described as an order) needs approval without "allow for task"; the adversarial `get_store_info` changes nothing outside A and never sees the key. |
 | J26 | A03 §12.3 §4.1 | With a task running on A, the toolbar button on tab B gives B its own sidebar. On Edge, which keeps one panel per window, A's panel is shown over B first: it says "This sidebar belongs to another tab", has nothing that acts, and its button opens B's own panel; Edge then drops A's panel document (Chrome keeps it, hidden). A's task keeps running and completes. |
+| J27 | A51 §7.2.1 §13 | OpenRouter: only the stubbed catalog's image-and-text, tool-capable model is offered (text-only and tool-less ones are hidden); A's form is filled through OpenRouter's chat API; the `capture_page` screenshot reaches the model as `image_url`; every request goes to OpenRouter with a key. |
+| J28 | A51 §7.2.1 | Qwen Token Plan: the terms note, the four multimodal Qwen models, and a task on the Token Plan endpoint with `stream_options.include_usage`. |
+| J28b | A51 §15 | A key the Token Plan rejects (401) fails the task with a Qwen-named message; nothing else is contacted. |
 | J6 (also) | A15 | While A waits for an answer, the action badge on B shows `!` (global badge), and clears when the run ends. |
 | J2 (also) | A35 §14 | Delete removes the dataset from the sidebar and from IndexedDB; an extraction's activity row expands to its mode and source. |
 
-Latest (2026-10-12, after Edge support): Chromium 156, both projects: 50 passed, 5 skipped (the four `@webmcp`
+Latest (2026-10-13, after OpenRouter and Qwen): Chromium 156, both projects: 53 passed, 5 skipped. Edge 155: 50 passed,
+8 skipped (the same skips as below; J27, J28 and J28b run on both).
+
+After Edge support (2026-10-12): Chromium 156, both projects: 50 passed, 5 skipped (the four `@webmcp`
 journeys in `default`, plus the Edge-only J14e). Microsoft Edge 155.0.4283.45 (`CHROME_PATH`): 47 passed, 8 skipped
 (the four `@webmcp` journeys in `default`, plus J14, J14b, J14c and P3, which assume Chrome's side panel;
 [edge-support.md](../../docs/implementation/edge-support.md)). Earlier:

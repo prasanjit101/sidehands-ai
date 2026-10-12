@@ -166,8 +166,11 @@ function panelState(patch: Partial<PanelState> = {}): PanelState {
     activity: [],
     datasets: [],
     earlier: [],
-    credential: 'set',
-    remembered: false,
+    credentials: {
+      gateway: { state: 'set', remembered: false },
+      openrouter: { state: 'not_set', remembered: false },
+      qwen: { state: 'not_set', remembered: false },
+    },
     models: [],
     lastModelId: null,
     otherRunning: null,
@@ -216,6 +219,24 @@ describe('App', () => {
     expect(idle).toMatch(/<button type="button">Open here<\/button>/);
     const busy = renderApp(panelState({ earlier, session: session({ status: 'running' }) }));
     expect(busy).toMatch(/<button type="button" disabled="">Open here<\/button>/);
+  });
+
+  // Review findings (regressions): the shown model must be the one sent, and a session's provider is its model's.
+  it('a remembered OpenRouter model that is no longer offered is not sent: the shown, offered model is', () => {
+    const vision = { id: 'openrouter:acme/vision', label: 'Acme Vision', image: true, tested: false, provider: 'openrouter' as const };
+    const credentials = { ...panelState().credentials, openrouter: { state: 'set' as const, remembered: false } };
+    const html = renderApp(panelState({ session: null, credentials, models: [vision], lastModelId: 'openrouter:gone/model' }));
+    expect(html).toMatch(/<option value="openrouter:acme\/vision" selected="">/);
+    expect(html).not.toContain('gone/model');
+  });
+
+  it("a session's provider is its model's: the picker shows it, locked, and its key state decides the composer", () => {
+    const credentials = { ...panelState().credentials, qwen: { state: 'set' as const, remembered: false } };
+    const html = renderApp(panelState({ session: session({ modelId: 'qwen:qwen3.8-max', status: 'completed' }), credentials, lastModelId: 'anthropic/claude-sonnet-5.5' }));
+    expect(html).toMatch(/<select id="provider" disabled="">/);
+    expect(html).toMatch(/<option value="qwen" selected="">/);
+    expect(html).toContain('id="msg"'); // the follow-up composer, with the Qwen key set
+    expect(html).not.toContain('Connect to Vercel AI Gateway');
   });
 
   it('an empty model choice shows the custom-ID field, not a curated model that looks selected', () => {

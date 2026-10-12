@@ -12,14 +12,15 @@
 
 import type { Browser } from 'wxt/browser';
 import { buildInstructions } from '../agent/instructions';
-import { CURATED_MODELS, isValidModelId, modelOption } from '../agent/models';
+import { CHAT_URLS, CURATED_MODELS, isValidModelId, modelOption, OPENROUTER_MODELS_URL, openRouterModels, PROVIDERS, providerModelId, providerOf, QWEN_MODELS } from '../agent/models';
 import { attachTabTarget } from '../cdp/driver';
 import { inspectPage, RefRegistry } from '../cdp/snapshot';
 import type { TabTarget, TargetSignal } from '../cdp/target';
-import { vault } from '../credentials/vault';
+import { keyVault } from '../credentials/vault';
 import { FIELDS_MAX, inferFields, mergeRows, toCsv, toJson } from '../data/export';
 import { fxEngine } from '../engine/fx';
 import { createGatewayFetch } from '../engine/gateway-fetch';
+import { createRouteFetch } from '../engine/route-fetch';
 import type { AgentEngine, EngineConversation, EngineEvent, EngineTurn, EngineTurnResult } from '../engine/types';
 import { diag, diagSnapshot } from '../shared/diag';
 import { LIMITS } from '../shared/limits';
@@ -36,6 +37,7 @@ import type {
   PageToolRecord,
   SessionRecord,
   ToolOutcome,
+  ProviderId,
 } from '../shared/types';
 import type { ToolActivity, ToolContext } from '../tools/context';
 import { buildHostTools } from '../tools/index';
@@ -62,6 +64,8 @@ const RESPONSES = new Set<unknown>([
 const isStr = (v: unknown, max: number): v is string => typeof v === 'string' && v.length > 0 && v.length <= max;
 const isText = (v: unknown): v is string => isStr(v, TEXT_MAX) && v.trim() !== '';
 const isInt = (v: unknown, min = 0): v is number => Number.isSafeInteger(v) && (v as number) >= min;
+const PROVIDER_IDS: readonly ProviderId[] = ['gateway', 'openrouter', 'qwen'];
+const isProvider = (v: unknown): v is ProviderId => PROVIDER_IDS.includes(v as ProviderId);
 
 /**
  * The tab a panel Port may act for, or null. Only our own sidebar page qualifies, and the tab in the
@@ -130,18 +134,19 @@ function buildCommand(m: Record<string, unknown>, id: string): PanelCommand | nu
     case 'revoke_grant':
       return sessionId && isStr(m.grantId, ID_MAX) ? { id, type: 'revoke_grant', sessionId, grantId: m.grantId } : null;
     case 'credential_set': {
-      if (!isStr(m.key, SECRET_MAX)) return null;
-      if (m.remember == null) return { id, type: 'credential_set', key: m.key };
+      if (!isProvider(m.provider) || !isStr(m.key, SECRET_MAX)) return null;
+      if (m.remember == null) return { id, type: 'credential_set', provider: m.provider, key: m.key };
       const r = m.remember as Record<string, unknown> | null;
       return r !== null && typeof r === 'object' && isStr(r.passphrase, PASSPHRASE_MAX)
-        ? { id, type: 'credential_set', key: m.key, remember: { passphrase: r.passphrase } }
+        ? { id, type: 'credential_set', provider: m.provider, key: m.key, remember: { passphrase: r.passphrase } }
         : null;
     }
     case 'credential_unlock':
-      return isStr(m.passphrase, PASSPHRASE_MAX) ? { id, type: 'credential_unlock', passphrase: m.passphrase } : null;
+      return isProvider(m.provider) && isStr(m.passphrase, PASSPHRASE_MAX) ? { id, type: 'credential_unlock', provider: m.provider, passphrase: m.passphrase } : null;
     case 'credential_lock':
     case 'credential_forget':
     case 'list_models':
+      return isProvider(m.provider) ? { id, type: m.type, provider: m.provider } : null;
     case 'ack_infobar_notice':
     case 'diagnostics_export':
       return { id, type: m.type };
@@ -321,16 +326,29 @@ function originOf(url: string): string {
 }
 
 /** User-facing failure with a next step; provider vs browser vs engine stay distinct (spec §14, §15). */
-function failureFor(e: unknown): { text: string; action?: string } {
+/** `provider` names the model provider in the message ("AI Gateway", "OpenRouter", "Qwen Cloud Token Plan"). */
+function failureFor(e: unknown, provider: ProviderId = 'gateway'): { text: string; action?: string } {
   if (e instanceof Failure) return { text: e.message, action: e.action };
   const err = e as { name?: unknown; status?: unknown } | null;
   if (err?.name === 'GatewayHttpError' && typeof err.status === 'number') {
     const s = err.status;
-    if (s === 401 || s === 403) return { text: 'The AI Gateway rejected your key.', action: 'Check or re-enter your Gateway key, then Resume.' };
-    if (s === 402) return { text: 'Your AI Gateway account is out of credits.', action: 'Add credits, then Resume.' };
     if (s === 413) return { text: 'The conversation became too large for this model.', action: 'Start a new session with a narrower task.' };
-    if (s === 429 || s >= 500) return { text: 'The AI Gateway is busy or unavailable.', action: 'Try again later with Resume.' };
-    return { text: `The AI Gateway refused the request (HTTP ${s}).`, action: 'Check the model ID, or start a new session with another model.' };
+    if (provider === 'gateway') {
+      if (s === 401 || s === 403) return { text: 'The AI Gateway rejected your key.', action: 'Check or re-enter your Gateway key, then Resume.' };
+      if (s === 402) return { text: 'Your AI Gateway account is out of credits.', action: 'Add credits, then Resume.' };
+      if (s === 429 || s >= 500) return { text: 'The AI Gateway is busy or unavailable.', action: 'Try again later with Resume.' };
+      return { text: `The AI Gateway refused the request (HTTP ${s}).`, action: 'Check the model ID, or start a new session with another model.' };
+    }
+    // OpenRouter and Qwen: 403 can also mean the model (Qwen Team-only models) or moderation (OpenRouter), and 402 a
+    // spent Token Plan quota (lib/engine/route-fetch.ts).
+    const name = PROVIDERS[provider].label;
+    if (s === 401) return { text: `${name} rejected your key.`, action: `Check or re-enter your ${PROVIDERS[provider].short} key, then Resume.` };
+    if (s === 403) {
+      return { text: `${name} refused this request: the model may not be in your plan, or the content was flagged.`, action: 'Choose another model or change the task, then Resume.' };
+    }
+    if (s === 402) return { text: `Your ${name} account is out of credits or quota.`, action: 'Add credits or wait for the quota to renew, then Resume.' };
+    if (s === 429 || s >= 500) return { text: `${name} is busy or unavailable.`, action: 'Try again later with Resume.' };
+    return { text: `${name} refused the request (HTTP ${s}).`, action: 'Check the model, or start a new session with another model.' };
   }
   return { text: 'The agent engine or the network failed.', action: 'Resume to try again.' };
 }
@@ -343,6 +361,9 @@ export class SessionController {
   private readonly sessions = new Map<string, SessionRecord>();
   private readonly runs = new Map<string, Run>();
   private readonly ports = new Map<number, Set<Browser.runtime.Port>>();
+  /** OpenRouter models this extension supports (loadOpenRouterModels); empty until loaded. */
+  private openRouter: ModelOption[] = [];
+  private openRouterLoad: Promise<boolean> | null = null;
   private readonly history: LifecycleInput[] = [];
   private readonly chains = new Map<number, Promise<void>>();
   private readonly pendingActivity = new Map<string, ActivityEntry>();
@@ -548,21 +569,21 @@ export class SessionController {
       case 'revoke_grant':
         return this.revoke(this.own(tabId, cmd.sessionId), cmd.grantId, 'user');
       case 'credential_set':
-        await vault.setKey(cmd.key, cmd.remember);
+        await keyVault(cmd.provider).setKey(cmd.key, cmd.remember);
         return this.markAll();
       case 'credential_unlock': {
-        const r = await vault.unlock(cmd.passphrase);
+        const r = await keyVault(cmd.provider).unlock(cmd.passphrase);
         this.markAll();
         return r.ok ? { unlocked: true, retryAfterMs: 0 } : { unlocked: false, retryAfterMs: r.retryAfterMs };
       }
       case 'credential_lock':
-        await vault.lock();
+        await keyVault(cmd.provider).lock();
         return this.markAll();
       case 'credential_forget':
-        await vault.forget();
+        await keyVault(cmd.provider).forget();
         return this.markAll();
       case 'list_models':
-        return this.listModels();
+        return this.listModels(cmd.provider);
       case 'dataset_page': {
         const d = await this.dataset(tabId, cmd.datasetId);
         const rows = d.rows.slice(cmd.offset, cmd.offset + Math.min(cmd.limit, LIMITS.datasetPageMax));
@@ -644,7 +665,19 @@ export class SessionController {
   private async preflight(modelId: string): Promise<void> {
     if (this.envError) throw new Error(this.envError);
     if (!isValidModelId(modelId)) throw new Error('Choose a valid model ID (provider/model).');
-    if (!(await vault.getKey())) throw new Error('Set or unlock your AI Gateway key first.');
+    const provider = providerOf(modelId);
+    // OpenRouter and Qwen: only models that take images and text and call tools (spec §7.2).
+    if (provider === 'qwen' && !QWEN_MODELS.some((m) => m.id === modelId)) throw new Error('Choose one of the listed Qwen models.');
+    if (provider === 'openrouter' && !this.openRouter.some((m) => m.id === modelId)) {
+      // Empty after a worker restart, or the model is new: reload before deciding.
+      if (!(await this.loadOpenRouterModels())) throw new Error('Couldn’t load OpenRouter’s model list. Check your connection, then try again.');
+      if (!this.openRouter.some((m) => m.id === modelId)) {
+        throw new Error(
+          'That OpenRouter model isn’t available here: only models that accept images and text and support tools. Choose another, or start a new session with one.',
+        );
+      }
+    }
+    if (!(await keyVault(provider).getKey())) throw new Error(`Set or unlock your ${PROVIDERS[provider].label} key first.`);
   }
 
   /** One running task across the extension (spec §2.1); callers check and claim without an await between. */
@@ -841,20 +874,52 @@ export class SessionController {
     return d;
   }
 
-  private async listModels(): Promise<{ models: ModelOption[]; lastModelId: string | null }> {
-    const key = await vault.getKey();
+  private async listModels(provider: ProviderId): Promise<{ models: ModelOption[]; lastModelId: string | null }> {
+    const lastModelId = (await prefs.get()).lastModelId;
+    if (provider === 'qwen') return { models: QWEN_MODELS, lastModelId };
+    if (provider === 'openrouter') {
+      await this.loadOpenRouterModels();
+      this.markAll();
+      return { models: this.openRouter, lastModelId };
+    }
+    const key = await keyVault('gateway').getKey();
     let suggested: ModelOption[] = [];
     if (key) {
       try {
         const curated = new Set(CURATED_MODELS.map((m) => m.id));
         const ids = await engine.listModels(key, createGatewayFetch());
         // Suggestions only: custom IDs are labeled untested (spec §7.2).
-        suggested = ids.filter((id) => isValidModelId(id) && !curated.has(id)).slice(0, 500).map(modelOption);
+        suggested = ids.filter((id) => isValidModelId(id) && providerOf(id) === 'gateway' && !curated.has(id)).slice(0, 500).map((id) => modelOption(id));
       } catch (e) {
         diag('models.list_failed', { error: errName(e) });
       }
     }
-    return { models: [...CURATED_MODELS, ...suggested], lastModelId: (await prefs.get()).lastModelId };
+    return { models: [...CURATED_MODELS, ...suggested], lastModelId };
+  }
+
+  /**
+   * OpenRouter's models that take images and text, return text, and call tools (spec §7.2), kept for this worker's
+   * lifetime. The list needs no key; OpenRouter is the only destination. Resolves whether a list was loaded.
+   */
+  private async loadOpenRouterModels(): Promise<boolean> {
+    this.openRouterLoad ??= (async () => {
+      try {
+        const send = createGatewayFetch({ origin: PROVIDERS.openrouter.origin });
+        const response = await send(`${OPENROUTER_MODELS_URL}?supported_parameters=tools&input_modalities=image`, { method: 'GET' });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const models = openRouterModels(await response.json());
+        diag('models.openrouter', { count: models.length });
+        if (!models.length) return false;
+        this.openRouter = models;
+        return true;
+      } catch (e) {
+        diag('models.list_failed', { provider: 'openrouter', error: errName(e) });
+        return false;
+      } finally {
+        this.openRouterLoad = null; // a failure can be retried; a success is kept in this.openRouter
+      }
+    })();
+    return this.openRouterLoad;
   }
 
   // -------------------------------------------------------------------------------------------------
@@ -950,9 +1015,10 @@ export class SessionController {
           return '(The first observation failed; call inspect_page.)';
         },
       );
-      const apiKey = await vault.getKey();
+      const provider = providerOf(s.modelId);
+      const apiKey = await keyVault(provider).getKey();
       if (this.stale(s, run)) return void (await this.release(run));
-      if (!apiKey) throw new Failure('The AI Gateway key is locked or missing.', 'Unlock or set your key, then Resume.');
+      if (!apiKey) throw new Failure(`The ${PROVIDERS[provider].label} key is locked or missing.`, 'Unlock or set your key, then Resume.');
       s.webmcp = { available: found.available, apiShape: found.apiShape, toolSetHash };
       s.pageTools = listed;
       // First-class page tools are the start snapshot within the exposure limits (spec §9.6.3); the rest stay
@@ -967,14 +1033,15 @@ export class SessionController {
           url: target.url,
           title: s.tabTitle,
           task: s.task ?? input,
-          image: modelOption(s.modelId).image,
+          image: this.model(s.modelId).image,
           webmcpAvailable: found.available,
           pageToolNames,
           recoverySummary: recovery?.summary,
           recoveryKind: recovery?.kind,
         }),
         tools,
-        fetch: this.gatewayFetch(s, run),
+        fetch: this.modelFetch(s, run),
+        providerLabel: provider === 'gateway' ? 'AI Gateway' : PROVIDERS[provider].label,
         onDiagnostic: (d) => diag(d.kind, d.data),
       });
       if (this.stale(s, run)) return void (await this.release(run));
@@ -983,7 +1050,7 @@ export class SessionController {
     } catch (e) {
       // Engine errors arrive key-redacted (lib/engine/fx.ts); browser errors carry no page content.
       diag('run.setup_failed', { error: errName(e), message: errMessage(e).slice(0, 200) });
-      this.endRun(s, run, 'fail', failureFor(e));
+      this.endRun(s, run, 'fail', failureFor(e, providerOf(s.modelId)));
     }
   }
 
@@ -998,7 +1065,7 @@ export class SessionController {
       }
       this.startTurn(s, run, text);
     } catch (e) {
-      this.endRun(s, run, 'fail', failureFor(e));
+      this.endRun(s, run, 'fail', failureFor(e, providerOf(s.modelId)));
     }
   }
 
@@ -1043,8 +1110,19 @@ export class SessionController {
     return target;
   }
 
-  private gatewayFetch(s: SessionRecord, run: Run): typeof fetch {
-    const send = createGatewayFetch({
+  /** The session's model, with OpenRouter's capability data when known. */
+  private model(id: string): ModelOption {
+    return modelOption(id, this.openRouter);
+  }
+
+  /**
+   * The engine's transport for this session's provider: only that provider's origin is reachable (spec §13), and for
+   * OpenRouter and Qwen, fx's Gateway calls are translated to their chat completions API (lib/engine/route-fetch.ts).
+   */
+  private modelFetch(s: SessionRecord, run: Run): typeof fetch {
+    const provider = providerOf(s.modelId);
+    const transport = createGatewayFetch({
+      origin: PROVIDERS[provider].origin,
       onRequest: (info) => {
         diag('gateway.request', { ...info });
         if (run.dead) return;
@@ -1054,6 +1132,23 @@ export class SessionController {
         }
       },
     });
+    const m = this.model(s.modelId);
+    const send =
+      provider === 'gateway'
+        ? transport
+        : createRouteFetch(
+            {
+              label: PROVIDERS[provider].label,
+              chatUrl: CHAT_URLS[provider],
+              model: providerModelId(s.modelId),
+              catalogId: s.modelId,
+              contextWindow: m.contextWindow,
+              maxOutput: m.maxOutput,
+              dialect: provider,
+              extraHeaders: provider === 'openrouter' ? { 'X-OpenRouter-Title': 'Gentic Browser AI' } : undefined,
+            },
+            transport,
+          );
     return ((input: RequestInfo | URL, init?: RequestInit) => {
       // A model request (a POST; GETs are fx's model catalog) carries the steering queued before it starts: fx takes its
       // queue while building each request. Its steering_applied comes when the steer is queued, not delivered, and fx
@@ -1078,7 +1173,7 @@ export class SessionController {
       turn = run.conversation!.startTurn(input, run.abort.signal);
     } catch (e) {
       diag('engine.start_turn_failed', { error: errName(e) });
-      return void this.endRun(s, run, 'fail', failureFor(e));
+      return void this.endRun(s, run, 'fail', failureFor(e, providerOf(s.modelId)));
     }
     run.turn = turn;
     // ponytail: wall-clock limit per turn; a pause for the user only defers it, re-checked each minute.
@@ -1122,7 +1217,7 @@ export class SessionController {
     if (run.dead) return this.finalize(s, run);
     // Steering no model request carried (fx dropped it with the turn) is delivered like a queued message: as a follow-up.
     run.queued.push(...run.steered.splice(0));
-    if (failed) return void this.endRun(s, run, 'fail', failureFor(error));
+    if (failed) return void this.endRun(s, run, 'fail', failureFor(error, providerOf(s.modelId)));
     if (result?.stopReason === 'cancelled') {
       return void this.endRun(s, run, 'interrupt', { text: 'The agent turn was cancelled unexpectedly.', action: 'Resume to continue.' });
     }
@@ -1428,7 +1523,7 @@ export class SessionController {
       get refs() {
         return run.refs;
       },
-      imageResults: engine.capabilities.imageToolResults && modelOption(s.modelId).image,
+      imageResults: engine.capabilities.imageToolResults && this.model(s.modelId).image,
       gate: (signal) => this.gate(s, run, signal),
       checkBudget: (tool, args) => this.checkBudget(s, run, tool, args),
       journalPrepare: (e) => this.journalPrepare(s, run, e),
@@ -1982,9 +2077,8 @@ export class SessionController {
   private async buildState(tabId: number): Promise<PanelState> {
     await this.flushActivity();
     const s = this.current(tabId);
-    const [credential, remembered, p, activity, datasets, unreachable] = await Promise.all([
-      vault.state(),
-      vault.remembered(),
+    const [credentialList, p, activity, datasets, unreachable] = await Promise.all([
+      Promise.all(PROVIDER_IDS.map(async (id) => [id, { state: await keyVault(id).state(), remembered: await keyVault(id).remembered() }] as const)),
       prefs.get(),
       s ? store.activity(s.sessionId, LIMITS.activityInState) : [],
       s ? store.datasetsFor(s.sessionId) : [],
@@ -1996,16 +2090,16 @@ export class SessionController {
       .slice(0, EARLIER_SHOWN)
       .map((e) => ({ sessionId: e.sessionId, title: e.tabTitle, url: e.tabUrl, task: clip(e.task ?? '', 300), status: e.status, updatedAt: e.updatedAt }));
     const other = this.activeSession();
-    const custom = s?.modelId && !CURATED_MODELS.some((m) => m.id === s.modelId) ? [modelOption(s.modelId)] : [];
+    const known = [...CURATED_MODELS, ...QWEN_MODELS, ...this.openRouter];
+    const custom = s?.modelId && !known.some((m) => m.id === s.modelId) ? [this.model(s.modelId)] : [];
     return {
       tabId,
       session: s, // never holds the key (spec §13.1)
       activity,
       datasets,
       earlier,
-      credential,
-      remembered,
-      models: [...CURATED_MODELS, ...custom],
+      credentials: Object.fromEntries(credentialList) as PanelState['credentials'],
+      models: [...known, ...custom],
       lastModelId: p.lastModelId,
       otherRunning:
         other && other.ownerTabId !== tabId ? { sessionId: other.sessionId, generation: other.generation, tabId: other.ownerTabId, title: other.tabTitle } : null,
