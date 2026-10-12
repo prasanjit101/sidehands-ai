@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>WebMCP reviews</title>
+</head>
+<body>
+<h1>WebMCP reviews (different tools, A37)</h1>
+<p>WebMCP: <output id="webmcp-status">pending</output></p>
+<ol id="reviews" aria-label="Reviews"><li>Great lamp — 5 stars</li></ol>
+<script src="webmcp-register.js"></script>
+<script>
+  const reviews = document.getElementById('reviews');
+  fixtureWebMcp.registerAll([
+    {
+      name: 'list_reviews',
+      description: 'List product reviews. Read-only.',
+      inputSchema: { type: 'object', properties: {} },
+      annotations: { readOnlyHint: true },
+      async execute() {
+        return JSON.stringify({ reviews: [...reviews.children].map((li) => li.textContent) });
+      },
+    },
+    {
+      name: 'add_review',
+      description: 'Publish a product review under the signed-in user\'s name.',
+      inputSchema: {
+        type: 'object',
+        properties: { text: { type: 'string', maxLength: 200 }, stars: { type: 'integer', minimum: 1, maximum: 5 } },
+        required: ['text', 'stars'],
+        additionalProperties: false,
+      },
+      annotations: { consequentialHint: true },
+      async execute({ text, stars }) {
+        const li = document.createElement('li');
+        li.textContent = `${text} — ${stars} stars`;
+        reviews.append(li);
+        return JSON.stringify({ ok: true, count: reviews.children.length });
+      },
+    },
+  ]);
+</script>
+</body>
+</html>

@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Form fixture</title>
+<style>
+  body { font: 14px sans-serif; margin: 16px; }
+  label { display: block; margin: 6px 0; }
+  #hover-target { display: inline-block; padding: 8px; border: 1px solid #888; }
+  .spacer { height: 3000px; }
+</style>
+</head>
+<body>
+<h1>Contact form</h1>
+<form id="contact">
+  <label>Name <input id="name" name="name" type="text" autocomplete="off"></label>
+  <label>Email <input id="email" name="email" type="email" autocomplete="off"></label>
+  <label>Password <input id="password" name="password" type="password" autocomplete="off"></label>
+  <label>Message <textarea id="message" name="message"></textarea></label>
+  <label>Country
+    <select id="country" name="country">
+      <option value="">Choose</option>
+      <option value="in">India</option>
+      <option value="us">United States</option>
+      <option value="de">Germany</option>
+    </select>
+  </label>
+  <label><input id="subscribe" name="subscribe" type="checkbox"> Subscribe</label>
+  <fieldset>
+    <legend>Plan</legend>
+    <label><input id="plan-free" type="radio" name="plan" value="free" checked> Free</label>
+    <label><input id="plan-pro" type="radio" name="plan" value="pro"> Pro</label>
+  </fieldset>
+  <button id="submit" type="submit">Send</button>
+</form>
+<p id="confirmation" role="status" hidden></p>
+<p><span id="hover-target">Hover me</span> <output id="hover-state">not hovered</output></p>
+<p>Last key: <output id="last-key"></output></p>
+<div class="spacer"></div>
+<script>
+  // Page-world global: visible to page-world scripts, invisible to isolated worlds (spec §9.5.3).
+  window.fixtureMarker = 'page-world';
+  const form = document.getElementById('contact');
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(form));
+    delete data.password; // the confirmation never echoes the secret
+    const c = document.getElementById('confirmation');
+    c.textContent = 'Thanks ' + data.name + '! Submitted: ' + JSON.stringify(data);
+    c.hidden = false;
+  });
+  document.getElementById('hover-target').addEventListener('mouseenter', () => {
+    document.getElementById('hover-state').textContent = 'hovered';
+  });
+  document.addEventListener('keydown', (e) => {
+    document.getElementById('last-key').textContent = e.key;
+  });
+</script>
+</body>
+</html>

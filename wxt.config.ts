@@ -15,7 +15,6 @@ export default defineConfig({
     name: 'Gentic Browser AI',
     minimum_chrome_version: '142',
     permissions: ['sidePanel', 'debugger', 'storage', 'tabs'],
-    optional_permissions: ['notifications'],
     host_permissions: ['https://ai-gateway.vercel.sh/*'],
     action: { default_title: 'Open agent sidebar' },
     content_security_policy: {

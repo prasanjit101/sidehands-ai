@@ -51,6 +51,8 @@ tests/
 
 ## Module exports
 
+Final, reviewed APIs (with behavior details and integration obligations) are in each module's own doc in this folder; where this section and a module doc differ, the module doc wins.
+
 ### lib/engine/fx.ts
 ```ts
 export const fxEngine: AgentEngine;   // id 'fx', version '0.0.13', capabilities {checkpoint:true, steer:true, imageToolResults:true}
@@ -173,9 +175,9 @@ export async function getBrowserSessionId(): Promise<string>;   // stable for th
 ### lib/session/state.ts
 ```ts
 export type SessionEvent = 'start' | 'pause' | 'respond' | 'stop' | 'stopped' | 'complete' | 'fail' | 'interrupt' | 'resume' | 'settle';
-export function transition(from: SessionStatus, ev: SessionEvent): SessionStatus | null;   // null = illegal
+export function transition(from: SessionStatus, ev: SessionEvent, attention?: AttentionCategory | null): SessionStatus | null;   // null = illegal
 export function isActive(s: SessionStatus): boolean;      // running | needs_attention | stopping
-export function canResume(s: SessionStatus): boolean;     // interrupted | stopped | failed | needs_attention(sidebar_closed)
+export function canResume(s: SessionStatus, attention?: AttentionCategory | null): boolean;     // interrupted | stopped | failed | needs_attention(sidebar_closed)
 export function acceptsMessage(s: SessionStatus): 'steer' | 'follow_up' | 'reject';
 ```
 
@@ -190,7 +192,9 @@ export type LifecycleInput =
   | { kind: 'tab_replaced'; addedTabId: number; removedTabId: number; at: number }
   | { kind: 'tab_moved_window'; tabId: number; windowId: number; at: number };
 export type CloseClassification = 'hidden' | 'explicit_close' | 'tab_closed' | 'unclassified';
-export function classifyDisconnect(tabId: number, history: LifecycleInput[], tabState: { exists: boolean; active: boolean }): CloseClassification;
+export function classifyDisconnect(tabId: number, history: LifecycleInput[], tabState: { exists: boolean; active: boolean; windowId?: number }): CloseClassification;
+export function closeAction(c: CloseClassification, policy?: 'pause' | 'stop'): 'none' | 'pause' | 'stop';
+export const DISCONNECT_SKEW_MS: number;
 ```
 
 ### lib/session/grants.ts
@@ -198,7 +202,7 @@ export function classifyDisconnect(tabId: number, history: LifecycleInput[], tab
 export function actionGrantCovers(g: Grant, req: { origin: string; world: 'isolated'|'page'; effects: ScriptEffect[] }): boolean;
 export function webmcpGrantCovers(g: Grant, req: { toolName: string; origin: string; definitionHash: string }): boolean;
 export function actionScriptGrantable(req: { world: 'isolated'|'page'; effects: ScriptEffect[] }): boolean;
-export function grantsAfterOriginChange(grants: Grant[], newOrigin: string): Grant[];
+export function grantsAfterOriginChange(grants: Grant[], newOrigin: string, previousOrigin: string): Grant[];
 ```
 
 ### lib/credentials/vault.ts

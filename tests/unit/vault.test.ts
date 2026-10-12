@@ -1,0 +1,226 @@
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { fakeBrowser } from 'wxt/testing/fake-browser';
+
+type VaultModule = typeof import('../../lib/credentials/vault');
+
+// PBKDF2 at the production count costs ~120 ms per derivation; tests run cheap unless they opt in.
+const pbkdf2 = vi.hoisted(() => ({ iterations: 1_000, production: 0 }));
+vi.mock('../../lib/shared/limits', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../lib/shared/limits')>();
+  pbkdf2.production = actual.LIMITS.pbkdf2Iterations;
+  return { ...actual, LIMITS: { ...actual.LIMITS, get pbkdf2Iterations() { return pbkdf2.iterations; } } };
+});
+
+const KEY = 'vck_live_9f8e7d6c5b4a39281706f5e4d3c2b1a0';
+const PASS = 'correct horse battery';
+
+/** Fresh module instance = a restarted service worker (memory gone, storage kept). */
+async function restartWorker(): Promise<VaultModule> {
+  vi.resetModules();
+  return import('../../lib/credentials/vault');
+}
+
+/** Browser restart: storage.session is wiped and the worker starts fresh. */
+async function restartBrowser(): Promise<VaultModule> {
+  await fakeBrowser.storage.session.clear();
+  return restartWorker();
+}
+
+const everythingIn = async (area: 'local' | 'session') => JSON.stringify(await fakeBrowser.storage[area].get(null));
+
+let mod: VaultModule;
+beforeEach(async () => {
+  fakeBrowser.reset();
+  pbkdf2.iterations = 1_000;
+  mod = await restartWorker();
+});
+afterEach(() => vi.restoreAllMocks());
+
+describe('encryptSecret / decryptSecret', () => {
+  test('round-trips with a fresh salt and IV every time', async () => {
+    const a = await mod.encryptSecret(KEY, PASS, 1_000);
+    const b = await mod.encryptSecret(KEY, PASS, 1_000);
+    expect(await mod.decryptSecret(a, PASS)).toBe(KEY);
+    // Same passphrase, different Unicode normalization (as another input method may produce it).
+    const accented = await mod.encryptSecret(KEY, 'caf\u00e9 latte', 1_000);
+    expect(await mod.decryptSecret(accented, 'cafe\u0301 latte')).toBe(KEY);
+    expect(a.salt).not.toBe(b.salt);
+    expect(a.iv).not.toBe(b.iv);
+    expect(a.ciphertext).not.toBe(b.ciphertext);
+    expect(atob(a.salt)).toHaveLength(16);
+    expect(atob(a.iv)).toHaveLength(12);
+  });
+
+  test('wrong passphrase, tampering, and malformed blobs all fail with the same generic error', async () => {
+    const blob = await mod.encryptSecret(KEY, PASS, 1_000);
+    const flipped = atob(blob.ciphertext);
+    const tampered = { ...blob, ciphertext: btoa(String.fromCharCode(flipped.charCodeAt(0) ^ 1) + flipped.slice(1)) };
+    const attempts = [
+      () => mod.decryptSecret(blob, 'wrong passphrase'),
+      () => mod.decryptSecret(tampered, PASS),
+      () => mod.decryptSecret({ ...blob, iv: '***' }, PASS),
+      () => mod.decryptSecret({ ...blob, iterations: 0 }, PASS),
+      () => mod.decryptSecret({ ...blob, iterations: 1e12 }, PASS), // would pin the CPU
+      () => mod.decryptSecret(null as never, PASS),
+    ];
+    for (const attempt of attempts) await expect(attempt()).rejects.toThrow(/^Could not unlock the saved key\.$/);
+  });
+});
+
+test('remembered key: storage.local holds only ciphertext, salt, IV, iteration count (A48, A19)', async () => {
+  pbkdf2.iterations = pbkdf2.production;
+  await mod.vault.setKey(`  ${KEY}\n`, { passphrase: PASS });
+  expect(await mod.vault.getKey()).toBe(KEY); // trimmed
+  expect(await mod.vault.state()).toBe('set');
+  expect(await mod.vault.remembered()).toBe(true);
+
+  const local = await fakeBrowser.storage.local.get(null);
+  const blobs = Object.values(local);
+  expect(blobs).toHaveLength(1);
+  expect(Object.keys(blobs[0] as object).sort()).toEqual(['ciphertext', 'iterations', 'iv', 'salt', 'v']);
+  expect((blobs[0] as { iterations: number }).iterations).toBeGreaterThanOrEqual(600_000);
+  const serialized = await everythingIn('local');
+  expect(serialized).not.toContain(KEY);
+  expect(serialized).not.toContain(KEY.slice(4, 20));
+  expect(serialized).not.toContain(PASS);
+
+  // After a browser restart the key stays locked until the passphrase is entered.
+  const after = await restartBrowser();
+  expect(await after.vault.state()).toBe('locked');
+  expect(await after.vault.getKey()).toBeNull();
+  expect(await after.vault.unlock('not the passphrase')).toEqual({ ok: false, retryAfterMs: 0 });
+  expect(await after.vault.getKey()).toBeNull();
+  expect(await everythingIn('local')).not.toContain(KEY);
+  expect(await after.vault.unlock(PASS)).toEqual({ ok: true });
+  expect(await after.vault.getKey()).toBe(KEY);
+  expect(await after.vault.state()).toBe('set');
+});
+
+test('session-only key survives a worker restart but not a browser restart, and never touches storage.local', async () => {
+  await mod.vault.setKey(KEY);
+  expect(await everythingIn('local')).not.toContain(KEY);
+  expect(await (await restartWorker()).vault.getKey()).toBe(KEY);
+  const after = await restartBrowser();
+  expect(await after.vault.state()).toBe('not_set');
+  expect(await after.vault.getKey()).toBeNull();
+});
+
+describe('unlock backoff', () => {
+  let now = 1_000_000;
+  beforeEach(() => {
+    now = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+  });
+
+  test('free retries, then growing delays enforced without decrypting, surviving worker restarts', async () => {
+    await mod.vault.setKey(KEY, { passphrase: PASS });
+    let v = (await restartBrowser()).vault;
+
+    for (let i = 0; i < 3; i++) expect(await v.unlock(`wrong ${i}`)).toEqual({ ok: false, retryAfterMs: 0 });
+    expect(await v.unlock('wrong 3')).toEqual({ ok: false, retryAfterMs: 1_000 });
+
+    // Inside the window even the right passphrase is refused, and no key derivation is attempted.
+    const derive = vi.spyOn(crypto.subtle, 'deriveKey');
+    now += 400;
+    expect(await v.unlock(PASS)).toEqual({ ok: false, retryAfterMs: 600 });
+    v = (await restartWorker()).vault; // a worker restart does not reset the counter
+    expect(await v.unlock(PASS)).toEqual({ ok: false, retryAfterMs: 600 });
+    expect(derive).not.toHaveBeenCalled();
+
+    // Parallel attempts cannot all slip through the gate: only the first one decrypts.
+    now += 600;
+    const parallel = await Promise.all([v.unlock('wrong 4'), v.unlock('wrong 5'), v.unlock(PASS)]);
+    expect(parallel).toEqual([
+      { ok: false, retryAfterMs: 2_000 },
+      { ok: false, retryAfterMs: 2_000 },
+      { ok: false, retryAfterMs: 2_000 },
+    ]);
+    expect(derive).toHaveBeenCalledTimes(1);
+    expect(await v.state()).toBe('locked');
+
+    now += 2_000;
+    expect(await v.unlock(PASS)).toEqual({ ok: true });
+    expect(await v.state()).toBe('set');
+
+    // Success resets the counter: the next failure is free again.
+    await v.lock();
+    expect(await v.unlock('wrong again')).toEqual({ ok: false, retryAfterMs: 0 });
+  });
+
+  test('a clock set backwards cannot extend the lockout beyond one window', async () => {
+    await mod.vault.setKey(KEY, { passphrase: PASS });
+    const v = (await restartBrowser()).vault;
+    for (let i = 0; i < 4; i++) await v.unlock('wrong');
+    now -= 86_400_000;
+    expect(await v.unlock(PASS)).toEqual({ ok: false, retryAfterMs: 1_000 });
+    now += 1_000;
+    expect(await v.unlock(PASS)).toEqual({ ok: true });
+  });
+});
+
+test('lock and forget transitions', async () => {
+  const { vault } = mod;
+  expect(await vault.state()).toBe('not_set');
+  await vault.setKey(KEY, { passphrase: PASS });
+  await vault.lock();
+  expect(await vault.state()).toBe('locked');
+  expect(await vault.getKey()).toBeNull();
+  expect(await everythingIn('session')).not.toContain(KEY);
+  expect(await vault.unlock(PASS)).toEqual({ ok: true });
+
+  await vault.unlock('wrong'); // leaves a failure counter behind
+  await vault.forget();
+  expect(await vault.state()).toBe('not_set');
+  expect(await vault.remembered()).toBe(false);
+  expect(await vault.getKey()).toBeNull();
+  expect(await fakeBrowser.storage.local.get(null)).toEqual({});
+  expect(await vault.unlock(PASS)).toEqual({ ok: false, retryAfterMs: 0 }); // nothing to unlock
+
+  // Lock with a session-only key leaves nothing to unlock.
+  await vault.setKey(KEY);
+  await vault.lock();
+  expect(await vault.state()).toBe('not_set');
+});
+
+test('a new session-only key replaces a remembered one', async () => {
+  await mod.vault.setKey(KEY, { passphrase: PASS });
+  await mod.vault.setKey('vck_other_key');
+  expect(await mod.vault.remembered()).toBe(false);
+  const after = await restartBrowser();
+  expect(await after.vault.state()).toBe('not_set');
+});
+
+test('a remembered blob no passphrase could open reads as absent and never escalates the backoff', async () => {
+  const good = await mod.encryptSecret(KEY, PASS, 1_000);
+  const b64 = (n: number) => btoa('\0'.repeat(n));
+  const corrupt = [
+    { ...good, ciphertext: '!!!' }, // not base64 (e.g. a partially written profile)
+    { ...good, ciphertext: b64(16) }, // the GCM tag alone: no room for a key
+    { ...good, iv: b64(8) },
+    { ...good, salt: b64(4) },
+    { ...good, salt: 42 },
+  ];
+  for (const blob of corrupt) {
+    await fakeBrowser.storage.local.set({ gatewayKeyEncrypted: blob });
+    const { vault } = await restartWorker();
+    expect(await vault.state()).toBe('not_set');
+    expect(await vault.remembered()).toBe(false);
+    for (let i = 0; i < 5; i++) expect(await vault.unlock(PASS)).toEqual({ ok: false, retryAfterMs: 0 });
+    expect(await fakeBrowser.storage.local.get('gatewayKeyUnlockFailures')).toEqual({});
+    await expect(mod.decryptSecret(blob as never, PASS)).rejects.toThrow(/^Could not unlock the saved key\.$/);
+  }
+  // The real blob is still recognized.
+  await fakeBrowser.storage.local.set({ gatewayKeyEncrypted: good });
+  expect(await (await restartWorker()).vault.state()).toBe('locked');
+});
+
+test('invalid keys and weak passphrases are rejected without storing anything', async () => {
+  const { vault } = mod;
+  for (const bad of ['', '   ', 'vck abc', 'vck_\u0000abc', 'vck_ключ', 'x'.repeat(4097), 42 as never]) {
+    await expect(vault.setKey(bad)).rejects.toThrow('Enter a valid Gateway key.');
+  }
+  await expect(vault.setKey(KEY, { passphrase: 'short' })).rejects.toThrow(/passphrase/);
+  expect(await vault.state()).toBe('not_set');
+  expect(await fakeBrowser.storage.local.get(null)).toEqual({});
+  expect(await fakeBrowser.storage.session.get(null)).toEqual({});
+});

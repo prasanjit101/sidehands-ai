@@ -1,0 +1,151 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createGatewayFetch, type GatewayRequestInfo } from '../../lib/engine/gateway-fetch';
+
+const GATEWAY = 'https://ai-gateway.vercel.sh/v4/ai/language-model';
+
+/** Stand-in network: records each request and rejects when its signal aborts, like real fetch. */
+function stubNetwork(respond: () => Promise<Response> | Response = () => new Response('ok')) {
+  const calls: { url: string; init: RequestInit }[] = [];
+  const network = vi.fn((input: RequestInfo | URL, init: RequestInit = {}) => {
+    calls.push({ url: input instanceof Request ? input.url : String(input), init });
+    return new Promise<Response>((resolve, reject) => {
+      const signal = init.signal!;
+      if (signal.aborted) return reject(signal.reason);
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      Promise.resolve(respond()).then(resolve, reject);
+    });
+  });
+  vi.stubGlobal('fetch', network);
+  return { network, calls };
+}
+
+const never = () => new Promise<Response>(() => {});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+describe('createGatewayFetch destinations', () => {
+  it.each([
+    ['plain http to the Gateway host', 'http://ai-gateway.vercel.sh/v4/ai/language-model'],
+    ['lookalike suffix host', 'https://ai-gateway.vercel.sh.evil.com/v4/ai/language-model'],
+    ['lookalike prefix host', 'https://evil-ai-gateway.vercel.sh/v4'],
+    ['subdomain of the Gateway', 'https://x.ai-gateway.vercel.sh/v4'],
+    ['Gateway host in the path', 'https://evil.com/ai-gateway.vercel.sh/v4'],
+    ['credentials in the URL', 'https://user:pass@ai-gateway.vercel.sh/v4/ai/language-model'],
+    ['username only', 'https://ai-gateway.vercel.sh@evil.com/v4'],
+    ['non-default port', 'https://ai-gateway.vercel.sh:8443/v4'],
+    ['trailing-dot host', 'https://ai-gateway.vercel.sh./v4'],
+    ['another extension', 'chrome-extension://other-extension-id/fx-core.wasm'],
+    ['relative URL', '/v4/ai/language-model'],
+    ['data URL', 'data:text/plain,hello'],
+    ['javascript URL', 'javascript:alert(1)'],
+    ['file URL', 'file:///etc/passwd'],
+    ['garbage', 'not a url'],
+  ])('rejects %s before any network I/O', async (_label, url) => {
+    const { network } = stubNetwork();
+    const onRequest = vi.fn();
+    const gatewayFetch = createGatewayFetch({ onRequest });
+    await expect(gatewayFetch(url, { headers: { authorization: 'Bearer sk-secret-key' } })).rejects.toBeInstanceOf(
+      TypeError,
+    );
+    expect(network).not.toHaveBeenCalled();
+    expect(onRequest).toHaveBeenCalledWith(expect.objectContaining({ error: 'blocked_destination' }));
+    expect(JSON.stringify(onRequest.mock.calls)).not.toMatch(/user:pass|sk-secret-key/);
+  });
+
+  it('rejects a Request object aimed at another host', async () => {
+    const { network } = stubNetwork();
+    await expect(createGatewayFetch()(new Request('https://evil.example/collect'))).rejects.toBeInstanceOf(TypeError);
+    expect(network).not.toHaveBeenCalled();
+  });
+
+  it('allows the Gateway, refusing redirects and ambient credentials', async () => {
+    const { calls } = stubNetwork();
+    const response = await createGatewayFetch()(GATEWAY, { method: 'POST', body: '{}' });
+    expect(await response.text()).toBe('ok');
+    expect(calls[0]).toMatchObject({ url: GATEWAY, init: { method: 'POST', redirect: 'error', credentials: 'omit' } });
+  });
+
+  it('allows the default-port spelling and Request objects for the Gateway', async () => {
+    const { calls } = stubNetwork();
+    await createGatewayFetch()(new URL('https://ai-gateway.vercel.sh:443/coding-agent/v1/models'));
+    await createGatewayFetch()(new Request(GATEWAY, { method: 'POST', body: '{}' }));
+    expect(calls).toHaveLength(2);
+  });
+
+  it("allows the extension's own packaged assets", async () => {
+    const { calls } = stubNetwork();
+    const url = browser.runtime.getURL('/fx-core.wasm' as '/');
+    await createGatewayFetch()(url);
+    expect(calls[0]?.url).toBe(url);
+  });
+});
+
+describe('createGatewayFetch signals', () => {
+  it("propagates the caller's abort to the network request", async () => {
+    const { calls } = stubNetwork(never);
+    const caller = new AbortController();
+    const pending = createGatewayFetch()(GATEWAY, { signal: caller.signal });
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    caller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(calls[0]!.init.signal!.aborted).toBe(true);
+  });
+
+  it('honours an already-aborted caller signal', async () => {
+    stubNetwork();
+    const caller = new AbortController();
+    caller.abort();
+    await expect(createGatewayFetch()(GATEWAY, { signal: caller.signal })).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it("keeps a Request's own signal when init has none", async () => {
+    const { calls } = stubNetwork(never);
+    const caller = new AbortController();
+    const pending = createGatewayFetch()(new Request(GATEWAY, { signal: caller.signal }));
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    caller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('times out a request that gets no response and reports it without headers', async () => {
+    stubNetwork(never);
+    const reports: GatewayRequestInfo[] = [];
+    const gatewayFetch = createGatewayFetch({ timeoutMs: 20, onRequest: (r) => reports.push(r) });
+    await expect(
+      gatewayFetch(`${GATEWAY}?token=abc`, { headers: { authorization: 'Bearer sk-secret-key' } }),
+    ).rejects.toMatchObject({ name: 'TimeoutError' });
+    expect(reports).toEqual([{ url: GATEWAY, ms: expect.any(Number), error: 'TimeoutError' }]);
+  });
+
+  it('does not cut off a response body that streams past the timeout', async () => {
+    const { calls } = stubNetwork();
+    const response = await createGatewayFetch({ timeoutMs: 20 })(GATEWAY);
+    await new Promise((r) => setTimeout(r, 60));
+    expect(calls[0]!.init.signal!.aborted).toBe(false);
+    expect(response.status).toBe(200);
+  });
+
+  it('reports each answered request once: status and timing, no query or headers', async () => {
+    stubNetwork(() => new Response('no', { status: 401 }));
+    const reports: GatewayRequestInfo[] = [];
+    const gatewayFetch = createGatewayFetch({ onRequest: (r) => reports.push(r) });
+    const response = await gatewayFetch(`${GATEWAY}?token=abc#frag`, {
+      headers: { authorization: 'Bearer sk-secret-key' },
+    });
+    expect(response.status).toBe(401);
+    expect(reports).toEqual([{ url: GATEWAY, status: 401, ms: expect.any(Number) }]);
+  });
+
+  it('survives a throwing reporter', async () => {
+    stubNetwork(() => new Response('no', { status: 401 }));
+    const gatewayFetch = createGatewayFetch({
+      onRequest: () => {
+        throw new Error('reporter bug');
+      },
+    });
+    expect((await gatewayFetch(GATEWAY)).status).toBe(401);
+  });
+});

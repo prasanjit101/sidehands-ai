@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Custom dropdown fixture</title>
+<style>
+  body { font: 14px sans-serif; margin: 16px; }
+  [role=combobox] { display: inline-block; min-width: 160px; padding: 6px; border: 1px solid #888; cursor: pointer; }
+  [role=listbox] { list-style: none; margin: 0; padding: 0; border: 1px solid #888; width: 172px; }
+  [role=option] { padding: 6px; cursor: pointer; }
+  [role=option][aria-selected=true], [role=option].active { background: #def; }
+</style>
+</head>
+<body>
+<h1>Custom dropdown (ARIA combobox)</h1>
+<span id="fruit-label">Fruit</span>
+<div id="combo" role="combobox" tabindex="0" aria-labelledby="fruit-label" aria-haspopup="listbox"
+     aria-expanded="false" aria-controls="fruit-list">Choose a fruit</div>
+<ul id="fruit-list" role="listbox" aria-labelledby="fruit-label" hidden>
+  <li role="option" id="opt-apple" data-value="apple" aria-selected="false">Apple</li>
+  <li role="option" id="opt-banana" data-value="banana" aria-selected="false">Banana</li>
+  <li role="option" id="opt-cherry" data-value="cherry" aria-selected="false">Cherry</li>
+</ul>
+<p>Selected: <output id="selected"></output></p>
+<script>
+  const combo = document.getElementById('combo');
+  const list = document.getElementById('fruit-list');
+  const options = [...list.querySelectorAll('[role=option]')];
+  let active = -1;
+  function setOpen(open) {
+    list.hidden = !open;
+    combo.setAttribute('aria-expanded', String(open));
+    if (!open) combo.removeAttribute('aria-activedescendant');
+  }
+  function setActive(i) {
+    active = (i + options.length) % options.length;
+    options.forEach((o, j) => o.classList.toggle('active', j === active));
+    combo.setAttribute('aria-activedescendant', options[active].id);
+  }
+  function choose(o) {
+    options.forEach((x) => x.setAttribute('aria-selected', String(x === o)));
+    combo.textContent = o.textContent;
+    document.getElementById('selected').textContent = o.dataset.value;
+    setOpen(false);
+  }
+  combo.addEventListener('click', () => setOpen(list.hidden));
+  options.forEach((o) => o.addEventListener('click', () => choose(o)));
+  combo.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown') { setOpen(true); setActive(active + 1); e.preventDefault(); }
+    else if (e.key === 'ArrowUp') { setOpen(true); setActive(active - 1); e.preventDefault(); }
+    else if (e.key === 'Enter' && !list.hidden && active >= 0) { choose(options[active]); e.preventDefault(); }
+    else if (e.key === 'Escape') setOpen(false);
+  });
+  document.addEventListener('click', (e) => {
+    if (!combo.contains(e.target) && !list.contains(e.target)) setOpen(false);
+  });
+</script>
+</body>
+</html>

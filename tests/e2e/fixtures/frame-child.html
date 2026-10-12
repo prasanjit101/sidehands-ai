@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Frame child</title>
+</head>
+<body>
+<p>Frame content from <output id="origin"></output></p>
+<label>Frame input <input id="frame-input" autocomplete="off"></label>
+<button id="frame-button">Frame button</button>
+<output id="frame-result"></output>
+<script>
+  document.getElementById('origin').textContent = location.origin;
+  document.getElementById('frame-button').addEventListener('click', () => {
+    document.getElementById('frame-result').textContent = 'clicked:' + document.getElementById('frame-input').value;
+  });
+</script>
+</body>
+</html>

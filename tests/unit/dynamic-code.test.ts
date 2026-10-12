@@ -1,0 +1,56 @@
+// The Phase 0 item 12 string-to-code indicator (tests/e2e/dynamic-code.ts, spec §12.2). Regression for
+// the review finding that it missed bare Function(...) and indirect/member/computed eval.
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, expect, test } from 'vitest';
+import { DYNAMIC_CODE, dynamicCodeIn } from '../e2e/dynamic-code';
+
+test.each([
+  'new Function("a", "return a")',
+  'Function("return this")()',
+  'globalThis.Function("x")',
+  'Reflect.construct(Function, ["return 1"])',
+  '(function(){}).constructor("return this")()',
+  'eval(x)',
+  '(0, eval)("this")',
+  '(0,eval)(src)',
+  'globalThis.eval(x)',
+  'window["eval"](x)',
+  "self['eval'](x)",
+  'setTimeout("alert(1)", 0)',
+  'setInterval(`tick()`, 10)',
+])('flags %s', (code) => {
+  expect(DYNAMIC_CODE.test(code)).toBe(true);
+});
+
+test.each([
+  'isFunction(x)',
+  'x instanceof Function',
+  'typeof f === "function"',
+  'AsyncFunction.prototype',
+  'el.evaluate(x)',
+  'retrieval(x)',
+  "script-src 'self' 'wasm-unsafe-eval'",
+  'new this.constructor(x)',
+  'setTimeout(() => {}, 0)',
+  'setTimeout(fn, 0)',
+])('does not flag %s', (code) => {
+  expect(DYNAMIC_CODE.test(code)).toBe(false);
+});
+
+let dir: string | undefined;
+afterEach(() => {
+  if (dir) rmSync(dir, { recursive: true, force: true });
+  dir = undefined;
+});
+
+test('dynamicCodeIn reports only JavaScript files that match, recursively', () => {
+  dir = mkdtempSync(join(tmpdir(), 'gentic-dyncode-'));
+  mkdirSync(join(dir, 'chunks'));
+  writeFileSync(join(dir, 'clean.js'), 'export const f = (x) => x instanceof Function;');
+  writeFileSync(join(dir, 'chunks', 'dep.mjs'), 'export const g = () => (0, eval)("this");');
+  writeFileSync(join(dir, 'legacy.cjs'), 'module.exports = Function("return this")();');
+  writeFileSync(join(dir, 'notes.txt'), 'eval(x)');
+  expect(dynamicCodeIn(dir).sort()).toEqual([join(dir, 'chunks', 'dep.mjs'), join(dir, 'legacy.cjs')]);
+});

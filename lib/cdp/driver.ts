@@ -1,0 +1,288 @@
+// chrome.debugger transport for one assigned tab (spec §6.4, §9.4).
+// Everything here is scoped to `{tabId}` (and its flattened OOPIF child sessions): never the active tab,
+// never Page.bringToFront, never tab/window activation (spec §3.2).
+
+import { diag } from '../shared/diag';
+import { LIMITS } from '../shared/limits';
+import type { CdpListener, ConsoleEntry, TabTarget, TargetSignal } from './target';
+
+const PROTOCOL_VERSION = '1.3';
+const AUTO_ATTACH = { autoAttach: true, waitForDebuggerOnStart: false, flatten: true, filter: [{ type: 'iframe' }] };
+const CONSOLE_TEXT_MAX = 1_000;
+const DIALOG_TEXT_MAX = 2_000;
+
+/** frameId -> flattened child session, per target. An OOPIF's root frame id equals its target id. */
+const frameSessions = new WeakMap<object, Map<string, string>>();
+/** One driver per tab inside this worker; a new attach replaces the old one. */
+const live = new Map<number, TabTarget>();
+/** The latest attach per tab. Attaches to one tab run one after another (CLAUDE.md: one task, one tab). */
+const attaching = new Map<number, Promise<unknown>>();
+
+/** The OOPIF child session that owns `frameId`, or undefined for frames rendered by the tab's main session. */
+export function frameSession(t: object, frameId: string): string | undefined {
+  return frameSessions.get(t)?.get(frameId);
+}
+
+export function attachTabTarget(tabId: number, onSignal: (s: TargetSignal) => void): Promise<TabTarget> {
+  // Overlapping attaches (start vs. resume, reattach racing a new run) would both pass the `live` check, and the
+  // second would take the first's live session for a stale one and detach it, leaving two drivers on one tab.
+  // Queued, each attach sees the previous one in `live` and replaces it.
+  const run = (attaching.get(tabId) ?? Promise.resolve()).catch(() => {}).then(() => attachOnce(tabId, onSignal));
+  attaching.set(tabId, run);
+  const forget = () => {
+    if (attaching.get(tabId) === run) attaching.delete(tabId);
+  };
+  run.then(forget, forget);
+  return run;
+}
+
+async function attachOnce(tabId: number, onSignal: (s: TargetSignal) => void): Promise<TabTarget> {
+  await live.get(tabId)?.detach();
+
+  const debuggee = { tabId };
+  const listeners = new Set<CdpListener>();
+  const sessions = new Map<string, string>(); // sessionId -> frameId
+  const frames = new Map<string, string>(); // frameId -> sessionId
+  const ring: ConsoleEntry[] = [];
+  let attached = false;
+  let closed = false;
+  let epoch = 0;
+  let mainFrameId: string | null = null;
+  let url = '';
+  let expectUntil = 0;
+  let requestedAt = 0;
+  let dialog: { sessionId?: string } | null = null;
+
+  const signal = (s: TargetSignal) => {
+    try {
+      onSignal(s);
+    } catch {
+      diag('cdp.signal_handler_error', { type: s.type });
+    }
+  };
+
+  async function send<T = any>(method: string, params?: Record<string, unknown>, sessionId?: string): Promise<T> {
+    if (!attached) throw new Error('Debugger is not attached to the tab');
+    // Child sessions must belong to this tab's attachment; never route anywhere else.
+    if (sessionId !== undefined && !sessions.has(sessionId)) throw new Error('Unknown CDP session for this tab');
+    const target = sessionId === undefined ? debuggee : { tabId, sessionId };
+    return (await browser.debugger.sendCommand(target, method, params)) as T;
+  }
+
+  function pushConsole(level: 'error' | 'warning', text: string, src?: string) {
+    ring.push({ level, text: text.slice(0, CONSOLE_TEXT_MAX), url: src || undefined, at: Date.now() });
+    if (ring.length > LIMITS.consoleEntries) ring.splice(0, ring.length - LIMITS.consoleEntries);
+  }
+
+  // ponytail: user-initiated heuristic. A main-frame navigation counts as agent/page-caused when it follows
+  // Page.frameRequestedNavigation (renderer-initiated: link, form, script) or lands inside an
+  // expectNavigation() window. Misses: page-script history.back() looks user-initiated, and a user
+  // navigation inside an agent's expect window looks agent-caused. Upgrade if Chrome exposes the
+  // navigation initiator to extensions.
+  function consumeAgentOrPage(): boolean {
+    const now = Date.now();
+    const caused = now < expectUntil || now - requestedAt < LIMITS.navigationTimeoutMs;
+    expectUntil = 0;
+    requestedAt = 0;
+    return caused;
+  }
+
+  function onDialog(p: any, sessionId?: string) {
+    if (dialog) return; // the same dialog can be reported by the page and a child session
+    dialog = { sessionId };
+    const base = {
+      type: 'dialog' as const,
+      dialogType: p.type as 'alert' | 'confirm' | 'prompt' | 'beforeunload',
+      message: String(p.message ?? '').slice(0, DIALOG_TEXT_MAX),
+      defaultPrompt: p.defaultPrompt,
+      url: String(p.url ?? ''),
+    };
+    if (base.dialogType !== 'alert') return signal({ ...base, autoHandled: false });
+    // alert: acknowledge and report (spec §4). If that fails, the user decides.
+    send('Page.handleJavaScriptDialog', { accept: true }, sessionId).then(
+      () => signal({ ...base, autoHandled: true }),
+      () => signal({ ...base, autoHandled: false }),
+    );
+  }
+
+  function handle(method: string, p: any, sid?: string) {
+    switch (method) {
+      case 'Target.attachedToTarget': {
+        if (p.targetInfo?.type !== 'iframe') return;
+        sessions.set(p.sessionId, p.targetInfo.targetId);
+        frames.set(p.targetInfo.targetId, p.sessionId);
+        const setup: [string, Record<string, unknown>?][] = [
+          ['Page.enable'],
+          ['Runtime.enable'],
+          ['DOM.enable'],
+          ['Emulation.setFocusEmulationEnabled', { enabled: true }],
+          ['Target.setAutoAttach', AUTO_ATTACH],
+        ];
+        if (p.waitingForDebugger) setup.push(['Runtime.runIfWaitingForDebugger']);
+        for (const [m, prm] of setup) send(m, prm, p.sessionId).catch(() => {});
+        return;
+      }
+      case 'Target.detachedFromTarget': {
+        const frameId = sessions.get(p.sessionId);
+        sessions.delete(p.sessionId);
+        if (frameId && frames.get(frameId) === p.sessionId) frames.delete(frameId);
+        return;
+      }
+      case 'Page.javascriptDialogOpening':
+        return onDialog(p, sid);
+      case 'Page.javascriptDialogClosed':
+        dialog = null;
+        return;
+      case 'Log.entryAdded':
+        if (p.entry?.level === 'error' || p.entry?.level === 'warning') pushConsole(p.entry.level, String(p.entry.text ?? ''), p.entry.url);
+        return;
+      case 'Runtime.consoleAPICalled': {
+        const level = p.type === 'error' || p.type === 'assert' ? 'error' : p.type === 'warning' ? 'warning' : null;
+        if (level) pushConsole(level, formatArgs(p.args), p.stackTrace?.callFrames?.[0]?.url);
+        return;
+      }
+      case 'Runtime.exceptionThrown': {
+        const d = p.exceptionDetails ?? {};
+        pushConsole('error', String(d.exception?.description ?? d.text ?? 'Uncaught exception'), d.url);
+        return;
+      }
+    }
+    if (sid) return; // navigation state below tracks the tab's main frame only
+    switch (method) {
+      case 'Page.frameRequestedNavigation':
+        if (p.frameId === mainFrameId && p.disposition === 'currentTab') requestedAt = Date.now();
+        return;
+      case 'Page.frameNavigated': {
+        if (p.frame?.parentId) return;
+        mainFrameId = p.frame.id;
+        url = String(p.frame.url ?? '') + String(p.frame.urlFragment ?? '');
+        epoch++; // new document: refs and contexts from the old one are invalid (spec §8.1)
+        dialog = null;
+        signal({ type: 'navigated', url, epoch, sameDocument: false, userInitiated: !consumeAgentOrPage() });
+        return;
+      }
+      case 'Page.navigatedWithinDocument': {
+        if (p.frameId !== mainFrameId) return;
+        url = String(p.url ?? '');
+        const caused = consumeAgentOrPage();
+        // pushState/hash changes are almost always page script; only 'other' (history traversal) can be the user.
+        signal({ type: 'navigated', url, epoch, sameDocument: true, userInitiated: !caused && p.navigationType === 'other' });
+        return;
+      }
+    }
+  }
+
+  const onEvent = (source: { tabId?: number; sessionId?: string }, method: string, params?: object) => {
+    if (source.tabId !== tabId || closed) return;
+    const p: any = params ?? {};
+    handle(method, p, source.sessionId);
+    for (const l of [...listeners]) {
+      try {
+        l(method, p, source.sessionId);
+      } catch {
+        diag('cdp.listener_error', { method });
+      }
+    }
+  };
+
+  function release() {
+    closed = true;
+    attached = false;
+    listeners.clear();
+    sessions.clear();
+    frames.clear();
+    browser.debugger.onEvent.removeListener(onEvent);
+    browser.debugger.onDetach.removeListener(onDetach);
+    if (live.get(tabId) === target) live.delete(tabId);
+  }
+
+  // Includes 'canceled_by_user' (infobar Cancel, spec §4 / A49) and 'target_closed'.
+  function onDetach(source: { tabId?: number }, reason: string) {
+    if (source.tabId !== tabId || closed) return;
+    release();
+    diag('cdp.detached', { reason });
+    signal({ type: 'detached', reason });
+  }
+
+  const target: TabTarget = {
+    tabId,
+    get attached() {
+      return attached;
+    },
+    get documentEpoch() {
+      return epoch;
+    },
+    get mainFrameId() {
+      return mainFrameId;
+    },
+    get url() {
+      return url;
+    },
+    send,
+    on(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    async detach() {
+      if (closed) return;
+      release();
+      await browser.debugger.detach(debuggee).catch(() => {});
+    },
+    async handleDialog(accept, promptText) {
+      const d = dialog;
+      if (!d) return; // already closed (e.g. the user answered Chrome's own dialog)
+      await send('Page.handleJavaScriptDialog', promptText === undefined ? { accept } : { accept, promptText }, d.sessionId);
+      dialog = null;
+    },
+    expectNavigation(windowMs = LIMITS.navigationTimeoutMs) {
+      expectUntil = Date.now() + windowMs;
+    },
+    consoleEntries() {
+      return ring.slice();
+    },
+  };
+  frameSessions.set(target, frames);
+
+  browser.debugger.onEvent.addListener(onEvent);
+  browser.debugger.onDetach.addListener(onDetach);
+  let didAttach = false;
+  try {
+    try {
+      await browser.debugger.attach(debuggee, PROTOCOL_VERSION);
+    } catch (e) {
+      // A stale attachment of ours (e.g. from before a worker restart) blocks re-attach; drop it once. No live or
+      // pending driver of this worker can own it: attaches are queued and the previous one was detached above.
+      // Another extension's attachment can't be detached by us, so the retry fails with its error.
+      if (!/already attached/i.test(String((e as Error)?.message ?? e))) throw e;
+      await browser.debugger.detach(debuggee).catch(() => {});
+      await browser.debugger.attach(debuggee, PROTOCOL_VERSION);
+    }
+    didAttach = true;
+    attached = true;
+    await Promise.all([send('Page.enable'), send('Runtime.enable'), send('DOM.enable'), send('Log.enable')]);
+    await send('Page.setLifecycleEventsEnabled', { enabled: true });
+    // Focus-dependent widgets behave as if focused without focusing the window (spec §9.4).
+    await send('Emulation.setFocusEmulationEnabled', { enabled: true });
+    // ponytail: unfreezes once at attach; re-assert before actions if Phase 0 shows tabs freeze mid-run.
+    await send('Page.setWebLifecycleState', { state: 'active' }).catch(() => {});
+    const { frameTree } = await send('Page.getFrameTree');
+    mainFrameId = frameTree.frame.id;
+    url = String(frameTree.frame.url ?? '') + String(frameTree.frame.urlFragment ?? '');
+    // OOPIF child sessions (spec §9.3). Best effort: same-process frames work without it.
+    await send('Target.setAutoAttach', AUTO_ATTACH).catch((e) => diag('cdp.auto_attach_failed', { error: String(e).slice(0, 200) }));
+  } catch (e) {
+    release();
+    if (didAttach) await browser.debugger.detach(debuggee).catch(() => {});
+    diag('cdp.attach_failed', { error: String((e as Error)?.message ?? e).slice(0, 200) });
+    throw e;
+  }
+  live.set(tabId, target);
+  diag('cdp.attached', { tabId });
+  return target;
+}
+
+function formatArgs(args: any[] | undefined): string {
+  return (args ?? [])
+    .map((a) => (a?.type === 'string' ? String(a.value) : a?.value !== undefined ? JSON.stringify(a.value) : (a?.unserializableValue ?? a?.description ?? a?.type ?? '')))
+    .join(' ');
+}

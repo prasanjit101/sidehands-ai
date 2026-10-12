@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Focus-dependent widget</title>
+</head>
+<body>
+<h1>Focus-gated autocomplete</h1>
+<!-- Like many autocompletes, suggestions render only while the document has focus. In a background
+     tab this fails unless the target has focus emulation (spec §9.4). -->
+<label>Fruit search <input id="search" autocomplete="off"></label>
+<ul id="suggestions" role="listbox" aria-label="Suggestions"></ul>
+<p>Focus: <output id="focus-state">none</output></p>
+<script>
+  const input = document.getElementById('search');
+  const list = document.getElementById('suggestions');
+  const state = document.getElementById('focus-state');
+  input.addEventListener('focus', () => { state.textContent = 'focused'; });
+  input.addEventListener('blur', () => { state.textContent = 'blurred'; });
+  input.addEventListener('input', () => {
+    list.replaceChildren();
+    if (!document.hasFocus() || !input.value) return;
+    for (const fruit of ['apple', 'apricot', 'avocado', 'banana']) {
+      if (!fruit.startsWith(input.value)) continue;
+      const li = document.createElement('li');
+      li.setAttribute('role', 'option');
+      li.textContent = fruit;
+      list.append(li);
+    }
+  });
+</script>
+</body>
+</html>

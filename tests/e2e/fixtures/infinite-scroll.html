@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Infinite scroll fixture</title>
+<style>
+  body { font: 14px sans-serif; margin: 16px; }
+  #feed { height: 300px; overflow: auto; border: 1px solid #888; }
+  #feed li { height: 24px; }
+</style>
+</head>
+<body>
+<h1>Feed (nested scroll container)</h1>
+<div id="feed" role="feed" aria-label="Feed">
+  <ul id="items"></ul>
+  <p id="loading">Loading more…</p>
+</div>
+<script>
+  // Appends 20 items whenever the container nears its bottom, up to 100. Synchronous, so the
+  // item count is a deterministic function of how far the container was scrolled.
+  const feed = document.getElementById('feed');
+  const items = document.getElementById('items');
+  const MAX = 100;
+  let n = 0;
+  function load() {
+    for (let i = 0; i < 20 && n < MAX; i++) {
+      const li = document.createElement('li');
+      li.textContent = 'Item ' + ++n;
+      items.append(li);
+    }
+    if (n >= MAX) document.getElementById('loading').textContent = 'End of feed';
+  }
+  load();
+  feed.addEventListener('scroll', () => {
+    if (feed.scrollTop + feed.clientHeight >= feed.scrollHeight - 50) load();
+  });
+</script>
+</body>
+</html>

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SPA fixture</title>
+</head>
+<body>
+<nav>
+  <a href="spa.html?view=home" data-route>Home</a>
+  <a href="spa.html?view=products" data-route>Products</a>
+  <a href="spa.html?view=about" data-route>About</a>
+</nav>
+<main id="view"></main>
+<script>
+  // Same-document navigation via history.pushState; query-string routes keep reloads static.
+  const views = { home: 'Welcome home', products: 'Product list: lamp, desk, chair', about: 'About this store' };
+  function render() {
+    const view = new URLSearchParams(location.search).get('view') ?? 'home';
+    document.getElementById('view').textContent = views[view] ?? 'Not found';
+    document.title = 'SPA — ' + view;
+  }
+  document.querySelectorAll('[data-route]').forEach((a) => a.addEventListener('click', (e) => {
+    e.preventDefault();
+    history.pushState({}, '', a.href);
+    render();
+  }));
+  addEventListener('popstate', render);
+  render();
+</script>
+</body>
+</html>

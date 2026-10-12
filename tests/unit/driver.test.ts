@@ -1,0 +1,209 @@
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { fakeBrowser } from 'wxt/testing/fake-browser';
+import { attachTabTarget, frameSession } from '../../lib/cdp/driver';
+import type { TabTarget, TargetSignal } from '../../lib/cdp/target';
+import { LIMITS } from '../../lib/shared/limits';
+
+// A fake chrome.debugger: records commands, lets the test emit CDP events and detaches.
+function fakeDebugger() {
+  const events = new Set<(...a: any[]) => void>();
+  const detaches = new Set<(...a: any[]) => void>();
+  const sent: { target: any; method: string; params?: any }[] = [];
+  const api = {
+    attach: vi.fn(async (_t: unknown, _v: string) => {}),
+    detach: vi.fn(async (_t: unknown) => {}),
+    sendCommand: vi.fn(async (target: any, method: string, params?: any) => {
+      sent.push({ target, method, params });
+      if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'MAIN', url: 'https://a.test/start' } } };
+      return {};
+    }),
+    onEvent: { addListener: (f: any) => events.add(f), removeListener: (f: any) => events.delete(f) },
+    onDetach: { addListener: (f: any) => detaches.add(f), removeListener: (f: any) => detaches.delete(f) },
+  };
+  (fakeBrowser as any).debugger = api;
+  return {
+    api,
+    sent,
+    emit: (source: object, method: string, params: object) => [...events].forEach((f) => f(source, method, params)),
+    detach: (source: object, reason: string) => [...detaches].forEach((f) => f(source, reason)),
+    listenerCount: () => events.size + detaches.size,
+  };
+}
+
+const TAB = 11;
+const main = (url: string, extra: object = {}) => ({ frame: { id: 'MAIN', loaderId: 'L', url, ...extra }, type: 'Navigation' });
+
+let dbg: ReturnType<typeof fakeDebugger>;
+let signals: TargetSignal[];
+let targets: TabTarget[];
+beforeEach(() => {
+  dbg = fakeDebugger();
+  signals = [];
+  targets = [];
+});
+afterEach(async () => {
+  for (const t of targets) await t.detach();
+});
+const attach = async () => {
+  const t = await attachTabTarget(TAB, (s) => signals.push(s));
+  targets.push(t);
+  return t;
+};
+
+describe('attachTabTarget', () => {
+  test('attaches protocol 1.3 to the given tab only and enables the background-safe domains', async () => {
+    const t = await attach();
+    expect(dbg.api.attach).toHaveBeenCalledWith({ tabId: TAB }, '1.3');
+    const methods = dbg.sent.map((s) => s.method);
+    for (const m of ['Page.enable', 'Runtime.enable', 'DOM.enable', 'Log.enable', 'Page.setLifecycleEventsEnabled', 'Emulation.setFocusEmulationEnabled', 'Target.setAutoAttach']) {
+      expect(methods).toContain(m);
+    }
+    expect(methods).not.toContain('Page.bringToFront');
+    expect(dbg.sent.every((s) => s.target.tabId === TAB)).toBe(true);
+    expect(dbg.sent.find((s) => s.method === 'Target.setAutoAttach')?.params).toMatchObject({ autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
+    expect(t).toMatchObject({ tabId: TAB, attached: true, mainFrameId: 'MAIN', url: 'https://a.test/start', documentEpoch: 0 });
+  });
+
+  test('a failed attach throws and leaves no listeners behind', async () => {
+    dbg.api.attach.mockRejectedValueOnce(new Error('Cannot access a chrome:// URL'));
+    await expect(attach()).rejects.toThrow('chrome://');
+    expect(dbg.listenerCount()).toBe(0);
+    expect(dbg.api.detach).not.toHaveBeenCalled();
+  });
+});
+
+describe('navigation and epochs', () => {
+  test('main-frame document changes bump the epoch; subframes and other tabs do not', async () => {
+    const t = await attach();
+    dbg.emit({ tabId: 99 }, 'Page.frameNavigated', main('https://other.test/'));
+    dbg.emit({ tabId: TAB }, 'Page.frameNavigated', { frame: { id: 'SUB', parentId: 'MAIN', url: 'https://ads.test/' } });
+    expect(t.documentEpoch).toBe(0);
+    expect(signals).toEqual([]);
+
+    dbg.emit({ tabId: TAB }, 'Page.frameNavigated', main('https://a.test/next', { urlFragment: '#top' }));
+    expect(t.documentEpoch).toBe(1);
+    expect(t.url).toBe('https://a.test/next#top');
+    expect(signals).toEqual([{ type: 'navigated', url: 'https://a.test/next#top', epoch: 1, sameDocument: false, userInitiated: true }]);
+  });
+
+  test('renderer-requested and agent-expected navigations are not user-initiated', async () => {
+    const t = await attach();
+    dbg.emit({ tabId: TAB }, 'Page.frameRequestedNavigation', { frameId: 'MAIN', url: 'https://a.test/link', disposition: 'currentTab', reason: 'anchorClick' });
+    dbg.emit({ tabId: TAB }, 'Page.frameNavigated', main('https://a.test/link'));
+    t.expectNavigation(1_000);
+    dbg.emit({ tabId: TAB }, 'Page.frameNavigated', main('https://a.test/typed'));
+    dbg.emit({ tabId: TAB }, 'Page.frameNavigated', main('https://a.test/omnibox')); // expectation was consumed
+    expect(signals.map((s) => s.type === 'navigated' && s.userInitiated)).toEqual([false, false, true]);
+    expect(t.documentEpoch).toBe(3);
+  });
+
+  test('same-document navigations keep the epoch; only history traversal can be the user', async () => {
+    const t = await attach();
+    dbg.emit({ tabId: TAB }, 'Page.navigatedWithinDocument', { frameId: 'MAIN', url: 'https://a.test/spa/2', navigationType: 'historyApi' });
+    dbg.emit({ tabId: TAB }, 'Page.navigatedWithinDocument', { frameId: 'MAIN', url: 'https://a.test/spa/1', navigationType: 'other' });
+    expect(t.documentEpoch).toBe(0);
+    expect(t.url).toBe('https://a.test/spa/1');
+    expect(signals).toEqual([
+      { type: 'navigated', url: 'https://a.test/spa/2', epoch: 0, sameDocument: true, userInitiated: false },
+      { type: 'navigated', url: 'https://a.test/spa/1', epoch: 0, sameDocument: true, userInitiated: true },
+    ]);
+  });
+});
+
+describe('dialogs (spec §4, A17)', () => {
+  test('alerts are accepted automatically and reported', async () => {
+    await attach();
+    dbg.emit({ tabId: TAB }, 'Page.javascriptDialogOpening', { type: 'alert', message: 'Saved!', url: 'https://a.test/', hasBrowserHandler: true });
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
+    expect(dbg.sent.find((s) => s.method === 'Page.handleJavaScriptDialog')?.params).toEqual({ accept: true });
+    expect(signals[0]).toMatchObject({ type: 'dialog', dialogType: 'alert', message: 'Saved!', autoHandled: true });
+  });
+
+  test('confirm waits for the user; handleDialog answers once', async () => {
+    const t = await attach();
+    dbg.emit({ tabId: TAB }, 'Page.javascriptDialogOpening', { type: 'confirm', message: 'Delete?', url: 'https://a.test/' });
+    expect(signals).toEqual([{ type: 'dialog', dialogType: 'confirm', message: 'Delete?', defaultPrompt: undefined, url: 'https://a.test/', autoHandled: false }]);
+    expect(dbg.sent.some((s) => s.method === 'Page.handleJavaScriptDialog')).toBe(false);
+    await t.handleDialog(false);
+    await t.handleDialog(true); // nothing open any more: no second command
+    expect(dbg.sent.filter((s) => s.method === 'Page.handleJavaScriptDialog').map((s) => s.params)).toEqual([{ accept: false }]);
+  });
+});
+
+describe('detach (A20, A49)', () => {
+  test('cancelling the infobar signals detached, stops sends, and ignores later events', async () => {
+    const t = await attach();
+    dbg.detach({ tabId: 99 }, 'canceled_by_user'); // another tab's debugger
+    expect(t.attached).toBe(true);
+    dbg.detach({ tabId: TAB }, 'canceled_by_user');
+    expect(signals).toEqual([{ type: 'detached', reason: 'canceled_by_user' }]);
+    expect(t.attached).toBe(false);
+    await expect(t.send('Page.reload')).rejects.toThrow('not attached');
+    dbg.emit({ tabId: TAB }, 'Page.frameNavigated', main('https://a.test/late'));
+    expect(t.documentEpoch).toBe(0);
+    expect(dbg.listenerCount()).toBe(0);
+  });
+
+  test('detach() is idempotent and does not report itself as an unexpected detach', async () => {
+    const t = await attach();
+    await t.detach();
+    await t.detach();
+    expect(dbg.api.detach).toHaveBeenCalledTimes(1);
+    expect(dbg.api.detach).toHaveBeenCalledWith({ tabId: TAB });
+    expect(signals).toEqual([]);
+  });
+
+  test('re-attaching the same tab replaces the previous driver', async () => {
+    const first = await attach();
+    const second = await attach();
+    expect(first.attached).toBe(false);
+    expect(second.attached).toBe(true);
+  });
+
+  test('overlapping attaches to one tab leave exactly one driver handling its events (regression)', async () => {
+    // Chrome allows one attachment per extension and tab, and rejects a second attach.
+    let held = false;
+    dbg.api.attach.mockImplementation(async () => {
+      await new Promise((r) => setTimeout(r, 5));
+      if (held) throw new Error(`Another debugger is already attached to the tab with id: ${TAB}.`);
+      held = true;
+    });
+    dbg.api.detach.mockImplementation(async () => {
+      held = false;
+    });
+    const [a, b] = await Promise.all([attach(), attach()]);
+    expect([a.attached, b.attached].filter(Boolean)).toHaveLength(1);
+    dbg.emit({ tabId: TAB }, 'Page.javascriptDialogOpening', { type: 'alert', message: 'Hi', url: 'https://a.test/' });
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
+    expect(dbg.sent.filter((s) => s.method === 'Page.handleJavaScriptDialog')).toHaveLength(1);
+  });
+});
+
+describe('child sessions and console', () => {
+  test('OOPIF sessions are routed with the tab id; unknown sessions are refused', async () => {
+    const t = await attach();
+    dbg.emit({ tabId: TAB }, 'Target.attachedToTarget', { sessionId: 'S1', targetInfo: { type: 'iframe', targetId: 'F1' }, waitingForDebugger: false });
+    expect(frameSession(t, 'F1')).toBe('S1');
+    await t.send('DOM.getDocument', {}, 'S1');
+    expect(dbg.sent.at(-1)).toMatchObject({ target: { tabId: TAB, sessionId: 'S1' }, method: 'DOM.getDocument' });
+    await expect(t.send('DOM.getDocument', {}, 'S-from-elsewhere')).rejects.toThrow('Unknown CDP session');
+    dbg.emit({ tabId: TAB }, 'Target.detachedFromTarget', { sessionId: 'S1' });
+    expect(frameSession(t, 'F1')).toBeUndefined();
+  });
+
+  test('keeps a bounded ring of errors and warnings only', async () => {
+    const t = await attach();
+    dbg.emit({ tabId: TAB }, 'Runtime.consoleAPICalled', { type: 'log', args: [{ type: 'string', value: 'noise' }] });
+    dbg.emit({ tabId: TAB }, 'Runtime.consoleAPICalled', { type: 'warning', args: [{ type: 'string', value: 'careful' }, { type: 'number', value: 3 }] });
+    dbg.emit({ tabId: TAB }, 'Runtime.exceptionThrown', { exceptionDetails: { text: 'Uncaught', exception: { description: 'TypeError: x is undefined' }, url: 'https://a.test/app.js' } });
+    dbg.emit({ tabId: TAB }, 'Log.entryAdded', { entry: { level: 'info', text: 'fyi' } });
+    expect(t.consoleEntries().map((e) => [e.level, e.text])).toEqual([
+      ['warning', 'careful 3'],
+      ['error', 'TypeError: x is undefined'],
+    ]);
+    for (let i = 0; i < LIMITS.consoleEntries + 10; i++) dbg.emit({ tabId: TAB }, 'Log.entryAdded', { entry: { level: 'error', text: `e${i}` } });
+    const entries = t.consoleEntries();
+    expect(entries).toHaveLength(LIMITS.consoleEntries);
+    expect(entries.at(-1)?.text).toBe(`e${LIMITS.consoleEntries + 9}`);
+  });
+});

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>WebMCP declarative form</title>
+</head>
+<body>
+<h1>Newsletter (declarative WebMCP tool)</h1>
+<!-- Declarative tool: toolname/tooldescription on the form, toolparamdescription on fields. The
+     form stays an ordinary form in the page snapshot (spec §9.6.1). -->
+<form id="newsletter" toolname="subscribe_newsletter" tooldescription="Subscribe an email address to the store newsletter." toolautosubmit>
+  <label>Email <input name="email" type="email" required toolparamdescription="Subscriber email address"></label>
+  <label>Frequency
+    <select name="frequency" toolparamdescription="How often to send the newsletter">
+      <option value="weekly">Weekly</option>
+      <option value="monthly">Monthly</option>
+    </select>
+  </label>
+  <button type="submit">Subscribe</button>
+</form>
+<p>Result: <output id="result"></output></p>
+<script>
+  document.getElementById('newsletter').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(e.target));
+    const msg = `Subscribed ${data.email} (${data.frequency})`;
+    document.getElementById('result').textContent = msg;
+    if (e.agentInvoked) e.respondWith(Promise.resolve(msg));
+  });
+</script>
+</body>
+</html>

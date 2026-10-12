@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Dialogs fixture</title>
+</head>
+<body>
+<h1>JavaScript dialogs</h1>
+<button id="alert">Alert</button>
+<button id="confirm">Confirm</button>
+<button id="prompt">Prompt</button>
+<label><input id="guard" type="checkbox"> Warn before leaving (beforeunload)</label>
+<p>Result: <output id="result"></output></p>
+<script>
+  const out = document.getElementById('result');
+  document.getElementById('alert').addEventListener('click', () => {
+    alert('Hello from the fixture');
+    out.textContent = 'alert:closed';
+  });
+  document.getElementById('confirm').addEventListener('click', () => {
+    out.textContent = 'confirm:' + confirm('Proceed with the order?');
+  });
+  document.getElementById('prompt').addEventListener('click', () => {
+    out.textContent = 'prompt:' + prompt('Your name?', 'default name');
+  });
+  document.getElementById('guard').addEventListener('change', (e) => {
+    window.onbeforeunload = e.target.checked
+      ? (ev) => { ev.preventDefault(); ev.returnValue = ''; }
+      : null;
+  });
+</script>
+</body>
+</html>

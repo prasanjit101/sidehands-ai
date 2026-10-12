@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Controlled input fixture</title>
+</head>
+<body>
+<h1>Controlled input (React-like)</h1>
+<label>Search <input id="q" autocomplete="off"></label>
+<p>State: <output id="state"></output></p>
+<script>
+  // Mimics React's controlled input: state changes only through 'input' events; a value tracker
+  // swallows events whose value was written through the element's own `value` setter; and a
+  // re-render (on blur) writes state back into the DOM. Writing `el.value = x` therefore does not
+  // stick, while native-setter + input event, or real text insertion, does.
+  const input = document.getElementById('q');
+  const out = document.getElementById('state');
+  const native = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+  let state = '';
+  let tracked = '';
+  Object.defineProperty(input, 'value', {
+    configurable: true,
+    get() { return native.get.call(this); },
+    set(v) { tracked = String(v); native.set.call(this, v); },
+  });
+  function render() {
+    if (native.get.call(input) !== state) native.set.call(input, state);
+    tracked = state;
+    out.textContent = state;
+  }
+  input.addEventListener('input', () => {
+    const v = native.get.call(input);
+    if (v === tracked) return;
+    state = v;
+    render();
+  });
+  input.addEventListener('blur', render);
+</script>
+</body>
+</html>

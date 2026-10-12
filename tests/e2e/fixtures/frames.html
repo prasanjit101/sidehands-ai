@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Frames fixture</title>
+<style>iframe { width: 420px; height: 180px; border: 1px solid #888; display: block; margin: 8px 0; }</style>
+</head>
+<body>
+<h1>Frames</h1>
+<!-- ?child=<file>.html loads another fixture (e.g. webmcp-page2.html) into both frames. -->
+<iframe id="same" title="Same-origin frame"></iframe>
+<iframe id="cross" title="Cross-origin frame" allow="tools"></iframe>
+<script>
+  const requested = new URLSearchParams(location.search).get('child') ?? '';
+  const child = /^[\w-]+\.html$/.test(requested) ? requested : 'frame-child.html';
+  // 127.0.0.1 and localhost are different sites, so the cross frame is an out-of-process iframe.
+  const other = location.hostname === 'localhost' ? '127.0.0.1' : 'localhost';
+  document.getElementById('same').src = child;
+  document.getElementById('cross').src = `${location.protocol}//${other}:${location.port}/${child}`;
+</script>
+</body>
+</html>

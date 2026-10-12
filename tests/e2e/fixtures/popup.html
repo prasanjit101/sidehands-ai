@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Popup fixture</title>
+</head>
+<body>
+<h1>Child tabs and popups</h1>
+<button id="open-tab">window.open (tab)</button>
+<button id="open-popup">window.open (popup window)</button>
+<a id="blank-link" href="form.html?from=blank" target="_blank">Open in new tab (target=_blank)</a>
+<a id="same-tab-link" href="form.html?from=same">Open in this tab</a>
+<p>Result: <output id="result"></output></p>
+<script>
+  const out = document.getElementById('result');
+  document.getElementById('open-tab').addEventListener('click', () => {
+    out.textContent = 'open-tab:' + (window.open('form.html?from=open-tab') ? 'opened' : 'blocked');
+  });
+  document.getElementById('open-popup').addEventListener('click', () => {
+    out.textContent = 'open-popup:' + (window.open('form.html?from=popup', 'child', 'popup,width=400,height=300') ? 'opened' : 'blocked');
+  });
+</script>
+</body>
+</html>
