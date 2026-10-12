@@ -1,0 +1,257 @@
+// Domain types shared by the service worker and the sidebar (spec §8, §10, §11).
+// Types only: no runtime code, so both contexts can import freely.
+
+export type SessionStatus =
+  | 'idle'
+  | 'running'
+  | 'needs_attention'
+  | 'stopping'
+  | 'stopped'
+  | 'completed'
+  | 'failed'
+  | 'interrupted';
+
+/** Identity carried by every callback, tool call, response, and result (spec §8.3). */
+export interface RunFence {
+  sessionId: string;
+  runId: string;
+  generation: number;
+}
+
+export type ToolStatus =
+  | 'success'
+  | 'not_found'
+  | 'stale_reference'
+  | 'not_interactable'
+  | 'timeout'
+  | 'needs_attention'
+  | 'cancelled'
+  | 'uncertain'
+  | 'invalid_input'
+  | 'unavailable'
+  | 'unsupported'
+  | 'rejected'
+  | 'error';
+
+/** Structured result every host tool returns (spec §9.2). Serialized to JSON for the model. */
+export interface ToolOutcome {
+  status: ToolStatus;
+  /** One short sentence the model and the activity log can show. */
+  summary: string;
+  data?: unknown;
+  /** Verification evidence observed after the action. */
+  evidence?: string;
+  /** Recovery hint for the model, e.g. "call inspect_page". */
+  hint?: string;
+  /** Images for image-capable engines/models (capture_page). Base64, no data: prefix. */
+  images?: { mimeType: 'image/png' | 'image/jpeg'; data: string }[];
+}
+
+export type ScriptEffect = 'ui_state' | 'form_values' | 'submit' | 'navigate' | 'network' | 'destructive';
+
+export interface PageToolAnnotations {
+  readOnlyHint?: boolean;
+  destructiveHint?: boolean;
+  idempotentHint?: boolean;
+  untrustedContentHint?: boolean;
+  /** Any other annotation the page supplied, kept verbatim for display. */
+  [key: string]: unknown;
+}
+
+/** A WebMCP tool on the assigned page (spec §9.6). */
+export interface PageToolRecord {
+  name: string;
+  description: string;
+  inputSchema: unknown;
+  annotations?: PageToolAnnotations;
+  origin: string;
+  frameId: string;
+  documentEpoch: number;
+  /** SHA-256 hex of name + description + schema (spec §9.6.3). */
+  definitionHash: string;
+  /** `page__<name>` when exposed as a first-class start-snapshot tool. */
+  exposedAs?: string;
+}
+
+export interface Grant {
+  grantId: string;
+  kind: 'action_script' | 'webmcp';
+  origin: string;
+  /** WebMCP only. */
+  toolName?: string;
+  /** WebMCP only. */
+  definitionHash?: string;
+  createdAt: number;
+}
+
+export type ApprovalDetail =
+  | {
+      kind: 'action_script';
+      purpose: string;
+      code: string;
+      args: unknown;
+      effects: ScriptEffect[];
+      world: 'isolated' | 'page';
+      worldReason?: string;
+      origin: string;
+      frameId: string;
+    }
+  | {
+      kind: 'webmcp';
+      toolName: string;
+      origin: string;
+      frameId: string;
+      args: unknown;
+      description: string;
+      riskSignals: string[];
+      definitionHash: string;
+    };
+
+export type AttentionCategory =
+  | 'approval'
+  | 'information'
+  | 'manual_step'
+  | 'dialog'
+  | 'foreground'
+  | 'sidebar_closed'
+  | 'user_navigation'
+  | 'uncertain_outcome'
+  | 'popup'
+  | 'debugger'
+  | 'recovery';
+
+export type AttentionResponseKind =
+  | 'allow_once'
+  | 'allow_task'
+  | 'reject'
+  | 'provide_info'
+  | 'completed'
+  | 'dialog_accept'
+  | 'dialog_dismiss'
+  | 'resume'
+  | 'stop';
+
+/** Human-input request (spec §10). */
+export interface AttentionRequest {
+  requestId: string;
+  fence: RunFence;
+  category: AttentionCategory;
+  reason: string;
+  /** The exact action or information needed. */
+  proposal?: string;
+  approval?: ApprovalDetail;
+  dialog?: { dialogType: 'confirm' | 'prompt' | 'beforeunload'; message: string; defaultPrompt?: string; url: string };
+  evidence?: string;
+  responses: AttentionResponseKind[];
+  createdAt: number;
+}
+
+export type ActionStatus = 'prepared' | 'dispatched' | 'verified' | 'failed' | 'cancelled' | 'uncertain';
+
+/** Action journal entry (spec §11.1). */
+export interface ActionRecord {
+  actionId: string;
+  sessionId: string;
+  runId: string;
+  generation: number;
+  tool: string;
+  /** Redacted, bounded argument summary. Never a secret value. */
+  argsSummary: string;
+  target: { tabId: number; frameId?: string; documentEpoch: number; url?: string };
+  precondition?: string;
+  status: ActionStatus;
+  evidence?: string;
+  retry: 'safe' | 'unsafe' | 'reconcile';
+  grantId?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+interface ActivityBase {
+  id: string;
+  sessionId: string;
+  runId: string | null;
+  at: number;
+}
+
+export type ActivityEntry =
+  | (ActivityBase & { kind: 'user'; text: string; steering?: boolean })
+  | (ActivityBase & { kind: 'assistant'; text: string })
+  | (ActivityBase & {
+      kind: 'tool';
+      callId: string;
+      tool: string;
+      status: 'running' | ToolStatus;
+      summary: string;
+      script?: { mode: 'extract' | 'action'; purpose: string; code: string; world?: 'isolated' | 'page' };
+      datasetId?: string;
+    })
+  | (ActivityBase & { kind: 'status'; text: string })
+  | (ActivityBase & { kind: 'error'; text: string; action?: string })
+  | (ActivityBase & { kind: 'result'; text: string; evidence?: string });
+
+/** Scraped data kept locally (spec §9.5.5). */
+export interface DatasetRecord {
+  datasetId: string;
+  sessionId: string;
+  runId: string;
+  label: string;
+  createdAt: number;
+  updatedAt: number;
+  sources: { url: string; frameId: string; at: number; codeHash: string; rows: number }[];
+  fields: string[];
+  rows: Record<string, unknown>[];
+  truncated: boolean;
+  dedupeKey?: string;
+}
+
+export interface DatasetSummary {
+  datasetId: string;
+  label: string;
+  rowCount: number;
+  fields: string[];
+  truncated: boolean;
+  batches: number;
+  updatedAt: number;
+}
+
+/** Persisted session record (spec §8.1). Contains no credential. */
+export interface SessionRecord {
+  sessionId: string;
+  browserSessionId: string;
+  ownerTabId: number;
+  ownerWindowId: number;
+  tabTitle: string;
+  tabUrl: string;
+  task: string | null;
+  modelId: string;
+  engineId: 'fx' | 'ai-sdk';
+  engineVersion: string;
+  status: SessionStatus;
+  currentRunId: string | null;
+  generation: number;
+  desiredPanelOpen: boolean;
+  documentEpoch: number;
+  lastCheckpointId: string | null;
+  webmcp: { available: boolean; apiShape?: string; toolSetHash?: string };
+  pageTools: PageToolRecord[];
+  grants: Grant[];
+  pendingAttention: AttentionRequest | null;
+  lastActionId: string | null;
+  /** User-facing terminal outcome text. */
+  result: { text: string; evidence?: string } | null;
+  failure: string | null;
+  usage: { modelRequests: number; actions: number; inputTokens: number; outputTokens: number };
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type CredentialState = 'not_set' | 'locked' | 'set';
+
+export interface ModelOption {
+  id: string;
+  label: string;
+  image: boolean;
+  /** False for custom IDs that have not passed the browser-tool acceptance tests (spec §7.2). */
+  tested: boolean;
+}
