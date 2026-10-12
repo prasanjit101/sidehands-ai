@@ -782,12 +782,12 @@ describe('debugger detach (spec §4, A20, A49)', () => {
   const later = (navigate: { execute: (i: unknown, o: { signal: AbortSignal }) => Promise<unknown> }) =>
     navigate.execute({ url: 'https://shop.test/pricing' }, { signal: new AbortController().signal });
 
-  test("cancelling Chrome's debugging bar stops the run, and nothing more is dispatched", async () => {
+  test("cancelling the browser's debugging bar stops the run, and nothing more is dispatched", async () => {
     const { p, sessionId, navigate } = await detachMidRun('canceled_by_user');
     await vi.waitFor(async () => expect(await statusIn(sessionId)).toBe('stopped'));
     expect(await later(navigate)).toMatchObject({ status: 'cancelled' });
     expect(h.sent).toEqual([]);
-    await vi.waitFor(() => expect(p.activity().some((e) => e.kind === 'status' && e.text === "Stopped: you cancelled Chrome's debugging bar.")).toBe(true));
+    await vi.waitFor(() => expect(p.activity().some((e) => e.kind === 'status' && e.text === "Stopped: you cancelled the browser's debugging bar.")).toBe(true));
   });
 
   test('a lost connection with the tab still open interrupts the run with a next step', async () => {

@@ -1,8 +1,8 @@
 # Gentic Browser AI — Product and Technical Specification
 
 Status: Proposed implementation specification  
-Date: 2026-09-26; revised 2026-10-12 (design review decisions)  
-Initial platform: Desktop Google Chrome, Manifest V3  
+Date: 2026-09-26; revised 2026-10-12 (design review decisions; Microsoft Edge support)  
+Initial platform: Desktop Google Chrome and Microsoft Edge, Manifest V3  
 Deployment: Browser extension; no application backend or native companion process  
 Distribution: Unpacked developer build first; Chrome Web Store release is a later milestone  
 Agent engine: Engine-neutral adapter; the initial and only implementation uses the `libfx` browser WebAssembly runtime  
@@ -47,7 +47,7 @@ This document is standalone. It describes a new product and makes no assumptions
 
 These choices keep the first implementation bounded and can be expanded later:
 
-- Support desktop Chrome first. Set a minimum version of Chrome 142 and feature-detect required APIs and WebAssembly JSPI.
+- Support desktop Chrome first. Set a minimum version of Chrome 142 and feature-detect required APIs and WebAssembly JSPI. Microsoft Edge 142 or later runs the same build; its side panel differs from Chrome's (no close events, one panel per window), and §4.1 and §12.3 apply as written there.
 - Allow one running task across the extension at a time. Other tabs may retain their own stopped or completed session histories.
 - Keep each task on its assigned tab. Navigation within that tab is supported; autonomous multi-tab workflows are deferred.
 - Start with DOM/accessibility-based inspection and actions. Include target-specific screenshots in v1 for image-capable models only if Phase 0 proves correct background-tab capture; otherwise they move to Phase 2.
@@ -205,7 +205,7 @@ Do not repeatedly call `sidePanel.open()` from tab-activation listeners to simul
 
 ### 5.2 Deferred
 
-- Firefox, Safari, mobile browsers, and cross-browser guarantees.
+- Firefox, Safari, mobile browsers, and guarantees for Chromium browsers other than Chrome and Edge.
 - Multiple concurrently running tasks.
 - Autonomous multi-tab workflows and browser-wide research.
 - Cross-device sync, hosted accounts, shared workspaces, or team billing.
@@ -880,6 +880,8 @@ Configure explicit tab-specific panel instances. Prevent accidental use of a glo
 
 Maintain the assigned tab's panel configuration through authorized navigation. Do not disable it merely because the agent navigates to a different allowed domain.
 
+Microsoft Edge keeps at most one extension panel per window, so a toolbar click on another tab can show the panel already open there, still bound to its own tab. A panel shown over a tab that is not its own must say so and offer nothing that acts; it may offer to open the current tab's panel through a new user gesture.
+
 ### 12.4 Build and distribution
 
 - Build with WXT (Vite-based) using TypeScript throughout. Entrypoints: the MV3 module service worker, the React sidebar page, and the on-demand WebMCP fallback content script.
@@ -1018,7 +1020,7 @@ The following are release criteria, not claims that the APIs already guarantee t
 
 ### 16.1 Test matrix
 
-Test on the minimum supported Chrome version and a current stable version, with:
+Test on the minimum supported Chrome version, a current stable version, and a current Microsoft Edge, with:
 
 - Normal forms and dynamically rendered forms.
 - Custom dropdowns and controlled text inputs.

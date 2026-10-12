@@ -20,9 +20,10 @@ modules, the UI, and testing.
 | 11 | [sidepanel-ui.md](sidepanel-ui.md) | The React sidebar: port client, composer, attention and approval cards, datasets, earlier sessions, settings, and debug |
 | 12 | [testing-and-phase0.md](testing-and-phase0.md) | Playwright harness, fixture site, and the Phase 0 platform probes (P1–P12) |
 | 13 | [acceptance-matrix.md](acceptance-matrix.md) | Status of A01–A50 with test evidence, the Phase 0 compatibility summary, and the manual checks before release |
+| 14 | [edge-support.md](edge-support.md) | Microsoft Edge: what runs unchanged, the measured sidebar differences (no close events, one panel per window), the "belongs to another tab" notice, Edge test runs, and manual checks |
 
 Outside this folder:
 
-- [`tests/e2e/README.md`](../../tests/e2e/README.md) has the measured Phase 0 results, the journey list (J1–J25), and
+- [`tests/e2e/README.md`](../../tests/e2e/README.md) has the measured Phase 0 results, the journey list (J1–J26), and
   the latest e2e results.
 - [`README.md`](../../README.md) covers setup and usage for people running the extension.

@@ -136,6 +136,8 @@ interface P3State {
 // working while hidden. Item 4 only records the signals for a hide and for a close (spec §4.1); the close is
 // sidePanel.close(), because CDP cannot press the panel's native close button.
 test('P3 control and SW<->panel messaging continue while A\'s side panel is hidden by a tab switch; P4 hide vs close signals (A01, A08, A26)', async ({ ext }) => {
+  // Edge was probed separately (2026-10-12, Edge 155): docs/implementation/edge-support.md.
+  test.skip(ext.edge, 'Edge keeps a hidden panel hidden on return (issue #142) and sends no sidePanel.onOpened/onClosed');
   await ext.sw.evaluate(() => {
     const g = globalThis as unknown as { __p3?: P3State };
     if (g.__p3) {

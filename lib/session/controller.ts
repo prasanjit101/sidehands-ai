@@ -354,7 +354,7 @@ export class SessionController {
   constructor() {
     this.ready = this.init().catch((e) => {
       diag('controller.init_failed', { error: errName(e) });
-      this.envError ??= 'The extension failed to start. Reload it from chrome://extensions.';
+      this.envError ??= 'The extension failed to start. Reload it from the browser’s extensions page (chrome://extensions or edge://extensions).';
     });
   }
 
@@ -414,7 +414,7 @@ export class SessionController {
           .catch((e) => diag('panel.options_failed', { error: errName(e) }));
         const run = this.runs.get(s.sessionId);
         if (run && isActive(s.status)) {
-          this.endRun(s, run, 'interrupt', { text: 'Chrome replaced the tab, so the agent lost its connection.', action: 'Resume to continue.' });
+          this.endRun(s, run, 'interrupt', { text: 'The browser replaced the tab, so the agent lost its connection.', action: 'Resume to continue.' });
         } else this.dropRun(s);
         this.changed(s);
       }
@@ -461,7 +461,7 @@ export class SessionController {
     } catch (e) {
       // Spec §14: user terms; the engine's own message goes to the diagnostics.
       diag('engine.unsupported', { message: errMessage(e).slice(0, 200) });
-      this.envError = "This browser can't run the agent engine. Update to Chrome 142 or newer, then reload the extension.";
+      this.envError = "This browser can't run the agent engine. Update Chrome or Edge to version 142 or newer, then reload the extension.";
     }
     diag('runtime', { engine: engine.id, version: engine.version, supported: this.envError === null, ua: navigator.userAgent.slice(0, 200) });
     this.bsid = await getBrowserSessionId();
@@ -1696,7 +1696,7 @@ export class SessionController {
     void this.raise(s, run, {
       category: 'popup',
       // Spec §3.2 residual: Chrome shows a page's new tab in front; the extension can neither prevent nor undo that.
-      reason: 'The task page opened a new tab or window, and Chrome may have brought it to the front. The agent does not control it.',
+      reason: 'The task page opened a new tab or window, and the browser may have brought it to the front. The agent does not control it.',
       proposal: 'Look at it yourself if needed, then continue.',
       evidence: url ? clip(url, 300) : undefined,
       responses: ['completed', 'stop'],
@@ -1765,7 +1765,7 @@ export class SessionController {
   private onDetached(s: SessionRecord, run: Run, reason: string): void {
     diag('session.detached', { sessionId: s.sessionId, reason: clip(reason, 40) });
     // Cancelling Chrome's debugging infobar is Stop (spec §4, A49).
-    if (reason === 'canceled_by_user') return void this.endRun(s, run, 'stop', { text: "Stopped: you cancelled Chrome's debugging bar." });
+    if (reason === 'canceled_by_user') return void this.endRun(s, run, 'stop', { text: "Stopped: you cancelled the browser's debugging bar." });
     // Anything else: the tab closed (Stop, A06) or the connection was lost (interrupted, no more actions, A20).
     void this.tabState(s.ownerTabId).then((t) =>
       t.exists

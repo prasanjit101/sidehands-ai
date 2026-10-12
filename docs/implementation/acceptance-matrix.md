@@ -32,7 +32,14 @@ Snapshot taken 2026-10-12, around 22:45. Re-run everything before release.
     known.
 - **e2e on Chrome for Testing 142.0.7444.175, headless, `default` project:** every journey passes, 41 of 42 tests. The
   phase0 P3 probe fails only when it runs after J6 or J15 in the same browser; it passes 4 of 4 when run alone.
-- **Not run:** `HEADED=1`, branded Chrome, and a real Gateway.
+- **Edge support, 2026-10-12, around 23:30:** unit tests 575 of 575; compile and build clean.
+  - **e2e on Chromium 156, both projects:** 50 passed, 5 skipped (the four `@webmcp` journeys in `default`, plus the
+    Edge-only J14e).
+  - **e2e on Microsoft Edge 155.0.4283.45, headless, both projects:** 47 passed, 8 skipped (the four `@webmcp`
+    journeys in `default`, plus J14, J14b, J14c and P3, which assume Chrome's side panel).
+  - Details: [edge-support.md](edge-support.md).
+- **Not run:** `HEADED=1` for the whole suite (side-panel journeys ran headed on Edge), branded Chrome, and a real
+  Gateway.
 
 ## Evidence key
 
@@ -48,8 +55,8 @@ Snapshot taken 2026-10-12, around 22:45. Re-run everything before release.
 | --- | --- | --- | --- | --- | --- |
 | A01 | Start a task on A and switch to B | A continues; B remains active and usable. | met | J1, J12, J15, P3; `lifecycle`: "A01: switching A→B hides A" | J12: a tab the user opens while on A no longer pauses the run. The `openerTabId` heuristic was removed (B1-G3); popups now come from A's own `Page.windowOpen`. |
 | A02 | Type and scroll on B while agent fills and scrolls A | No input, pointer, focus, scroll, or clipboard interference on B. | met | J1, J16, P5; `cdp-actions`: "types with Input.insertText (never the clipboard)…", "clipboard shortcuts are rejected before any key event" | File choosers are intercepted (J16). A click on a `<label>` for a file input is refused. Residual (§3.2): a page's own `window.open` still opens a tab that Chrome puts in front, and the run pauses afterwards (J13). |
-| A03 | Return from B to A | A's sidebar and current session are visible; no duplicate agent or prompt is created. | met | J10, P3; `lifecycle`: "A03: switch and return before the disconnect is processed is still hidden"; `panel-client`: "reconnects after the worker restarts without resending anything…" | |
-| A04 | Close A's sidebar during a model request | Cancellation (or the §4.1 pause fallback) closes the dispatch gate; late output produces no actions. | met | J14, J3a; `controller-attention`: "an explicit close stops the run; late model output dispatches nothing…", "a close that cannot be classified pauses with sidebar_closed…", "a close reported with no view connected (no port disconnect follows) still stops the run" | J14 closes the real panel with `sidePanel.close()`. CDP cannot press the native close button, so that is a manual check. Either classification satisfies the criterion. |
+| A03 | Return from B to A | A's sidebar and current session are visible; no duplicate agent or prompt is created. | met | J10, P3; `lifecycle`: "A03: switch and return before the disconnect is processed is still hidden"; `panel-client`: "reconnects after the worker restarts without resending anything…" | On Edge, J26 covers a second tab's toolbar click (A's panel says it belongs to another tab and hands over); returning to A can leave its panel hidden until the toolbar is clicked (edge-support.md E4). |
+| A04 | Close A's sidebar during a model request | Cancellation (or the §4.1 pause fallback) closes the dispatch gate; late output produces no actions. | met | J14, J3a; `controller-attention`: "an explicit close stops the run; late model output dispatches nothing…", "a close that cannot be classified pauses with sidebar_closed…", "a close reported with no view connected (no port disconnect follows) still stops the run" | J14 closes the real panel with `sidePanel.close()`. CDP cannot press the native close button, so that is a manual check. Either classification satisfies the criterion. On Edge there is no `sidePanel.onClosed`, so a close always takes the pause fallback: J14e (edge-support.md E1). |
 | A05 | Close A's sidebar during a tool operation | No subsequent operation is dispatched; any in-flight outcome is recorded accurately. | met | J14b; `cdp-actions`: "Stop during the pointer move presses nothing (regression, A05)", "a click stops after the pointer move when the pause begins during it…"; `tools`: "the fence is checked again after the journal write…" | The in-flight call settles `cancelled` (J14b). An input sequence that has already started (press then release, key events) is finished rather than cut, by design. |
 | A06 | Close background Tab A while working on B | A's run stops and B is unaffected. | met | J5; `lifecycle`: "A06: background tab A closed while working on B"; `controller-attention`: "a detach because the task tab closed stops the run" | |
 | A07 | Close unrelated Tab B | A's run continues. | met | J5; `lifecycle`: "A07: closing unrelated tab B is not a close of A" | |
@@ -185,6 +192,9 @@ Run these on branded Chrome 142 and on current stable, with the unpacked build (
     is answered, the model does not resubmit.
 14. **`tabs.onReplaced`** (prerender) on 142 and stable. It has not been reproduced so far. If it fires, a panel already
     open for the old tab id keeps its old port.
+15. **Microsoft Edge.** Run the six checks in [edge-support.md](edge-support.md#manual-checks-on-edge): Edge's sidebar
+    close button (expect the pause card), a second tab's toolbar click (expect the notice and its hand-over), a task tab
+    closed while its sidebar is hidden, the bar's Cancel, sleeping tabs, and enhanced security mode.
 
 ## Open risks and trade-offs
 

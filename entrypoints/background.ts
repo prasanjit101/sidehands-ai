@@ -1,4 +1,5 @@
 import { SessionController } from '../lib/session/controller';
+import { openSidebar } from '../lib/shared/sidebar';
 
 export default defineBackground({
   type: 'module',
@@ -10,10 +11,7 @@ export default defineBackground({
     const controller = new SessionController();
 
     browser.action.onClicked.addListener((tab) => {
-      if (tab.id === undefined) return;
-      // Not awaited: open() must run inside the click's user gesture.
-      browser.sidePanel.setOptions({ tabId: tab.id, path: `sidepanel.html?tabId=${tab.id}`, enabled: true });
-      browser.sidePanel.open({ tabId: tab.id });
+      if (tab.id !== undefined) openSidebar(tab.id);
     });
 
     browser.runtime.onConnect.addListener((port) => controller.onConnect(port));

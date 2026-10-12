@@ -12,7 +12,7 @@ the host tools, one instance per run, bound to that run's fence.
 | Spec | Where |
 | --- | --- |
 | §6.2 listeners registered synchronously at worker start | `entrypoints/background.ts` `main()` |
-| §12.3 no global panel; panel bound to its tab | `wxt.config.ts` strips WXT's `side_panel.default_path`, and `sidePanel.setOptions({enabled:false})` runs at start; per-tab `path: sidepanel.html?tabId=N` on action click (and for the new id in `onTabReplaced`); `open()` not awaited (user gesture) |
+| §12.3 no global panel; panel bound to its tab | `wxt.config.ts` strips WXT's `side_panel.default_path`, and `sidePanel.setOptions({enabled:false})` runs at start; per-tab `path: sidepanel.html?tabId=N` on action click through `openSidebar()` (`lib/shared/sidebar.ts`, shared with the sidebar's Edge hand-over button; and for the new id in `onTabReplaced`); `open()` not awaited (user gesture). Edge differences: [edge-support.md](edge-support.md) |
 | §13 validate sender, session, schema | `panelPortTabId()`, `parseCommand()`, `own()` / `sameTab()` |
 | §2.1 one running task across the extension | `assertNoActiveTask()` then `claim()` with no await between |
 | §3.1, §3.6, A47 start, follow-up, steering | `start()`, `followUp()`, `message()`, `startTurn()` (folds queued messages) |

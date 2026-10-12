@@ -43,6 +43,8 @@ export interface ExtensionBrowser {
   sw: Worker;
   extensionId: string;
   chromeVersion: string;
+  /** Microsoft Edge (UA token Edg/); its side panel differs from Chrome's (docs/implementation/edge-support.md). */
+  edge: boolean;
   headless: boolean;
   webmcp: boolean;
   extPath: string;
@@ -129,6 +131,7 @@ export async function launchExtension(opts: { webmcp?: boolean; headless?: boole
       sw,
       extensionId: new URL(sw.url()).host,
       chromeVersion: browser.version(),
+      edge: await sw.evaluate(() => navigator.userAgent.includes('Edg/')),
       headless,
       webmcp,
       extPath,
@@ -206,23 +209,27 @@ export async function openSidebarPage(ext: ExtensionBrowser, tabId: number): Pro
 export interface SidePanel {
   url: string;
   /** Runtime.evaluate in the panel (promises awaited, value returned); throws on exception or after `timeoutMs`. */
-  evaluate<T = any>(expression: string, timeoutMs?: number): Promise<T>;
+  evaluate<T = any>(expression: string, timeoutMs?: number, userGesture?: boolean): Promise<T>;
   detach(): Promise<void>;
 }
 
 /**
- * Open the real side panel for `tab` the way the action click does: setOptions + open, not awaited
- * in between, inside a user gesture (spec §12.3; background.ts). The gesture comes from a throwaway
- * extension tab evaluated with userGesture: true, because CDP cannot click the toolbar action. `tab`
- * is then activated (harness only). The panel is not a tab, so Playwright never exposes it as a Page.
- * ponytail: non-flat Target session, since Playwright's CDPSession cannot address a flat child session;
- * if Chrome drops non-flat sessions, open a raw flat WebSocket session on the browser endpoint instead.
+ * The toolbar click on `tab`: setOptions + open, not awaited in between, inside a user gesture (spec §12.3;
+ * lib/shared/sidebar.ts). The gesture comes from a throwaway extension page evaluated with userGesture: true,
+ * because CDP cannot click the toolbar action. `tab` is activated first (harness only) and the launcher gets its
+ * own window, so `tab` stays the active tab of its window as on a real click: Edge opens a tab's panel only then
+ * (Chrome also opens one for a background tab).
  */
-export async function openSidePanel(ext: ExtensionBrowser, tab: { page: Page; tabId: number }): Promise<SidePanel> {
-  const url = `chrome-extension://${ext.extensionId}/sidepanel.html?tabId=${tab.tabId}`;
-  const launcher = await ext.context.newPage();
+export async function clickToolbarButton(ext: ExtensionBrowser, tab: { page: Page; tabId: number }): Promise<void> {
+  await tab.page.bringToFront();
+  const opened = ext.context.waitForEvent('page');
+  await ext.sw.evaluate(
+    (url) => chrome.windows.create({ url, focused: false }),
+    `chrome-extension://${ext.extensionId}/sidepanel.html?tabId=0`,
+  );
+  const launcher = await opened;
   try {
-    await launcher.goto(`chrome-extension://${ext.extensionId}/sidepanel.html?tabId=0`);
+    await launcher.waitForLoadState();
     const { result } = await (await ext.context.newCDPSession(launcher)).send('Runtime.evaluate', {
       expression: `(() => { const tabId = ${tab.tabId};
         chrome.sidePanel.setOptions({ tabId, path: 'sidepanel.html?tabId=' + tabId, enabled: true });
@@ -236,7 +243,45 @@ export async function openSidePanel(ext: ExtensionBrowser, tab: { page: Page; ta
     await launcher.close();
   }
   await tab.page.bringToFront();
+}
 
+/**
+ * Open the real side panel for `tab` with a toolbar click. On Edge, while another tab's panel is live, the first click
+ * keeps showing that one, so the user clicks again (docs/implementation/edge-support.md E2). Only then: any other
+ * failure to open still fails the test.
+ */
+export async function openSidePanel(ext: ExtensionBrowser, tab: { page: Page; tabId: number }): Promise<SidePanel> {
+  await clickToolbarButton(ext, tab);
+  if (ext.edge && !(await sidePanelLoaded(ext, tab.tabId, 2_000)) && (await sidePanelUrls(ext)).length > 0) {
+    await clickToolbarButton(ext, tab);
+  }
+  return attachSidePanel(ext, tab.tabId);
+}
+
+const sidePanelUrl = (ext: ExtensionBrowser, tabId: number) => `chrome-extension://${ext.extensionId}/sidepanel.html?tabId=${tabId}`;
+
+/** URLs of the extension's live side panel documents. */
+export const sidePanelUrls = (ext: ExtensionBrowser) =>
+  ext.sw.evaluate(async () => (await chrome.runtime.getContexts({ contextTypes: ['SIDE_PANEL'] })).map((c) => c.documentUrl));
+
+/** Whether `tabId`'s side panel document exists within `ms`. */
+export async function sidePanelLoaded(ext: ExtensionBrowser, tabId: number, ms: number): Promise<boolean> {
+  const url = sidePanelUrl(ext, tabId);
+  const deadline = Date.now() + ms;
+  for (;;) {
+    if ((await sidePanelUrls(ext)).includes(url)) return true;
+    if (Date.now() > deadline) return false;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+/**
+ * Attach to `tabId`'s existing side panel document. The panel is not a tab, so Playwright never exposes it as a Page.
+ * ponytail: non-flat Target session, since Playwright's CDPSession cannot address a flat child session;
+ * if Chrome drops non-flat sessions, open a raw flat WebSocket session on the browser endpoint instead.
+ */
+export async function attachSidePanel(ext: ExtensionBrowser, tabId: number): Promise<SidePanel> {
+  const url = sidePanelUrl(ext, tabId);
   const session = await ext.browser.newBrowserCDPSession();
   try {
     const deadline = Date.now() + 5_000;
@@ -255,7 +300,7 @@ export async function openSidePanel(ext: ExtensionBrowser, tab: { page: Page; ta
     let nextId = 0;
     return {
       url,
-      async evaluate(expression, timeoutMs = 5_000) {
+      async evaluate(expression, timeoutMs = 5_000, userGesture = false) {
         const id = ++nextId;
         let timer: ReturnType<typeof setTimeout> | undefined;
         const reply = new Promise<any>((resolve, reject) => {
@@ -263,7 +308,7 @@ export async function openSidePanel(ext: ExtensionBrowser, tab: { page: Page; ta
           timer = setTimeout(() => reject(new Error(`side panel evaluate: no reply within ${timeoutMs}ms`)), timeoutMs);
         });
         try {
-          const params = { expression, awaitPromise: true, returnByValue: true };
+          const params = { expression, awaitPromise: true, returnByValue: true, userGesture };
           await session.send('Target.sendMessageToTarget', { sessionId, message: JSON.stringify({ id, method: 'Runtime.evaluate', params }) });
           const r = await reply;
           if (r.error) throw new Error(`side panel evaluate: ${r.error.message}`);

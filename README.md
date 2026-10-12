@@ -1,6 +1,6 @@
 # Gentic Browser AI
 
-A Chrome extension (Manifest V3) that puts an AI agent in a sidebar bound to one tab. You describe a task, and the
+A Chrome and Microsoft Edge extension (Manifest V3) that puts an AI agent in a sidebar bound to one tab. You describe a task, and the
 agent inspects and operates that tab through `chrome.debugger` (the Chrome DevTools Protocol): it navigates, clicks,
 fills forms, scrolls, runs scraping and action scripts, and calls tools the page offers through WebMCP. You can keep
 working in other tabs in the meantime. There is no backend: everything runs in the extension, and models are reached
@@ -9,7 +9,9 @@ through Vercel AI Gateway with your own key. [`spec.md`](spec.md) is the specifi
 
 ## Requirements
 
-- Desktop Chrome 142 or later (the manifest sets `minimum_chrome_version: 142`). The agent engine also needs
+- Desktop Chrome 142 or later, or Microsoft Edge 142 or later (the manifest sets `minimum_chrome_version: 142`, which
+  Edge reads as its own version). Edge's sidebar works a little differently; see
+  [Microsoft Edge](#microsoft-edge). The agent engine also needs
   JavaScript Promise Integration (JSPI) in the service worker; if it is missing, the sidebar shows a banner and won't
   start tasks.
 - A Vercel AI Gateway API key.
@@ -27,6 +29,9 @@ pnpm build     # writes .output/chrome-mv3/
 3. Click **Load unpacked** and select `.output/chrome-mv3`.
 4. Optionally pin **Gentic Browser AI** to the toolbar.
 
+In Microsoft Edge, use the same `.output/chrome-mv3` folder: open `edge://extensions`, turn on **Developer mode**,
+and click **Load unpacked**.
+
 After a rebuild, click the reload icon on the extension's card. Reloading or updating the extension clears its
 session storage, so the extension treats it like a browser restart (see
 [below](#closing-the-sidebar-the-tab-or-the-browser)).
@@ -39,7 +44,8 @@ The extension asks for `sidePanel`, `debugger`, `storage`, and `tabs`, plus host
 WebMCP lets a page offer its own tools to agents. It is experimental and behind a flag. Chrome 142 doesn't have it, and
 it has been verified only on Chromium 156 (Chrome for Testing). To turn it on, use either of these:
 
-- `chrome://flags/#enable-webmcp-testing` → **Enabled**, then relaunch.
+- `chrome://flags/#enable-webmcp-testing` (in Edge, `edge://flags/#enable-webmcp-testing`) → **Enabled**, then
+  relaunch.
 - Start Chrome with `--enable-features=WebMCP,WebMCPTesting`. The e2e harness uses this; `tests/e2e/README.md` lists
   it as equivalent to the flag above.
 
@@ -76,7 +82,7 @@ Details: [persistence-and-credentials.md](docs/implementation/persistence-and-cr
 
 1. **Open the sidebar on the tab you want worked on** (tab A) by clicking the toolbar button. Each tab has its own
    sidebar; there is no global panel (spec §12.3).
-2. **First task only:** read **Before your first task** (about Chrome's debugging bar, below) and click **Got it**.
+2. **First task only:** read **Before your first task** (about the browser's debugging bar, below) and click **Got it**.
 3. **Pick a model.** Five curated models are listed. **Custom model ID (untested)…** accepts any `provider/model`
    Gateway ID. A session keeps its model; to change it, start a **New session**. Text-only models (GLM 5.3, and any
    custom ID) never get screenshots.
@@ -135,28 +141,44 @@ spec §3.4, §4, §4.1):
 | switch to another tab or window | The task continues. Coming back shows the same session; nothing is created or resent. |
 | reload the sidebar, or it reconnects | The task continues. |
 | click **Stop and close** in the header | The task stops and the sidebar closes. |
-| close A's sidebar with Chrome's close button | New actions are held while the worker classifies the close (about 1 s). A close Chrome reports for A (`sidePanel.onClosed`) stops the task. A close it can't classify pauses the task with **Paused: the sidebar was closed**. Reopen the sidebar to choose Resume or Stop. |
+| close A's sidebar with the browser's close button | New actions are held while the worker classifies the close (about 1 s). A close Chrome reports for A (`sidePanel.onClosed`) stops the task. A close it can't classify pauses the task with **Paused: the sidebar was closed**. Reopen the sidebar to choose Resume or Stop. |
 | reopen a closed sidebar | The history is shown. A stopped task stays stopped until you click Resume. |
 | close tab A (even in the background), or its window | The task stops. |
 | close any other tab | No effect. |
 | navigate tab A yourself during a task | The task pauses (**The tab was navigated**). Continuing makes the agent look at the page again. |
-| click **Cancel** on Chrome's debugging bar | The task stops ("Stopped: you cancelled Chrome's debugging bar."). |
+| click **Cancel** on the debugging bar | The task stops ("Stopped: you cancelled the browser's debugging bar."). |
 | lose the debugger connection some other way | The task is marked interrupted; use Resume. |
-| have Chrome stop the extension's service worker mid-task | The task is marked interrupted and nothing runs on its own; use Resume. |
+| have the browser stop the extension's service worker mid-task | The task is marked interrupted and nothing runs on its own; use Resume. |
 | restart the browser, or reload or update the extension | Unfinished work is marked interrupted and never resumes on its own. Tab ids don't survive a restart, so the session appears under **Earlier sessions**: Open here, then Resume. A session-only key is gone; a remembered key stays locked until you enter the passphrase. |
 
 The native close button has been exercised only through `chrome.sidePanel.close()`, because automation can't press it.
-Either outcome, stop or pause, holds back further actions.
+Either outcome, stop or pause, holds back further actions. Edge never reports a sidebar close, so there closing the
+sidebar while it shows its own tab pauses the task ([Microsoft Edge](#microsoft-edge)).
 
-## Chrome's "started debugging this browser" bar
+## The "started debugging this browser" bar
 
-Chrome shows **"Gentic Browser AI" started debugging this browser**, with a Cancel button, whenever an extension uses
+Chrome and Edge show **"Gentic Browser AI" started debugging this browser**, with a Cancel button, whenever an extension uses
 `chrome.debugger`. The extension attaches only to the task tab, and only while a turn is running. It detaches when the
 task is idle or ends, so the bar comes and goes. Clicking **Cancel** stops the task. The sidebar explains this once,
 before your first task.
 
-A page the agent works on can still open a new tab or window itself (`window.open` from a click handler). Chrome shows
-that tab in front, and the task pauses until you continue it.
+A page the agent works on can still open a new tab or window itself (`window.open` from a click handler). The browser
+shows that tab in front, and the task pauses until you continue it.
+
+## Microsoft Edge
+
+The same build runs in Edge 142 or later: tools, scripts, datasets, WebMCP (with `edge://flags/#enable-webmcp-testing`)
+and the debugging bar work as in Chrome. Edge's sidebar is the difference
+([edge-support.md](docs/implementation/edge-support.md)):
+
+- **One sidebar per window.** If another tab's sidebar is open in the window, the first toolbar click on a new tab can
+  show that other sidebar. It then says **This sidebar belongs to another tab** and has no controls. Click **Open the
+  sidebar for this tab**, or the toolbar button again.
+- **Coming back to the task tab** may leave its sidebar hidden. Click the toolbar button to show it; the task keeps
+  running either way.
+- **Closing the sidebar pauses the task** instead of stopping it, because Edge doesn't report sidebar closes. Reopen
+  it to Resume or Stop, or use **Stop and close** to stop in one step. Closing a sidebar that is showing the "belongs
+  to another tab" notice leaves its task running.
 
 ## Privacy
 
@@ -184,7 +206,7 @@ that tab in front, and the task pauses until you continue it.
 ## Known limitations
 
 - One running task at a time, bound to one tab. There are no multi-tab workflows (spec §2.1).
-- Chrome can still bring tab A to the front in cases the extension can't prevent. One is a page's own `window.open`;
+- The browser can still bring tab A to the front in cases the extension can't prevent. One is a page's own `window.open`;
   the run then pauses with a popup card. The other is a leave-page (`beforeunload`) prompt the host didn't predict:
   - `select_option` or `set_checked` whose change handler navigates;
   - a click handler that sets `location`;
@@ -206,9 +228,11 @@ that tab in front, and the task pauses until you continue it.
   turn after about 60 s, and `Retry-After` is ignored.
 - WebMCP is flag-gated and absent from Chrome 142. Cross-site iframe tools are not listed. Page tools (`page__…`)
   carry no stated purpose, so only their name, description, schema, and annotations decide whether they need approval.
+- Edge's sidebar costs an extra click on a second tab, may stay hidden after a tab switch, and pauses rather than
+  stops when closed ([Microsoft Edge](#microsoft-edge)).
 - Nothing has run against the real Gateway yet: the curated models are untested with real providers (acceptance A22).
-  Testing so far is headless Chromium 156 and Chrome for Testing 142. The native sidebar close button, the infobar's
-  Cancel, and branded Chrome still need manual checks
+  Testing so far is headless Chromium 156, Chrome for Testing 142, and Edge 155. The native sidebar close button, the
+  infobar's Cancel, and branded Chrome still need manual checks
   ([acceptance-matrix.md](docs/implementation/acceptance-matrix.md#manual-checks-before-release)).
 
 Each module doc ends with its own list of limitations.
@@ -239,7 +263,8 @@ No key or network is involved. Useful variables:
 
 - `HEADED=1` shows the browser.
 - `WEBMCP=1` turns the flag on in `default`.
-- `CHROME_PATH` selects another binary, for example Chrome for Testing 142.
+- `CHROME_PATH` selects another binary, for example Chrome for Testing 142 or Microsoft Edge
+  (`/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge`; Edge still accepts `--load-extension`).
 
 See [tests/e2e/README.md](tests/e2e/README.md) for the harness, the fixtures, the Phase 0 results, and journey
 coverage.

@@ -4,7 +4,7 @@
 
 import type { Page, Worker } from '@playwright/test';
 import { callTool, done, gate, GatewayStub, lastOutcome, offeredTools, refIn, snapshotText, userTexts, type ModelRequest } from './gateway-stub';
-import { activeTabId, expect, fixtureUrl, openSidebarPage, openSidePanel, openTab, test, type ExtensionBrowser, type SidePanel } from './harness';
+import { activeTabId, attachSidePanel, clickToolbarButton, expect, fixtureUrl, openSidebarPage, openSidePanel, openTab, sidePanelLoaded, sidePanelUrls, test, type ExtensionBrowser, type SidePanel } from './harness';
 
 declare const chrome: typeof import('wxt/browser').browser;
 
@@ -1253,10 +1253,65 @@ test('J11b worker interruption after an uncertain action: Resume asks the user t
 /** Text of the real side panel's document (its live status line and log). */
 const panelText = (panel: SidePanel) => panel.evaluate<string>(`document.body.innerText`).catch(() => '');
 
+/** A's sidebar page in a window of its own, so A stays the active tab of its window with its real panel showing. */
+async function sidebarInOwnWindow(ext: ExtensionBrowser, tabId: number): Promise<Page> {
+  const opened = ext.context.waitForEvent('page');
+  await ext.sw.evaluate((url) => chrome.windows.create({ url, focused: false }), `chrome-extension://${ext.extensionId}/sidepanel.html?tabId=${tabId}`);
+  const sb = await opened;
+  await expect(sb.getByText('Connecting to the extension…')).toHaveCount(0, { timeout: 10_000 });
+  return sb;
+}
+
+// J14e — A04 on Edge: Edge reports no sidebar close (no sidePanel.onClosed), so a close of A's showing panel cannot be
+// told from other view losses and takes the decided fallback (spec §4.1): the run pauses with "sidebar closed", the late
+// tool call waits, and the reopened sidebar offers Resume and Stop. docs/implementation/edge-support.md.
+test('J14e on Edge, closing the real side panel pauses the run; the late tool call waits and Stop dispatches nothing (A04)', async ({ ext }) => {
+  test.skip(!ext.edge, 'Chrome reports the close, which stops the run: J14');
+  const a = await tab(ext, 'form.html');
+  const panel = await openSidePanel(ext, a);
+  try {
+    const sb = track(await sidebarInOwnWindow(ext, a.tabId)); // drives the same session
+    await ensureReady(sb);
+    const hold = gate();
+    stub!.script(callTool('inspect_page', { mode: 'interactive' }), async (req) => {
+      const name = ref(req, /textbox "Name"/);
+      await hold.wait;
+      return callTool('fill', { ref: name, value: 'Late value' });
+    });
+    await startTask(sb, 'Fill in my name.');
+    await stub!.waitForRequests(2);
+    await expect.poll(() => panelText(panel)).toMatch(/Running/);
+
+    await ext.sw.evaluate((tabId) => chrome.sidePanel.close({ tabId }), a.tabId);
+    await expect.poll(async () => (await sessionOf(ext, a.tabId)).status, { timeout: 10_000 }).toBe('needs_attention');
+    expect((await sessionOf(ext, a.tabId)).pendingAttention?.category).toBe('sidebar_closed');
+    hold.release();
+    await sleep(1_500); // room for the late fill to (wrongly) dispatch
+    expect(await a.page.locator('#name').inputValue()).toBe('');
+
+    const again = await openSidePanel(ext, a);
+    try {
+      await expect.poll(() => panelText(again)).toContain('The sidebar was closed, so the task paused.');
+      expect(await panelText(again)).toMatch(/\bResume\b/);
+    } finally {
+      await again.detach();
+    }
+    await card(sb).getByRole('button', { name: 'Stop task' }).click();
+    await expect.poll(async () => (await sessionOf(ext, a.tabId)).status, { timeout: 20_000 }).toBe('stopped');
+    await sleep(500);
+    expect(await a.page.locator('#name').inputValue()).toBe('');
+    const session = await sessionOf(ext, a.tabId);
+    expect((await journal(ext, session.sessionId)).filter((x) => x.status !== 'cancelled')).toEqual([]);
+  } finally {
+    await panel.detach();
+  }
+});
+
 // J14 — A04, A09: the real side panel is closed while A is in front and a model request is pending. The run stops, the
 // late tool call dispatches nothing, and reopening the panel shows the stopped task with its history and Resume.
 // (chrome.sidePanel.close() stands in for the native close button, which CDP cannot press: Phase 0 P4.)
 test('J14 closing the real side panel during a model request stops the run; late output dispatches nothing (A04 A09)', async ({ ext }) => {
+  test.skip(ext.edge, 'Edge sends no sidePanel.onClosed, and keeps a panel hidden after a tab switch and return (Edge issue #142); its close pauses instead (spec §4.1 fallback): docs/implementation/edge-support.md');
   const a = await tab(ext, 'form.html');
   let panel = await openSidePanel(ext, a);
   try {
@@ -1302,6 +1357,7 @@ test('J14 closing the real side panel during a model request stops the run; late
 // J14b — A05: the panel is closed while a tool runs on A. No further operation is dispatched and the in-flight one is
 // recorded accurately (settled, not left prepared).
 test('J14b closing the real side panel during a tool call stops the run and settles the call (A05)', async ({ ext }) => {
+  test.skip(ext.edge, 'Edge sends no sidePanel.onClosed, and keeps a panel hidden after a tab switch and return (Edge issue #142); its close pauses instead (spec §4.1 fallback): docs/implementation/edge-support.md');
   const a = await tab(ext, 'form.html');
   const panel = await openSidePanel(ext, a);
   try {
@@ -1330,6 +1386,7 @@ test('J14b closing the real side panel during a tool call stops the run and sett
 // J14c — A32: the real side panel is closed during a scraping job. No new batch runs; the late batch call dispatches
 // nothing, and the dataset holds only what was collected, marked partial.
 test('J14c closing the real side panel during a scraping job: the late batch never runs (A32)', async ({ ext }) => {
+  test.skip(ext.edge, 'Edge sends no sidePanel.onClosed, and keeps a panel hidden after a tab switch and return (Edge issue #142); its close pauses instead (spec §4.1 fallback): docs/implementation/edge-support.md');
   const a = await tab(ext, 'table.html');
   const panel = await openSidePanel(ext, a);
   try {
@@ -1774,3 +1831,56 @@ async function freshWorker(ext: ExtensionBrowser): Promise<Worker | null> {
   }
   return null;
 }
+
+// J26 — spec §12.3, §4.1, A03: the toolbar button on another tab gives that tab its own sidebar while A's task runs on.
+// Edge keeps one sidebar per window and first shows the one already open, so that sidebar must say it belongs to another
+// tab, offer nothing that acts, and open this tab's sidebar from its button. Edge then drops A's panel document, a hide
+// for A's task (docs/implementation/edge-support.md E2).
+test('J26 the toolbar button on tab B gives B its own sidebar while A\'s task runs on; on Edge, A\'s sidebar shown over B says so and hands over (A03)', async ({ ext }) => {
+  const NOTICE = 'This sidebar belongs to another tab';
+  const a = await tab(ext, 'form.html');
+  const panelA = await openSidePanel(ext, a);
+  try {
+    const sb = track(await sidebarInOwnWindow(ext, a.tabId)); // drives A's session; A keeps its panel showing
+    await ensureReady(sb);
+    const hold = gate();
+    stub!.script(
+      async () => {
+        await hold.wait;
+        return callTool('finish', { status: 'success', summary: 'Read the page.', evidence: 'The contact form is shown.' });
+      },
+      done('Read it.'),
+    );
+    await startTask(sb, 'Read the page.');
+    await stub!.waitForRequests(1);
+    await expect.poll(() => panelText(panelA)).toMatch(/Running/);
+    expect(await panelText(panelA)).not.toContain(NOTICE);
+
+    const b = await tab(ext, 'table.html');
+    await b.page.bringToFront(); // the user switches to B, then clicks the toolbar button there
+    await clickToolbarButton(ext, b);
+    if (ext.edge) {
+      expect(await sidePanelLoaded(ext, b.tabId, 1_500)).toBe(false);
+      await expect.poll(() => panelText(panelA)).toContain(NOTICE);
+      expect(await panelText(panelA)).not.toMatch(/Ready for a task|\bStart\b|\bSend\b|\bStop\b/);
+      await panelA.evaluate(`[...document.querySelectorAll('button')].find((x) => x.textContent === 'Open the sidebar for this tab').click()`, 5_000, true);
+    }
+    const panelB = await attachSidePanel(ext, b.tabId);
+    try {
+      await expect.poll(() => panelText(panelB)).toContain('Ready for a task on this tab.');
+      expect(await panelText(panelB)).not.toContain(NOTICE);
+    } finally {
+      await panelB.detach();
+    }
+    // Edge replaced A's panel document; Chrome keeps it, hidden. Either way A's task is untouched (a hide, spec §4.1).
+    const aUrl = `chrome-extension://${ext.extensionId}/sidepanel.html?tabId=${a.tabId}`;
+    expect((await sidePanelUrls(ext)).includes(aUrl)).toBe(!ext.edge);
+    await sleep(1_500); // past the close classification
+    expect((await sessionOf(ext, a.tabId)).status).toBe('running');
+    hold.release();
+    await expect(statusOf(sb)).toHaveText(/Completed/, { timeout: 20_000 });
+    expect(await activeTabId(ext)).toBe(b.tabId);
+  } finally {
+    await panelA.detach();
+  }
+});

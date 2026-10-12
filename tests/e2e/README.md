@@ -12,6 +12,7 @@ pnpm exec playwright test                      # reuse the existing build
 pnpm exec playwright test -g P8                # one probe
 HEADED=1 pnpm exec playwright test             # visible browser (default: headless)
 WEBMCP=1 pnpm exec playwright test --project=default   # WebMCP flag on for every test
+CHROME_PATH="/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" pnpm exec playwright test   # Microsoft Edge
 ```
 
 First time on a machine: `pnpm exec playwright install chromium` (the harness uses Playwright's Chromium,
@@ -20,7 +21,7 @@ First time on a machine: `pnpm exec playwright install chromium` (the harness us
 | Env | Default | Meaning |
 | --- | --- | --- |
 | `EXT_PATH` | `.output/chrome-mv3-e2e`, else `.output/chrome-mv3` | Unpacked extension to load |
-| `CHROME_PATH` | Playwright's Chromium | Browser binary, e.g. Chrome for Testing 142 for the minimum-version run (spec §16.1). Branded Chrome 137+ ignores `--load-extension`. |
+| `CHROME_PATH` | Playwright's Chromium | Browser binary, e.g. Chrome for Testing 142 for the minimum-version run (spec §16.1), or Microsoft Edge (Edge 155 still honours `--load-extension`; the harness sets `ext.edge` from the `Edg/` token). Branded Chrome 137+ ignores `--load-extension`. |
 | `HEADED` | unset | `1` shows the browser window |
 | `WEBMCP` | unset | `1` adds `--enable-features=WebMCP,WebMCPTesting` (= `chrome://flags/#enable-webmcp-testing`) |
 | `E2E_PORT` | ephemeral | Fixture server port |
@@ -209,6 +210,7 @@ pnpm exec playwright test tests/e2e/journeys.spec.ts --project=webmcp-flag      
 | J12 | A01 A17 | The user, on A, opens a new tab mid-run (Chrome records A as its opener): the run is not paused. |
 | J13 | A17 | A `window.open` 600 ms after the agent's click on background A: a popup card, and the next proposed click waits for the answer. |
 | J14 / J14b / J14c | A04 A05 A09 A32 | The real side panel is closed (`sidePanel.close`) while A is in front, during a model request / a tool call / a scraping job: stopped, the late tool call or batch dispatches nothing, the in-flight call settles `cancelled`, the dataset is marked partial; reopening shows the history, Stopped, and Resume. |
+| J14e | A04 (Edge) | Edge only: Edge sends no `sidePanel.onClosed`, so closing A's showing panel during a model request pauses the run with `sidebar_closed` (spec §4.1 fallback). The late `fill` waits; the reopened panel offers Resume; Stop dispatches nothing. Skipped on Chrome (J14). |
 | J15 | A08 §12.3 | A→B→A four times with the real panel, a second window focused: still running, no pause; the agent navigates A and the same panel document stays. |
 | J16 | A02 §3.2 | A script-driven file chooser on background A is intercepted: a manual-step card, B stays active, A never activated. |
 | J17 | A21 §14 | A 401 fails the run with the mapped message and next step (no raw provider text); after Resume a transient 503 is retried and the task completes. |
@@ -220,8 +222,14 @@ pnpm exec playwright test tests/e2e/journeys.spec.ts --project=webmcp-flag      
 | J23 | A37 | Flag on (`@webmcp`): after navigating to page 2, `page__search_products` is unavailable, `webmcp_list` shows the new tools, the sidebar shows 2 tools, one conversation. |
 | J24 | A38 | Flag on: a grant for `search_products`, then the page re-defines it: the grant ends, `page__` is unavailable, `webmcp_call` asks again and reaches the new definition. |
 | J25 | A40 A42 | Flag on: `quick_checkout` (annotated read-only, described as an order) needs approval without "allow for task"; the adversarial `get_store_info` changes nothing outside A and never sees the key. |
+| J26 | A03 §12.3 §4.1 | With a task running on A, the toolbar button on tab B gives B its own sidebar. On Edge, which keeps one panel per window, A's panel is shown over B first: it says "This sidebar belongs to another tab", has nothing that acts, and its button opens B's own panel; Edge then drops A's panel document (Chrome keeps it, hidden). A's task keeps running and completes. |
 | J6 (also) | A15 | While A waits for an answer, the action badge on B shows `!` (global badge), and clears when the run ends. |
 | J2 (also) | A35 §14 | Delete removes the dataset from the sidebar and from IndexedDB; an extraction's activity row expands to its mode and source. |
+
+Latest (2026-10-12, after Edge support): Chromium 156, both projects: 50 passed, 5 skipped (the four `@webmcp`
+journeys in `default`, plus the Edge-only J14e). Microsoft Edge 155.0.4283.45 (`CHROME_PATH`): 47 passed, 8 skipped
+(the four `@webmcp` journeys in `default`, plus J14, J14b, J14c and P3, which assume Chrome's side panel;
+[edge-support.md](../../docs/implementation/edge-support.md)). Earlier:
 
 **Results** (Chromium 156.0.8078.4, macOS arm64, headless): the full suite (`pnpm exec playwright test`, phase0 and
 journeys, both projects) passes: 49 passed and 4 skipped (the `@webmcp` journeys J8 flag-on, J23, J24, J25 in

@@ -1,6 +1,6 @@
 # Project overview
 
-Gentic Browser AI is a Chrome (MV3, Chrome 142+) extension: a tab-specific sidebar agent that inspects and operates its assigned tab — navigate, click, fill, scroll, run scraping/action scripts, and call WebMCP page tools — while the user keeps working in other tabs. There is no backend; all logic runs in the extension and models are reached through Vercel AI Gateway with a user-supplied key.
+Gentic Browser AI is a Chrome and Microsoft Edge (MV3, 142+) extension: a tab-specific sidebar agent that inspects and operates its assigned tab — navigate, click, fill, scroll, run scraping/action scripts, and call WebMCP page tools — while the user keeps working in other tabs. There is no backend; all logic runs in the extension and models are reached through Vercel AI Gateway with a user-supplied key.
 
 `spec.md` is the source of truth for behavior, architecture, and the phased delivery plan. Read the relevant section before changing behavior, and cite it (`spec §x.y`) in comments where a rule is non-obvious.
 

@@ -221,7 +221,7 @@ export async function detectWebMcp(t: CdpTarget): Promise<WebMcpDetection> {
       ? { available: true, apiShape: shape }
       : {
           available: false,
-          reason: 'No WebMCP API on this page (needs a secure page and Chrome with WebMCP enabled, e.g. chrome://flags/#enable-webmcp-testing).',
+          reason: 'No WebMCP API on this page (needs a secure page and WebMCP enabled at chrome://flags/#enable-webmcp-testing, or edge://flags/#enable-webmcp-testing in Edge).',
         };
   } catch (e) {
     det = { available: false, reason: `WebMCP detection failed: ${errorText(e)}` };

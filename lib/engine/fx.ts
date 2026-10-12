@@ -60,7 +60,7 @@ export const fxEngine: AgentEngine = {
   async checkSupport() {
     if (!supportsJspi()) {
       throw new Error(
-        'This browser cannot run the agent engine: WebAssembly JSPI is unavailable. Update to Chrome 142 or newer.',
+        'This browser cannot run the agent engine: WebAssembly JSPI is unavailable. Update Chrome or Edge to version 142 or newer.',
       );
     }
   },

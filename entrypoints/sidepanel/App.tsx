@@ -5,6 +5,7 @@ import { useEffect, useState, type KeyboardEvent } from 'react';
 import { CURATED_MODELS, isValidModelId } from '../../lib/agent/models';
 import { acceptsMessage, canResume, isActive } from '../../lib/session/state';
 import type { PanelState } from '../../lib/shared/protocol';
+import { openSidebar } from '../../lib/shared/sidebar';
 import type { ModelOption, SessionRecord, SessionStatus } from '../../lib/shared/types';
 import { useCommand, usePanel, type PanelClient, type Send } from './client';
 import { ActivityLog, AttentionCard, Result } from './Conversation';
@@ -39,7 +40,83 @@ function useTabInfo(tabId: number) {
   return tab;
 }
 
+/**
+ * The tab this sidebar is shown over when that is not its own tab, else null. Edge keeps one extension sidebar per
+ * window: a toolbar click on another tab can show the sidebar already open in the window, which still controls its own
+ * tab (Edge 155; docs/implementation/edge-support.md). Chrome shows a tab's sidebar only on that tab. A sidebar opened
+ * as an ordinary page (tests) is never shown over another tab.
+ */
+function useShownOver(tabId: number) {
+  const [over, setOver] = useState<{ id: number; title?: string; ownTabGone: boolean } | null>(null);
+  useEffect(() => {
+    let latest = 0; // a check that finishes after a newer one is stale
+    const check = async () => {
+      const mine = ++latest;
+      let next: typeof over = null;
+      if (document.visibilityState === 'visible' && !(await browser.tabs.getCurrent())) {
+        // The panel shows in its tab's window; if that tab is gone (Edge keeps such a panel), the panel's own window.
+        const own = await browser.tabs.get(tabId).catch(() => null);
+        const windowId = own?.windowId ?? (await browser.windows.getCurrent()).id;
+        const [active] = await browser.tabs.query({ active: true, windowId });
+        if (active?.id !== undefined && active.id !== tabId) next = { id: active.id, title: active.title, ownTabGone: !own };
+      }
+      // Visibility again: the panel may have been hidden while the check awaited.
+      if (mine === latest) setOver(document.visibilityState === 'visible' ? next : null);
+    };
+    const recheck = () => void check().catch(() => check().catch(() => {}));
+    recheck();
+    document.addEventListener('visibilitychange', recheck);
+    browser.tabs.onActivated.addListener(recheck);
+    return () => {
+      latest = -1;
+      document.removeEventListener('visibilitychange', recheck);
+      browser.tabs.onActivated.removeListener(recheck);
+    };
+  }, [tabId]);
+  return over;
+}
+
 export function App({ client, tabId }: { client: PanelClient; tabId: number }) {
+  const over = useShownOver(tabId);
+  return (
+    <>
+      {over && <ShownOver over={over} tabId={tabId} />}
+      {/* Stays mounted (hidden, inert) under the notice, so a draft, a typed key or a card's state survives it. */}
+      <div hidden={!!over} inert={!!over} style={over ? undefined : { display: 'contents' }}>
+        <Sidebar client={client} tabId={tabId} />
+      </div>
+    </>
+  );
+}
+
+/** Instead of the sidebar while it is shown over another tab: nothing that acts, since it would act on its own tab. */
+function ShownOver({ over, tabId }: { over: { id: number; title?: string; ownTabGone: boolean }; tabId: number }) {
+  const tab = useTabInfo(tabId);
+  return (
+    <div className="app">
+      <TabIdentity title={tab.title} url={tab.url} tabId={tabId} />
+      <section className="card notice" aria-labelledby="over-h">
+        <h2 id="over-h">This sidebar belongs to another tab</h2>
+        <p>
+          {over.ownTabGone ? (
+            'Its tab was closed. '
+          ) : (
+            <>
+              It works on “<span className="text">{tab.title || `tab ${tabId}`}</span>”, not on “
+              <span className="text">{over.title || 'the tab you are on'}</span>”.{' '}
+            </>
+          )}
+          The browser shows one sidebar per window, so it kept this one open here.
+        </p>
+        <button type="button" className="primary" onClick={() => openSidebar(over.id)}>
+          Open the sidebar for this tab
+        </button>
+      </section>
+    </div>
+  );
+}
+
+function Sidebar({ client, tabId }: { client: PanelClient; tabId: number }) {
   const { state, connected } = usePanel(client);
   const tab = useTabInfo(tabId);
   const send = client.send;
@@ -260,7 +337,7 @@ function InfobarNotice({ send }: { send: Send }) {
     <section className="card notice" aria-labelledby="infobar-h">
       <h2 id="infobar-h">Before your first task</h2>
       <p>
-        When the agent starts, Chrome shows a bar saying “Gentic Browser AI started debugging this browser”. That is how
+        When the agent starts, the browser shows a bar saying “Gentic Browser AI started debugging this browser”. That is how
         the agent works on this tab while you use other tabs.
       </p>
       <p>
@@ -268,7 +345,7 @@ function InfobarNotice({ send }: { send: Send }) {
       </p>
       <p>
         The agent never brings the task tab to the front. A page it works on can still open a new tab or window itself,
-        which Chrome shows in front; the task then pauses until you continue it.
+        which the browser shows in front; the task then pauses until you continue it.
       </p>
       <button type="button" className="primary" disabled={busy} onClick={() => void run({ type: 'ack_infobar_notice' })}>
         Got it
@@ -440,7 +517,7 @@ function Composer({ state, send, modelId }: { state: PanelState; send: Send; mod
       : mode !== 'steer' && state.otherRunning && state.otherRunning.tabId !== state.tabId
         ? 'Another task is running. Stop it to start one here.'
         : fresh && !state.infobarNoticeSeen
-          ? 'Read the note about Chrome’s debugging bar first.'
+          ? 'Read the note about the browser’s debugging bar first.'
           : fresh && !isValidModelId(modelId)
             ? 'Choose a model or enter a valid model ID (provider/model).'
             : state.environmentError
