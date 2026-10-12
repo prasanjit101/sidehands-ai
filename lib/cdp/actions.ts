@@ -5,7 +5,7 @@
 import { LIMITS } from '../shared/limits';
 import type { ToolOutcome } from '../shared/types';
 import { Aborted, defang, PAGE_CALL_TIMEOUT_MS, PAGE_IS_SECRET, PageTimeout, resolveRef, timed, type ElementRef, type RefRegistry } from './snapshot';
-import type { CdpTarget, TabTarget } from './target';
+import { held, type CdpTarget, type TabTarget } from './target';
 
 type Modifier = 'Alt' | 'Control' | 'Meta' | 'Shift';
 
@@ -210,7 +210,25 @@ function failure(t: CdpTarget, e: unknown, what: string): ToolOutcome {
   if (/no node|node with given id|could not find node|node is detached|unknown cdp session|cannot find context|no such session/i.test(msg)) {
     return { status: 'stale_reference', summary: `${what}: the element is gone`, hint: 'Call inspect_page and use a fresh ref.' };
   }
-  return { status: 'error', summary: `${what} failed: ${msg.slice(0, 200)}` };
+  // Spec §14: protocol text stays out of the activity log; the model still gets it.
+  return { status: 'error', summary: `${what} failed unexpectedly`, evidence: defang(msg.slice(0, 200)) };
+}
+
+/**
+ * Set once input or navigation that may change the page was sent. A pointer move alone does not count, and hover and
+ * scroll never set it: they are journaled safe to repeat.
+ */
+interface Sent {
+  sent: boolean;
+}
+
+/**
+ * Spec §11.1, §11.2, A18: a non-success outcome reached after input or navigation was sent carries
+ * `data.dispatched: true`. It may still have taken effect, so the journal records it as uncertain, never as a clean
+ * failure that recovery could repeat.
+ */
+function afterSend(o: ToolOutcome, sent: boolean): ToolOutcome {
+  return sent && o.status !== 'success' ? { ...o, data: { ...(o.data as object | undefined), dispatched: true } } : o;
 }
 
 const notInteractable = (el: ElementRef, reason: string, hint?: string): ToolOutcome => ({
@@ -225,7 +243,7 @@ async function withRef(
   ref: string,
   signal: AbortSignal,
   what: string,
-  body: (el: ElementRef, objectId: string) => Promise<ToolOutcome>,
+  body: (el: ElementRef, objectId: string, d: Sent) => Promise<ToolOutcome>,
 ): Promise<ToolOutcome> {
   if (signal.aborted) return cancelled();
   if (typeof ref !== 'string' || !ref) return { status: 'invalid_input', summary: `${what}: a ref from inspect_page is required` };
@@ -240,10 +258,13 @@ async function withRef(
   }
   if (!r.ok) return { status: r.status, summary: `${what}: ${ref} is ${r.status === 'not_found' ? 'not a known element reference' : 'stale'}`, hint: r.hint };
   const { el, objectId } = r;
+  const d: Sent = { sent: false };
   try {
-    return await body(el, objectId);
+    // From here on the body may dispatch: a pause that began while the ref was resolved sends nothing (spec §10).
+    if (held(t, signal)) return cancelled();
+    return afterSend(await body(el, objectId, d), d.sent);
   } catch (e) {
-    return failure(t, e, what);
+    return afterSend(failure(t, e, what), d.sent);
   } finally {
     t.send('Runtime.releaseObject', { objectId }, el.sessionId).catch(noop);
   }
@@ -358,9 +379,10 @@ async function hasLeaveGuard(t: CdpTarget): Promise<boolean> {
 /**
  * Pre-dispatch leave-page guard check of the tab's top-level page (Phase 0 P8). Undefined when it is fine to leave;
  * otherwise the outcome to return without dispatching: `needs_attention` with `data.reason: 'beforeunload'`, or
- * `cancelled`/`error` on Stop or detach. When the check itself fails, `failClosed` (explicit navigate/history) pauses
- * with `data.checked: false`; clicks and keys proceed, because they only probably navigate. Exported for the other
- * dispatchers that can leave the page (action scripts declaring navigate/submit, WebMCP calls).
+ * `cancelled`/`error` on Stop or detach. When the check itself fails, `failClosed` pauses with `data.checked: false`:
+ * every caller that knows it leaves the top-level page (navigate/history, a link or submit click, Enter/Space that
+ * follows or submits), since a page can make the check fail on purpose (security review; spec §3.2). Exported for the
+ * other dispatchers that can leave the page (action scripts declaring navigate/submit; WebMCP calls fail open).
  */
 export async function leaveGuard(t: CdpTarget, signal: AbortSignal, failClosed: boolean, what: string): Promise<ToolOutcome | undefined> {
   try {
@@ -473,6 +495,10 @@ const HIT_FN = `function (x, y, forClick) {
     if (tag === 'SELECT') return { ok: false, reason: 'it is a native select; use select_option' };
     if (tag === 'INPUT' && /^(file|color|date|datetime-local|month|week|time)$/.test(type))
       return { ok: false, reason: type === 'file' ? 'file uploads need the user' : 'it opens a native picker; use fill with the value' };
+    // A label activates its control: one for a file input opens the chooser too (spec §3.2). A script calling
+    // input.click() is caught by the driver's file-chooser interception instead.
+    var label = el.closest('label'), control = label && label.control;
+    if (control && control.nodeName === 'INPUT' && String(control.type).toLowerCase() === 'file') return { ok: false, reason: 'file uploads need the user' };
     // A link or submit whose effective target is a new tab would take focus (§3.2, §9.4). ponytail: script-driven
     // window.open is only detected after the click (Page.windowOpen -> needs_attention).
     var scope = ${PAGE_NAV_SCOPE};
@@ -556,24 +582,26 @@ function mouse(t: CdpTarget, type: 'mouseMoved' | 'mousePressed' | 'mouseRelease
   );
 }
 
-async function pointerClick(t: TabTarget, el: ElementRef, p: Point, signal: AbortSignal): Promise<ToolOutcome> {
+async function pointerClick(t: TabTarget, el: ElementRef, p: Point, signal: AbortSignal, d: Sent): Promise<ToolOutcome> {
   if (signal.aborted) return cancelled();
   if (p.navigates) {
-    const guard = await leaveGuard(t, signal, false, 'Click');
+    const guard = await leaveGuard(t, signal, true, 'Click');
     if (guard) return guard;
   }
+  if (held(t, signal)) return cancelled(); // a pause during the checks above (spec §10)
   const w = watchPage(t);
   try {
     t.expectNavigation(CLICK_NAV_WINDOW_MS);
     let pressed = false;
     try {
       await mouse(t, 'mouseMoved', p);
-      // The move ack can take up to INPUT_TIMEOUT_MS in a background tab: Stop during it must not press (spec §8.3, A05).
-      if (signal.aborted) {
+      // The move ack can take up to INPUT_TIMEOUT_MS in a background tab: Stop or a pause during it must not press
+      // (spec §8.3, §10, A05).
+      if (held(t, signal)) {
         t.expectNavigation(0); // nothing was pressed: a navigation now is not ours
         return { status: 'cancelled', summary: `Cancelled: the pointer moved over ${describe(el)} but nothing was pressed` };
       }
-      pressed = true;
+      pressed = d.sent = true;
       await mouse(t, 'mousePressed', p);
       pressed = false;
       await mouse(t, 'mouseReleased', p);
@@ -598,10 +626,10 @@ async function pointerClick(t: TabTarget, el: ElementRef, p: Point, signal: Abor
 }
 
 export function click(t: TabTarget, refs: RefRegistry, i: { ref: string }, signal: AbortSignal): Promise<ToolOutcome> {
-  return withRef(t, refs, i?.ref, signal, 'Click', async (el, objectId) => {
+  return withRef(t, refs, i?.ref, signal, 'Click', async (el, objectId, d) => {
     const p = await pointerAt(t, el, objectId, true);
     if ('error' in p) return pointerFailure(el, p);
-    return pointerClick(t, el, p, signal);
+    return pointerClick(t, el, p, signal, d);
   });
 }
 
@@ -609,7 +637,7 @@ export function hover(t: TabTarget, refs: RefRegistry, i: { ref: string }, signa
   return withRef(t, refs, i?.ref, signal, 'Hover', async (el, objectId) => {
     const p = await pointerAt(t, el, objectId, false);
     if ('error' in p) return pointerFailure(el, p);
-    if (signal.aborted) return cancelled();
+    if (held(t, signal)) return cancelled();
     await mouse(t, 'mouseMoved', p);
     await sleep(SETTLE_MS);
     return { status: 'success', summary: `Pointer is over ${describe(el)}`, evidence: `virtual pointer at (${Math.round(p.x)}, ${Math.round(p.y)}) in this tab`, hint: 'Call inspect_page to see menus or tooltips it revealed.' };
@@ -693,18 +721,19 @@ export function fill(t: TabTarget, refs: RefRegistry, i: { ref: string; value: s
   if (typeof i?.value !== 'string') return Promise.resolve({ status: 'invalid_input', summary: 'Fill: value must be a string' });
   if (i.value.length > FILL_MAX_CHARS) return Promise.resolve({ status: 'invalid_input', summary: `Fill: value exceeds ${FILL_MAX_CHARS} characters` });
   const mode = i.mode === 'append' ? 'append' : 'replace';
-  return withRef(t, refs, i.ref, signal, 'Fill', async (el, objectId) => {
+  return withRef(t, refs, i.ref, signal, 'Fill', async (el, objectId, d) => {
     const sid = el.sessionId;
     const check = await call<{ ok: boolean; reason?: string }>(t, objectId, FILL_CHECK_FN, [], sid);
     if (!check?.ok) return notInteractable(el, check?.reason ?? 'it is not editable');
     await ask(t, 'DOM.scrollIntoViewIfNeeded', { objectId }, sid).catch(noop);
-    if (signal.aborted) return cancelled();
+    if (held(t, signal)) return cancelled();
     try {
       await ask(t, 'DOM.focus', { objectId }, sid);
     } catch (e) {
       if (e instanceof PageTimeout) throw e;
       return notInteractable(el, 'it cannot be focused');
     }
+    d.sent = true; // the prep step already clears the field in replace mode
     const prep = await call<FillPrep>(t, objectId, FILL_PREP_FN, [mode], sid);
     let via = 'typing (Input.insertText)';
     if (prep.plan === 'setter') {
@@ -783,9 +812,10 @@ export async function pressKey(
     if (nav?.to === 'new') return keyNewTab(combo, nav);
   }
   if (nav?.to === 'top') {
-    const guard = await leaveGuard(t, signal, false, `Press ${combo}`);
+    const guard = await leaveGuard(t, signal, true, `Press ${combo}`);
     if (guard) return guard;
   }
+  if (held(t, signal)) return cancelled(); // a pause during the checks above (spec §10)
   const w = watchPage(t);
   try {
     t.expectNavigation(CLICK_NAV_WINDOW_MS);
@@ -799,12 +829,13 @@ export async function pressKey(
     }
     await sleep(SETTLE_MS);
     const done = attentionAfter(t, w, `Pressed ${combo}`);
-    if (done) return done;
+    if (done) return afterSend(done, true);
     const active = await timed(t.send('Runtime.evaluate', { expression: ACTIVE_EXPR, returnByValue: true }), CHECK_TIMEOUT_MS).catch(() => null);
     const focus = active?.result?.value ? `; focus is on ${defang(String(active.result.value))}` : '';
     return { status: 'success', summary: `Pressed ${combo}`, evidence: `${effects(t, w)}${focus}` };
   } catch (e) {
-    return failure(t, e, `Press ${combo}`);
+    // Only key events (or the waits after them) throw here: they may have reached the page.
+    return afterSend(failure(t, e, `Press ${combo}`), true);
   } finally {
     w.stop();
   }
@@ -825,8 +856,9 @@ async function dispatchKeys(t: CdpTarget, def: KeyDef, modifiers: Modifier[], si
     bits |= MOD_BIT[m];
     await send({ type: 'rawKeyDown', ...ev(keyDefinition(m)!, bits) });
   }
-  // Each ack can take up to INPUT_TIMEOUT_MS in a background tab: Stop during it must not send the key (spec §8.3).
-  if (signal.aborted) {
+  // Each ack can take up to INPUT_TIMEOUT_MS in a background tab: Stop or a pause during it must not send the key
+  // (spec §8.3, §10).
+  if (held(t, signal)) {
     await releaseModifiers();
     return false;
   }
@@ -891,13 +923,13 @@ export function selectOption(
 ): Promise<ToolOutcome> {
   const value = typeof i?.value === 'string' ? i.value : null;
   const label = typeof i?.label === 'string' ? i.label : null;
-  return withRef(t, refs, i?.ref, signal, 'Select option', async (el, objectId) => {
+  return withRef(t, refs, i?.ref, signal, 'Select option', async (el, objectId, d) => {
     const sid = el.sessionId;
     if (CLICKABLE_OPTION_ROLES.test(el.role)) {
       // A custom listbox/menu option: click it like a user, then check it took.
       const p = await pointerAt(t, el, objectId, true);
       if ('error' in p) return pointerFailure(el, p);
-      const r = await pointerClick(t, el, p, signal);
+      const r = await pointerClick(t, el, p, signal, d);
       if (r.status !== 'success') return r;
       const s = await call<{ connected: boolean; selected: boolean }>(t, objectId, OPTION_STATE_FN, [], sid).catch(() => ({ connected: false, selected: false }));
       if (s.selected) return { ...r, summary: `Selected ${describe(el)}`, evidence: `${r.evidence}; the option is marked selected` };
@@ -905,8 +937,10 @@ export function selectOption(
       return { ...r, status: 'uncertain', summary: `Clicked ${describe(el)} but it is not marked selected` };
     }
     if (value === null && label === null) return { status: 'invalid_input', summary: 'Select option: provide value or label' };
-    if (signal.aborted) return cancelled();
+    if (held(t, signal)) return cancelled();
+    d.sent = true; // until SELECT_FN answers, it may have changed the selection
     const r = await call<{ native: boolean; ok?: boolean; reason?: string; options?: string[]; index?: number; label?: string }>(t, objectId, SELECT_FN, [value, label], sid);
+    d.sent = r?.native === true && r.ok === true;
     if (!r?.native) {
       return notInteractable(el, 'it is not a native select', 'For a custom dropdown, click it to open, inspect_page, then click the option ref.');
     }
@@ -946,7 +980,7 @@ interface CheckState {
 
 export function setChecked(t: TabTarget, refs: RefRegistry, i: { ref: string; checked: boolean }, signal: AbortSignal): Promise<ToolOutcome> {
   if (typeof i?.checked !== 'boolean') return Promise.resolve({ status: 'invalid_input', summary: 'Set checked: checked must be true or false' });
-  return withRef(t, refs, i.ref, signal, 'Set checked', async (el, objectId) => {
+  return withRef(t, refs, i.ref, signal, 'Set checked', async (el, objectId, d) => {
     const sid = el.sessionId;
     const read = () => call<CheckState | null>(t, objectId, READ_CHECKED_FN, [], sid);
     const s0 = await read();
@@ -969,7 +1003,7 @@ export function setChecked(t: TabTarget, refs: RefRegistry, i: { ref: string; ch
       }
     }
     if ('error' in p) return pointerFailure(el, p);
-    const r = await pointerClick(t, el, p, signal);
+    const r = await pointerClick(t, el, p, signal, d);
     if (r.status !== 'success') return r;
     for (const wait of [0, 150, 350]) {
       await sleep(wait);
@@ -1060,7 +1094,7 @@ export async function scroll(
   if (i.ref) {
     return withRef(t, refs, i.ref, signal, 'Scroll', async (el, objectId) => outcome(await call<ScrollResult>(t, objectId, SCROLL_FN, [i.direction, amount], el.sessionId)));
   }
-  if (signal.aborted) return cancelled();
+  if (held(t, signal)) return cancelled();
   try {
     const r = await ask(t, 'Runtime.evaluate', { expression: `(${SCROLL_FN}).call(document, ${JSON.stringify(i.direction)}, ${JSON.stringify(amount)})`, returnByValue: true });
     if (r?.exceptionDetails || !r?.result?.value) return { status: 'error', summary: 'Scroll failed in the page' };
@@ -1258,22 +1292,25 @@ export async function navigate(t: TabTarget, i: { url: string }, signal: AbortSi
   // ponytail: a fragment-only change fires no beforeunload but is still checked (and paused) on a guarded page.
   const guard = await leaveGuard(t, signal, true, 'Navigation');
   if (guard) return guard;
+  if (held(t, signal)) return cancelled(); // a pause during the check (spec §10)
   const deadline = Date.now() + LIMITS.navigationTimeoutMs;
   const w = watchPage(t);
+  // Page.navigate is the first send below: every outcome from here on is after dispatch (spec §11.1).
+  const sent = (o: ToolOutcome) => afterSend(o, true);
   try {
     t.expectNavigation(LIMITS.navigationTimeoutMs);
-    const sent = await raceSend(w, t.send('Page.navigate', { url: v.url }), deadline, signal);
-    if ('why' in sent) return navOutcome(t, w, sent.why, v.url, 'Navigation');
-    const res = sent.value;
-    if (res?.errorText) return { status: 'error', summary: `Navigation failed: ${String(res.errorText).slice(0, 120)}`, evidence: `the tab is at ${defang(t.url)}` };
-    if (res?.isDownload) return { status: 'unsupported', summary: 'The URL starts a download instead of opening a page' };
+    const r = await raceSend(w, t.send('Page.navigate', { url: v.url }), deadline, signal);
+    if ('why' in r) return sent(navOutcome(t, w, r.why, v.url, 'Navigation'));
+    const res = r.value;
+    if (res?.errorText) return sent({ status: 'error', summary: `Navigation failed: ${String(res.errorText).slice(0, 120)}`, evidence: `the tab is at ${defang(t.url)}` });
+    if (res?.isDownload) return sent({ status: 'unsupported', summary: 'The URL starts a download instead of opening a page' });
     if (!res?.loaderId) {
       await w.until(() => w.st.sameDoc, 1_000, signal); // same-document: only the URL changes
-      return navOutcome(t, w, 'load', v.url, 'Navigation');
+      return sent(navOutcome(t, w, 'load', v.url, 'Navigation'));
     }
-    return navOutcome(t, w, await waitLoad(w, res.loaderId, deadline, signal), v.url, 'Navigation');
+    return sent(navOutcome(t, w, await waitLoad(w, res.loaderId, deadline, signal), v.url, 'Navigation'));
   } catch (e) {
-    return failure(t, e, 'Navigation');
+    return sent(failure(t, e, 'Navigation'));
   } finally {
     w.stop();
   }
@@ -1286,6 +1323,7 @@ export async function navigateHistory(t: TabTarget, i: { action: 'back' | 'forwa
   const deadline = Date.now() + LIMITS.navigationTimeoutMs;
   const w = watchPage(t);
   const verb = action === 'reload' ? 'Reload' : `Go ${action}`;
+  let sent = false;
   try {
     let expected: string;
     let send: () => Promise<unknown>;
@@ -1317,17 +1355,19 @@ export async function navigateHistory(t: TabTarget, i: { action: 'back' | 'forwa
     // ponytail: a same-document (pushState) history entry fires no beforeunload but is still checked.
     const guard = await leaveGuard(t, signal, true, verb);
     if (guard) return guard;
+    if (held(t, signal)) return cancelled(); // a pause during the checks above (spec §10)
     t.expectNavigation(LIMITS.navigationTimeoutMs);
+    sent = true; // from here on every outcome is after dispatch (spec §11.1)
     const s = await raceSend(w, send(), deadline, signal);
-    if ('why' in s) return navOutcome(t, w, s.why, expected, verb);
+    if ('why' in s) return afterSend(navOutcome(t, w, s.why, expected, verb), true);
     const r = await w.until(() => w.st.loaderId !== undefined || w.st.sameDoc || !!blockingDialog(w), deadline - Date.now(), signal);
-    if (r !== 'ok') return navOutcome(t, w, r, expected, verb);
-    if (blockingDialog(w)) return navOutcome(t, w, 'dialog', expected, verb);
+    if (r !== 'ok') return afterSend(navOutcome(t, w, r, expected, verb), true);
+    if (blockingDialog(w)) return afterSend(navOutcome(t, w, 'dialog', expected, verb), true);
     // Same-document and back/forward-cache restores fire no new load event.
-    if (w.st.loaderId === undefined || w.st.bfcache) return navOutcome(t, w, 'load', expected, verb);
-    return navOutcome(t, w, await waitLoad(w, w.st.loaderId, deadline, signal), expected, verb);
+    if (w.st.loaderId === undefined || w.st.bfcache) return afterSend(navOutcome(t, w, 'load', expected, verb), true);
+    return afterSend(navOutcome(t, w, await waitLoad(w, w.st.loaderId, deadline, signal), expected, verb), true);
   } catch (e) {
-    return failure(t, e, verb);
+    return afterSend(failure(t, e, verb), sent);
   } finally {
     w.stop();
   }

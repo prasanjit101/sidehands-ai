@@ -60,7 +60,7 @@ outcome. `pressKey` also returns this for a key that would open a new tab or win
 - settle the journal as `cancelled`
 - call `leaveGuard` before action scripts that declare `navigate`/`submit`, and before WebMCP calls
 
-The last three are open (see remaining work).
+All four are done (see "Remaining work", now resolved).
 
 ## How it works
 
@@ -99,8 +99,8 @@ Each scope leads to one action:
 | Action | Decides with | `new` | `top` + guard | Check fails |
 | --- | --- | --- | --- | --- |
 | `navigate`, `navigate_history` (after the reload and entry checks) | always top | n/a | pause, nothing sent | fail closed: `checked: false` |
-| `click`, `select_option` (ARIA option), `set_checked` | `HIT_FN` (closest link, submit control) | `not_interactable` (existing) | pause, no mouse input | proceed |
-| `press_key` Enter/Space | `KEY_NAV_FN` on the ref **before** `DOM.focus`, or on `document.activeElement` through open shadow roots | `not_interactable`, nothing focused or sent | pause, no key sent | proceed |
+| `click`, `select_option` (ARIA option), `set_checked` | `HIT_FN` (closest link, submit control) | `not_interactable` (existing) | pause, no mouse input | fail closed: `checked: false` |
+| `press_key` Enter/Space | `KEY_NAV_FN` on the ref **before** `DOM.focus`, or on `document.activeElement` through open shadow roots | `not_interactable`, nothing focused or sent | pause, no key sent | fail closed: `checked: false` |
 
 `KEY_NAV_FN` covers these keys:
 
@@ -149,8 +149,10 @@ Stop during the guard check gives `cancelled` with nothing sent.
   `needs_attention` with `data.popupUrl`.
 - **Read-only checks.** The page functions only read the DOM. The guard check reads listeners through CDP; no page
   code runs.
-- **Fail modes.** Explicit navigation fails closed. Click and key checks fail open, because they only probably navigate
-  and a popup is still detected afterwards.
+- **Fail modes.** Every check before a known top-level leave fails closed: explicit navigation, and a click or
+  Enter/Space the page function classified as following a link or submitting to this tab. A page can make the check
+  fail on purpose (a busy main thread times it out), so failing open there would let it steal focus through its own
+  prompt (security review, spec §3.2). Only WebMCP calls with risk signals fail open, since they only might navigate.
 - **No dynamic code.** The page functions are constants. Model input reaches them only as JSON arguments: `key`, and
   the parsed modifiers.
 
@@ -182,20 +184,25 @@ Guidance only; enforcement stays in code (spec §13). The prompt is about 7.2 Ki
 | A failed check on a busy or frozen page pauses navigate/history, so the user does the step | Retry once, or the "proceed" response above |
 | The default button for implicit submission is approximated by the first submit control in `form.elements`, which excludes `input[type=image]` and ignores disabled buttons | Walk the form's controls in tree order |
 
-## Remaining work (other owners)
+## Remaining work (other owners): resolved
 
-All of these are in **`lib/tools/index.ts`**:
+All three items were in **`lib/tools/index.ts`** and are done:
 
-1. **Guard action scripts and WebMCP calls.** In `runScriptTool`, inside the `journaled` dispatch and before
-   `runScript`, when `effects` includes `navigate` or `submit`, call
-   `const g = await leaveGuard(ctx.target, signal, true, 'Action script'); if (g) return g;`. In `callTool`, before
-   `callPageTool`, do the same with `failClosed: false`; optionally limit it to calls whose risk signals mention
-   submit/navigate. Then raise the same `manual_step` card that `act()` raises for `data.reason === 'beforeunload'`.
-2. **Journal.** In `journaled()`, settle `'cancelled'` when
-   `out.status === 'needs_attention' && (out.data as any)?.reason === 'beforeunload'`. Today `SETTLED` maps it to
-   `uncertain`, so recovery says a submit that was never sent might have happened.
-3. **Card text.** In `act()`, when `d.checked === false`, use "Could not check whether leaving this page would show a
-   prompt that brings the tab to the front. Nothing was done." instead of "This page asks before it is left".
+1. **Guard action scripts and WebMCP calls.** Inside the `journaled` dispatch, before anything is sent:
+   `runScriptTool` runs `leaveGuard(ctx.target, signal, true, 'Action script')` when the declared effects include
+   `navigate` or `submit` (fail closed: `checked: false` pauses too). `callTool` runs
+   `leaveGuard(ctx.target, signal, false, 'Page tool')` for any call with a risk signal (submit, order, book, …),
+   failing open (a leaving click fails closed); read-only calls skip it. A hit returns the guard outcome, so `wrap()` raises the same
+   `manual_step` card and the row settles `cancelled`. The guard outcome is host text, so it is not tagged as untrusted
+   page output.
+2. **Journal.** `settledAs()` settles `data.reason === 'beforeunload'` as `cancelled`.
+3. **Card text.** With `data.checked === false`, the card reads "Could not check whether leaving this page would show
+   a prompt that brings the tab to the front. Nothing was done."
+
+Remaining ceilings of the new call sites: an action script in a frame is checked against the top page's guard, though
+it may only navigate its frame (an extra pause, never a missed one); a page tool without risk signals that still
+navigates is not checked (its popup or prompt is detected afterwards). A pause during the check used to let the
+dispatch through; the modules' last check, `held(t, signal)`, now stops it (tools.md, "Edge cases handled").
 
 ## What real Chrome still has to confirm
 
@@ -224,13 +231,14 @@ reverting it alone makes its test fail.
   - The check uses and releases a main-world handle.
   - `onbeforeunload` alone counts as a guard.
   - Navigate fails closed with `checked: false`, and Stop ends a hanging check.
-  - A leaving click is held back. A non-leaving click is sent. A leaving click whose check fails is sent.
+  - A leaving click is held back. A non-leaving click is sent. A leaving click or Enter whose check fails is not sent.
   - Enter on a form field or a link to another page is held back. Enter on a `#fragment` link, in a textarea, or in a
     field without a form is pressed.
   - Space on a submit button is held back, and Space in a text field is typed.
   - A link in an iframe is pressed and clicked despite the top page's guard. A `_top` link there is held back. A
     named-iframe target is clicked.
   - The exported `leaveGuard` works, fail open and fail closed.
+  - A leaving click or Enter is not dispatched when the check itself fails (regression from the security review).
   - The hint never says to call `request_user_input`.
 - **press_key never opens a new tab.**
   - Enter on a `target=_blank` link, by ref or focused only, gets a navigate hint. So does Enter under
@@ -253,9 +261,9 @@ named-iframe case is now `frame`-scoped, so it no longer goes through the guard 
 | Finding | Result |
 | --- | --- |
 | press_key Enter, or Shift/Ctrl/Meta+Enter, opens a new tab past click's refusal | Fixed in `actions.ts` (`KEY_NAV_FN` + shared `PAGE_NAV_SCOPE`); Space on a submit button covered |
-| Action scripts and WebMCP calls skip the guard | `leaveGuard` exported; call sites in `lib/tools/index.ts` open (item 1) |
-| The guard outcome is journaled `uncertain` | Root cause in `lib/tools/index.ts` (item 2) |
+| Action scripts and WebMCP calls skip the guard | Fixed: `leaveGuard` in `runScriptTool` (navigate/submit effects, fail closed) and `callTool` (risk signals, fail open) |
+| The guard outcome is journaled `uncertain` | Fixed: `settledAs()` settles it `cancelled` |
 | The instructions (and hint) make the model ask a second time | Fixed in `instructions.ts`, the `actions.ts` hint, and `engine.md` |
-| A failed check shows a false "asks before it is left" card | `data.checked: false` and a distinct summary; card text in `lib/tools/index.ts` (item 3). Retry/proceed deferred (ceiling) |
+| A failed check shows a false "asks before it is left" card | Fixed: `data.checked: false`, a distinct summary, and "Could not check …" card text in `askFor()`. Retry/proceed deferred (ceiling) |
 | Frame-local navigations are checked against the top page's guard | Fixed: `top`/`frame` scope |
 | A dirty-form guard pauses every submit | Documented as a ceiling; a "proceed" response needs the tools layer and a bypass flag here |

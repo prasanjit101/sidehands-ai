@@ -10,6 +10,12 @@ export default defineConfig({
     'build:publicAssets': (_wxt, files) => {
       files.push({ absoluteSrc: resolve('node_modules/libfx/fx-core.wasm'), relativeDest: 'fx-core.wasm' });
     },
+    // No global panel (spec §12.3): WXT adds side_panel.default_path for the sidepanel entrypoint, which would make the
+    // panel exist for every tab until the worker's setOptions({enabled:false}) runs. The panel exists only through the
+    // per-tab setOptions on the action click.
+    'build:manifestGenerated': (_wxt, manifest) => {
+      delete manifest.side_panel;
+    },
   },
   manifest: {
     name: 'Gentic Browser AI',

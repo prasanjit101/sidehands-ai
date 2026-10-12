@@ -85,6 +85,22 @@ describe('validateScriptRequest', () => {
     }
   });
 
+  // Defense in depth behind the sidebar's reveal() (sidepanel-ui.md): the approval card's visible source is the control
+  // (spec §9.5.3), so an action script carrying invisible or bidi formatting characters, or a lone CR (a JS line break
+  // the card does not show as one), is refused before anyone is asked.
+  test('action code, purpose, and worldReason with hidden or bidi characters are refused with a fixable error', () => {
+    for (const hidden of ['‮', '⁦', '​', '‍', '­', '﻿', ' ', ' ', '\r']) {
+      const code = error(validateScriptRequest(action({ code: `() => { /* ok${hidden} */ document.forms[0].submit(); }` })));
+      expect(code, JSON.stringify(hidden)).toMatch(/^code contains .*U\+/);
+      expect(code).toMatch(/escape/);
+      expect(error(validateScriptRequest(action({ purpose: `Expand${hidden} rows` })))).toMatch(/^purpose contains/);
+      expect(error(validateScriptRequest(action({ world: 'page', worldReason: `needs${hidden} app state` })))).toMatch(/^worldReason contains/);
+    }
+    // CRLF line ends, tabs, and non-Latin text are fine; extraction, which has no approval card, is not affected.
+    expect(validateScriptRequest(action({ code: '() => {\r\n\treturn "héllo мир שלום";\r\n}' })).ok).toBe(true);
+    expect(validateScriptRequest(extract({ code: '() => "a​b"' })).ok).toBe(true);
+  });
+
   test('frameId must look like a browser frame id', () => {
     expect(validateScriptRequest(extract({ frameId: '6447C5DF6DF9B1CA6E2B303CE45FB807' })).ok).toBe(true);
     for (const bad of ['', 'has space', 'x'.repeat(129), 7]) expect(validateScriptRequest(extract({ frameId: bad })).ok).toBe(false);
@@ -314,6 +330,15 @@ describe('runScript', () => {
     expect(next.value).toBe(7);
   });
 
+  test('an action script that throws may have acted, so its error is marked dispatched (spec §11.1, A18)', async () => {
+    const run = await runScript(fakeTarget(), req(action({ code: '() => { throw new Error("failed halfway"); }' })), live());
+    expect(run.outcome).toMatchObject({ status: 'error', data: { dispatched: true } });
+    // Not evaluated at all: nothing to mark.
+    const syntax = await runScript(fakeTarget(), req(action({ code: '() => {' })), live());
+    expect(syntax.outcome.status).toBe('invalid_input');
+    expect(syntax.outcome.data).not.toHaveProperty('dispatched');
+  });
+
   test('an action during which the page navigates is uncertain and its result discarded', async () => {
     const t = fakeTarget(async (params, target) => {
       const r = await realEvaluate(params);
@@ -355,6 +380,22 @@ describe('runScript', () => {
     expect(run2.outcome.status).toBe('stale_reference');
     expect(methods(moved)).not.toContain('Runtime.evaluate');
     expect(methods(moved)).toContain('Network.disable');
+  });
+
+  // Regression (spec §10): a pause (dialog, popup, sidebar close) that began during the runner's own setup still ran the
+  // approved action. An extraction is a read and is not held.
+  test('an action is not dispatched when the run pauses while observation is being set up', async () => {
+    let open = true;
+    const paused = fakeTarget(realEvaluate, { 'Network.enable': () => ((open = false), {}) });
+    Object.assign(paused, { dispatchOpen: () => open });
+    const run = await runScript(paused, req(action()), live());
+    expect(run.outcome.status).toBe('cancelled');
+    expect(methods(paused)).not.toContain('Runtime.evaluate');
+    expect(methods(paused)).toContain('Network.disable');
+
+    const reading = fakeTarget();
+    Object.assign(reading, { dispatchOpen: () => false });
+    expect((await runScript(reading, req(extract({ code: '() => [{ a: 1 }]' })), live())).outcome.status).toBe('success');
   });
 
   // Regression (review): a renderer that never answered compileScript ignored Stop and held the tab's queue.

@@ -6,7 +6,7 @@ type Row = Record<string, unknown>;
 const MAX_DEPTH = 64;
 // ponytail: fixed column cap that protects the data view and export; make it a LIMITS entry if real
 // datasets need wider tables.
-const FIELDS_MAX = 500;
+export const FIELDS_MAX = 500;
 
 /**
  * Deep copy of JSON data, with JSON's own rules: an `undefined` property is dropped (missing stays
@@ -53,12 +53,12 @@ export function normalizeRecords(value: unknown): { rows: Row[] } | { error: str
   }
 }
 
-/** Union of row keys in first-seen order, capped at FIELDS_MAX. */
-export function inferFields(rows: Row[]): string[] {
+/** Union of row keys in first-seen order, capped at `max`. */
+export function inferFields(rows: Row[], max = FIELDS_MAX): string[] {
   const seen = new Set<string>();
   for (const row of rows) {
     for (const k of Object.keys(row)) {
-      if (seen.size >= FIELDS_MAX) return [...seen];
+      if (seen.size >= max) return [...seen];
       seen.add(k);
     }
   }

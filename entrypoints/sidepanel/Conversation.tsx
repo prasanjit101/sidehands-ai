@@ -336,8 +336,10 @@ function ApprovalDetails({ a }: { a: ApprovalDetail }) {
             )}
           </div>
         )}
+        {/* Spec §9.5.3, A44: what the host actually does (lib/tools/index.ts runScriptTool). */}
         <p className="muted">
-          Effects are declared by the agent, not verified. Navigation, network requests, or dialogs during the run stop it
+          Effects are declared by the agent, not verified. If a script running under “Allow this tool for this task”
+          causes navigation, a network request, or a dialog it did not declare, the allowance ends and the task pauses
           for your review.
         </p>
         {/* Full height and wrapped: nothing that runs may sit outside the visible card (spec §9.5.3). */}

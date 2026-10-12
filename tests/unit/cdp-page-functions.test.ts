@@ -69,6 +69,13 @@ class El {
   get href() {
     return this.attrs.href ? new URL(this.attrs.href, 'https://shop.test/').href : '';
   }
+  /** HTMLLabelElement.control: the element named by `for`, else the first labelable descendant. */
+  get control(): El | null {
+    if (this.nodeName !== 'LABEL') return null;
+    if (this.attrs.for) return this.ownerDocument.all().find((e) => e.id === this.attrs.for) ?? null;
+    const first = (e: El): El | null => e.children.reduce<El | null>((hit, c) => hit ?? (c.nodeName === 'INPUT' ? c : first(c)), null);
+    return first(this);
+  }
   get validity() {
     return { valid: true };
   }
@@ -177,6 +184,8 @@ function pageTab(doc: FakeDoc, nodes: Record<number, El>) {
             return { exceptionDetails: { text: String(e) } };
           }
         case 'Runtime.evaluate':
+          // The leave-page guard check asks for the main-world window: this page has no beforeunload guard.
+          if (p.returnByValue === false && p.expression === 'window') return { result: { objectId: handle({ onbeforeunload: null }) } };
           return { result: { value: byValue(compile(p.expression, doc)) } };
         case 'DOM.focus':
           focused = (p.objectId ? objects.get(p.objectId) : nodes[p.backendNodeId]) as El;
@@ -282,6 +291,22 @@ describe('click: targets that would open a new tab (spec §3.2, §9.4)', () => {
       button.parentElement = form;
       const { out, mouse } = await clickIn(new FakeDoc(form), button);
       expect(out).toMatchObject({ status: 'not_interactable', summary: expect.stringContaining('new tab') });
+      expect(mouse).toEqual([]);
+    }
+  });
+
+  // A file chooser takes the foreground from the user's tab (spec §3.2), and uploads need the user anyway.
+  test('a label for a file input is refused before any input, like the input itself (regression)', async () => {
+    const file = new El('INPUT', { type: 'file', id: 'cv' });
+    const byFor = new El('LABEL', { for: 'cv', text: 'Upload your CV' });
+    const span = new El('SPAN', { text: 'Attach' });
+    const wrapping = new El('LABEL', {}, span, new El('INPUT', { type: 'file' }));
+    for (const [doc, target] of [
+      [new FakeDoc(byFor, file), byFor],
+      [new FakeDoc(wrapping), span],
+    ] as const) {
+      const { out, mouse } = await clickIn(doc, target);
+      expect(out).toMatchObject({ status: 'not_interactable', summary: expect.stringContaining('file uploads need the user') });
       expect(mouse).toEqual([]);
     }
   });

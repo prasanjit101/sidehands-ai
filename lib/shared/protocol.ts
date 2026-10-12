@@ -9,19 +9,22 @@ import type {
   DatasetSummary,
   ModelOption,
   SessionRecord,
+  SessionStatus,
 } from './types';
 
 export const PANEL_PORT_PREFIX = 'panel:';
 
+// `generation` on message/stop/resume/close: the session generation the sidebar rendered (spec §6.1, §8.3). A command
+// from a view that lags behind a newer run of the session is refused, never applied to that run.
 export type PanelCommandBody =
   /** Start a new task (or a follow-up when the tab's session is idle/completed). */
   | { type: 'start'; tabId: number; task: string; modelId: string }
   /** Follow-up or, while a turn runs, steering (spec §3.6). */
-  | { type: 'message'; sessionId: string; text: string }
-  | { type: 'stop'; sessionId: string }
-  | { type: 'resume'; sessionId: string }
+  | { type: 'message'; sessionId: string; generation: number; text: string }
+  | { type: 'stop'; sessionId: string; generation: number }
+  | { type: 'resume'; sessionId: string; generation: number }
   /** Stop and close this sidebar: an extension-owned explicit close (spec §4.1). */
-  | { type: 'close'; sessionId: string }
+  | { type: 'close'; sessionId: string; generation: number }
   /** Begin a new session on this tab (e.g. a different model; spec §7.2). */
   | { type: 'new_session'; tabId: number }
   | {
@@ -41,11 +44,29 @@ export type PanelCommandBody =
   | { type: 'dataset_page'; datasetId: string; offset: number; limit: number }
   | { type: 'dataset_export'; datasetId: string; format: 'json' | 'csv' }
   | { type: 'dataset_delete'; datasetId: string }
-  | { type: 'clear_history'; tabId: number }
+  /** This tab's sessions, or with `all` every session that is not running, in every browser lifetime, and the settings (spec §13). */
+  | { type: 'clear_history'; tabId: number; all?: boolean }
+  /**
+   * Bind an earlier session (another browser lifetime, a closed tab, or one replaced by New session) to this tab: an
+   * explicit user action, never automatic (spec §8.1). It does not resume; Resume or a follow-up does that.
+   */
+  | { type: 'open_session'; tabId: number; sessionId: string }
+  /** Delete one earlier session with its history, journal, datasets, and checkpoint (spec §9.5.5, §13). */
+  | { type: 'delete_session'; sessionId: string }
   | { type: 'ack_infobar_notice' }
   | { type: 'diagnostics_export' };
 
 export type PanelCommand = PanelCommandBody & { id: string };
+
+/** A session no open tab's sidebar shows (spec §4 "restore history"): listed so it can be opened here or deleted. */
+export interface EarlierSession {
+  sessionId: string;
+  title: string;
+  url: string;
+  task: string;
+  status: SessionStatus;
+  updatedAt: number;
+}
 
 export interface PanelState {
   tabId: number;
@@ -53,12 +74,14 @@ export interface PanelState {
   /** Most recent activity for the session, oldest first (bounded). */
   activity: ActivityEntry[];
   datasets: DatasetSummary[];
+  /** Most recent first, bounded. */
+  earlier: EarlierSession[];
   credential: CredentialState;
   remembered: boolean;
   models: ModelOption[];
   lastModelId: string | null;
   /** A running task on another tab blocks starting here (spec §3.1). */
-  otherRunning: { sessionId: string; tabId: number; title: string } | null;
+  otherRunning: { sessionId: string; generation: number; tabId: number; title: string } | null;
   infobarNoticeSeen: boolean;
   /** Fatal environment problem (no JSPI, engine failed to load). */
   environmentError: string | null;

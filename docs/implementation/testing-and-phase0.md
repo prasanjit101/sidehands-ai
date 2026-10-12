@@ -164,7 +164,15 @@ While nothing bundles `lib/webmcp/policy.ts`, `cfworkerUnderCsp()` builds one ex
 - **Chromium ignores SIGTERM**: SIGKILL after 5 s.
 - **WebMCP flag on but no API** (feature renamed or removed): P11 fails instead of skipping.
 - **`beforeunload` activates some other tab or window**: P8 asserts the active tab is exactly A and records `A`, `B` or the other id.
-- **SW listeners survive across tests in one worker**: `__e2eCdp` and `__p3` are installed once and reset per use. The probe port name `gentic-p3-probe` cannot collide with the product's `panel:<tabId>`.
+- **SW listeners survive across tests in one worker**: `__e2eCdp` and `__p3` are installed once and reset per use.
+- **The product owns `runtime.onConnect`**: the wired `SessionController.onConnect` disconnects every port that is not a
+  valid sidebar port (`panel:<tabId>` from `sidepanel.html?tabId=<tabId>`, spec §13). The listeners share the port, so
+  P3's old probe name `gentic-p3-probe` was closed on connect: the panel end saw `onDisconnect`, and the SW's next
+  `postMessage` threw "Attempting to use a disconnected port object" (P3 failed on every run once the controller was
+  wired). P3 now connects `panel:<A>` from A's own panel document, as the sidebar does, and marks its port with a
+  first `{p3: 'hello'}` message, since the real sidebar holds a port with the same name. The controller also posts
+  state and error replies on it, so the panel counts only `{seq}` messages. Measurements are unchanged (20 + 1
+  messages while hidden; hide → `tabs.onActivated` only; API close → `onClosed` and the port disconnect together).
 - **Malformed or traversal paths** on the fixture server: 404 or 403.
 
 ## Security and invariant notes
@@ -216,6 +224,7 @@ pnpm exec vitest run tests/unit/dynamic-code.test.ts
 
 First run on a machine: `pnpm exec playwright install chromium`.
 
-- `phase0.spec.ts`: 15 tests in `default`, plus P11 again in `webmcp-flag`. The last run passed 16 of 16 in about 23 s (Chromium 156.0.8078.4, macOS arm64, headless). P3, the beforeunload probe and P12 also passed 12 of 12 with `--repeat-each=4`.
+- `phase0.spec.ts`: 15 tests in `default`, plus P11 again in `webmcp-flag`. The last run passed 16 of 16 in about 23 s (Chromium 156.0.8078.4, macOS arm64, headless). P3, the beforeunload probe and P12 also passed 12 of 12 with `--repeat-each=4`. After the P3 port fix (above), the full e2e suite (phase0 and journeys, both projects) passed twice in a row: 30 passed, 1 skipped by design. After the acceptance-audit fixes (journeys J11b–J25, see `tests/e2e/README.md` "Coverage"), the full suite passes: 49 passed, 4 skipped by design (`@webmcp` journeys in `default`) in 7 of 8 full runs after
+the final fixes. J24 failed once (intermittent; see `acceptance-matrix.md` "Test status").
 - `tests/unit/dynamic-code.test.ts`: 24 tests. Thirteen string-to-code forms are flagged, including the forms the old regex missed: bare `Function(…)`, `(0, eval)`, `globalThis.eval`, `window["eval"]`, `Reflect.construct(Function, …)`, `.constructor('…')` and string timers. Ten look-alikes are not flagged (`instanceof Function`, `isFunction`, `evaluate`, `'wasm-unsafe-eval'`, …). The file walk reports only matching `.js`/`.mjs`/`.cjs` files, recursively. With the old regex, 12 of these tests fail.
 - `pnpm compile` reports no errors in `playwright.config.ts`, `tests/e2e/*` or `tests/unit/dynamic-code.test.ts`.

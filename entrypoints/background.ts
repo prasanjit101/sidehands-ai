@@ -23,6 +23,5 @@ export default defineBackground({
     browser.tabs.onReplaced.addListener((added, removed) => controller.onTabReplaced(added, removed));
     browser.tabs.onAttached.addListener((tabId, info) => controller.onTabAttached(tabId, info.newWindowId));
     browser.tabs.onUpdated.addListener((tabId, change, tab) => controller.onTabUpdated(tabId, change, tab));
-    browser.tabs.onCreated.addListener((tab) => controller.onTabCreated(tab));
   },
 });

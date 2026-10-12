@@ -1,0 +1,28 @@
+# Implementation docs
+
+These documents describe how v1 (spec §17 Phase 0 and Phase 1) is built. [`spec.md`](../../spec.md) remains the source
+of truth for behaviour. Where a module doc and [00-architecture.md](00-architecture.md) differ, the module doc wins.
+The docs are listed in reading order: start with the module map, then go top-down from the service worker to the leaf
+modules, the UI, and testing.
+
+| # | Doc | What it covers |
+| --- | --- | --- |
+| 1 | [00-architecture.md](00-architecture.md) | Layout, conventions, and the exported contract of every module (start here) |
+| 2 | [controller-and-background.md](controller-and-background.md) | Covers the service worker and `SessionController`: <ul><li>runs, fencing, and the dispatch gate</li><li>attention cards</li><li>steering</li><li>sidebar/tab/debugger lifecycle</li><li>recovery</li><li>earlier sessions and retention</li><li>datasets</li><li>the badge</li></ul> |
+| 3 | [session-state-lifecycle-grants.md](session-state-lifecycle-grants.md) | Pure session logic: the status machine (§8.2), the sidebar hide-versus-close classifier (§4.1), and task-grant coverage rules (§10.1) |
+| 4 | [engine.md](engine.md) | Engine layer: <ul><li>the libfx adapter behind `AgentEngine`</li><li>the Gateway-only fetch (timeouts, idle timer)</li><li>curated models and image support</li><li>the system instructions</li></ul> |
+| 5 | [tools.md](tools.md) | The host tool layer: validation, run fence, approvals, journaling, `run_script` and WebMCP wiring, and how outcomes are settled |
+| 6 | [cdp-driver-snapshot-actions.md](cdp-driver-snapshot-actions.md) | The `chrome.debugger` driver (epochs, dialogs, popups, file choosers, detach), semantic snapshot and element refs, and the verified actions |
+| 7 | [phase0-adjustments.md](phase0-adjustments.md) | What the Phase 0 probes changed in the leaf modules: the leave-page guard, refusing new tabs from clicks and keys, and instruction updates |
+| 8 | [script-runner-and-datasets.md](script-runner-and-datasets.md) | `run_script` extraction and action modes, side-effect checking, deadlines, and CSV/JSON export |
+| 9 | [webmcp.md](webmcp.md) | WebMCP detection, listing, and calls from an isolated world; risk signals, argument validation, and untrusted metadata |
+| 10 | [persistence-and-credentials.md](persistence-and-credentials.md) | IndexedDB store, prefs, the browser-lifetime id, and the Gateway key vault (session-only and passphrase-encrypted) |
+| 11 | [sidepanel-ui.md](sidepanel-ui.md) | The React sidebar: port client, composer, attention and approval cards, datasets, earlier sessions, settings, and debug |
+| 12 | [testing-and-phase0.md](testing-and-phase0.md) | Playwright harness, fixture site, and the Phase 0 platform probes (P1–P12) |
+| 13 | [acceptance-matrix.md](acceptance-matrix.md) | Status of A01–A50 with test evidence, the Phase 0 compatibility summary, and the manual checks before release |
+
+Outside this folder:
+
+- [`tests/e2e/README.md`](../../tests/e2e/README.md) has the measured Phase 0 results, the journey list (J1–J25), and
+  the latest e2e results.
+- [`README.md`](../../README.md) covers setup and usage for people running the extension.

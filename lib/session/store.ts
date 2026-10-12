@@ -167,6 +167,7 @@ export const store = {
       rowCount: d.rows.length,
       fields: d.fields,
       truncated: d.truncated,
+      incomplete: d.incomplete === true,
       batches: d.sources.length,
       updatedAt: d.updatedAt,
     }));

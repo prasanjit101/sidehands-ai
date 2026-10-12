@@ -3,7 +3,8 @@
 // recent conversation, as plain one-line items. It is evidence for the model, never a replay script:
 // unfinished actions that are not safe to retry are marked DO NOT REPEAT (spec §11.2, A18).
 // Only actions after the latest finish can be unfinished: that run observed the page and reported the result,
-// and the run that finished was itself told about every earlier open action. Earlier ones are history.
+// and the run that finished was itself told about every earlier open action. Earlier ones are history. So are actions
+// before the user's answer to a recovery card (a `reconciled` status entry): the user checked the page for them.
 
 import type { ActionRecord, ActivityEntry } from '../shared/types';
 
@@ -32,6 +33,7 @@ function one(text: string, max = LINE_MAX): string {
 }
 
 const SETTLED_BY_FINISH = 'outcome not recorded at the time; the task was finished after it';
+const SETTLED_BY_USER = 'outcome not recorded at the time; the user checked the page after it, so do not repeat it unless asked';
 
 function action(a: ActionRecord, label = LABEL[a.status]): string {
   const where = a.target.url ? ` on ${one(a.target.url, 120)}` : '';
@@ -39,20 +41,34 @@ function action(a: ActionRecord, label = LABEL[a.status]): string {
   return one(`${a.tool} ${a.argsSummary}${where} [${label}]${evidence}`);
 }
 
+const isFinish = (e: ActivityEntry) => e.kind === 'result';
+const isReconciled = (e: ActivityEntry) => e.kind === 'status' && e.reconciled === true;
+const latest = (activity: ActivityEntry[], settles: (e: ActivityEntry) => boolean) =>
+  Math.max(-Infinity, ...activity.filter(settles).map((e) => e.at));
+
 /**
- * `activity` should reach back to the latest 'result' entry (the finish); without one, every open action
- * counts as unfinished, the safe side.
+ * Actions whose outcome is unknown: prepared, dispatched, or uncertain, and created after the latest finish ('result'
+ * activity entry) or answered recovery card (`reconciled` status entry). `activity` should reach back to that entry;
+ * without one, every open action counts as unfinished, the safe side.
  */
+export function unfinishedActions(activity: ActivityEntry[], actions: ActionRecord[]): ActionRecord[] {
+  const settledAt = latest(activity, (e) => isFinish(e) || isReconciled(e));
+  return actions.filter((a) => UNFINISHED.has(a.status) && a.createdAt > settledAt);
+}
+
+/** One line for an unfinished action, for the recovery card (spec §11.2 step 6). */
+export function actionLine(a: ActionRecord): string {
+  return action(a);
+}
+
 export function buildRecoverySummary(
   input: { task: string | null; activity: ActivityEntry[]; actions: ActionRecord[] },
   maxChars = RECOVERY_MAX_CHARS,
 ): string {
   const lines = [`Original task: ${one(input.task ?? '(none recorded)', TASK_MAX)}`];
-  const finishedAt = Math.max(-Infinity, ...input.activity.filter((e) => e.kind === 'result').map((e) => e.at));
-  const open = (a: ActionRecord) => UNFINISHED.has(a.status) && a.createdAt > finishedAt;
-
   // First, so truncation never drops them: these are the actions that could be duplicated.
-  const unfinished = input.actions.filter(open);
+  const unfinished = unfinishedActions(input.activity, input.actions);
+  const open = new Set(unfinished);
   if (unfinished.length) {
     lines.push('', 'Unfinished actions (outcome unknown; check the page before doing anything else):');
     if (unfinished.length > UNFINISHED_MAX) lines.push(`- (${unfinished.length - UNFINISHED_MAX} older unfinished actions omitted)`);
@@ -75,11 +91,13 @@ export function buildRecoverySummary(
     }
   }
 
-  const settled = input.actions.filter((a) => !open(a));
+  const settled = input.actions.filter((a) => !open.has(a));
   if (settled.length) {
+    const finishedAt = latest(input.activity, isFinish);
+    const label = (a: ActionRecord) => (!UNFINISHED.has(a.status) ? undefined : a.createdAt <= finishedAt ? SETTLED_BY_FINISH : SETTLED_BY_USER);
     lines.push('', 'Earlier actions (oldest first):');
     if (settled.length > SETTLED_MAX) lines.push(`- (${settled.length - SETTLED_MAX} older actions omitted)`);
-    for (const a of settled.slice(-SETTLED_MAX)) lines.push(`- ${action(a, UNFINISHED.has(a.status) ? SETTLED_BY_FINISH : undefined)}`);
+    for (const a of settled.slice(-SETTLED_MAX)) lines.push(`- ${action(a, label(a))}`);
   }
   if (!input.actions.length) lines.push('', 'No browser actions were recorded.');
 

@@ -59,13 +59,13 @@ export const fxEngine: AgentEngine;   // id 'fx', version '0.0.13', capabilities
 ```
 - Imports from `libfx/wasm` (fx-sdk.js) and passes `wasm: browser.runtime.getURL('/fx-core.wasm')` (packaged by wxt.config.ts).
 - Converts `ToolOutcome` with `images` to `{type:'libfx.tool-result', text, images}`; otherwise returns the outcome object.
-- Maps fx events: text_delta→text, tool_start→tool_start, tool_end→tool_end, user_message→steering_applied; drops reasoning.
+- Maps fx events: text_delta→text, tool_start→tool_start, tool_end→tool_end, user_message→steering_applied (sent when fx queues a steer, so the controller tracks delivery by model requests instead); drops reasoning.
 
 ### lib/engine/gateway-fetch.ts
 ```ts
-export function createGatewayFetch(opts?: { timeoutMs?: number; onRequest?(info: { url: string; status?: number; ms: number; error?: string }): void }): typeof fetch;
+export function createGatewayFetch(opts?: { timeoutMs?: number; idleMs?: number; onRequest?(info: { url: string; status?: number; ms: number; error?: string }): void }): typeof fetch;
 ```
-Allows only `GATEWAY_ORIGIN` (https) and same-extension URLs (the wasm asset). Preserves the caller's AbortSignal, adds a timeout, never logs headers.
+Allows only `GATEWAY_ORIGIN` (https) and same-extension URLs (the wasm asset). Preserves the caller's AbortSignal, adds a header timeout and an idle timeout on the Gateway body, never logs headers.
 
 ### lib/agent/models.ts
 ```ts
@@ -77,14 +77,16 @@ export function isValidModelId(id: string): boolean;        // "provider/model",
 ### lib/agent/instructions.ts
 ```ts
 export function buildInstructions(ctx: { tabId: number; url: string; title: string; task: string; image: boolean;
-  webmcpAvailable: boolean; pageToolNames: string[]; recoverySummary?: string }): string;
+  webmcpAvailable: boolean; pageToolNames: string[]; recoverySummary?: string; recoveryKind?: 'resume' | 'follow_up' }): string;
 ```
 
 ### lib/cdp/driver.ts
 ```ts
-export async function attachTabTarget(tabId: number, onSignal: (s: TargetSignal) => void): Promise<TabTarget>;
+export async function attachTabTarget(tabId: number, onSignal: (s: TargetSignal) => void, dispatchOpen?: () => boolean): Promise<TabTarget>;
+// target.ts: CdpTarget.dispatchOpen?(): the run's dispatch fence, set by the controller (spec §4.1, §10)
+export function held(t: CdpTarget, signal: AbortSignal): boolean;   // Stop, or dispatchOpen() false: dispatch nothing
 ```
-Attaches `chrome.debugger` 1.3 to `{tabId}`, enables Page/Runtime/DOM/Log/Network(on demand ok)/Target auto-attach (flatten) for OOPIFs, `Emulation.setFocusEmulationEnabled`, `Page.setLifecycleEventsEnabled`, handles `Page.javascriptDialogOpening` (alert → accept + signal autoHandled), tracks epochs/main frame/url, console ring, detach (`chrome.debugger.onDetach`, incl. `canceled_by_user`). Never activates tabs/windows, never `Page.bringToFront`.
+Attaches `chrome.debugger` 1.3 to `{tabId}`, enables Page/Runtime/DOM/Log/Network(on demand ok)/Target auto-attach (flatten) for OOPIFs, `Emulation.setFocusEmulationEnabled`, `Page.setLifecycleEventsEnabled`, file-chooser interception, handles `Page.javascriptDialogOpening` (alert → accept + signal autoHandled), tracks epochs (per tab, never reused across attaches)/main frame/url, console ring, detach (`chrome.debugger.onDetach`, incl. `canceled_by_user`). Signals: `navigated`, `dialog`, `popup` (user-gesture `Page.windowOpen`), `file_chooser`, `detached`. Never activates tabs/windows, never `Page.bringToFront`.
 
 ### lib/cdp/snapshot.ts
 ```ts
@@ -99,7 +101,7 @@ export async function extractContent(t: CdpTarget, refs: RefRegistry, opts: { re
 Format: agent-browser style indented AX tree, interactive elements get `[ref=eN]`; password/secret values never included; delta mode vs previous snapshot.
 
 ### lib/cdp/actions.ts
-All return `Promise<ToolOutcome>` and verify the result (spec §9.2). `signal` aborts waits.
+All return `Promise<ToolOutcome>` and verify the result (spec §9.2). `signal` aborts waits. Each checks `held(t, signal)` as its last step before dispatch, so a pause that began during its own awaits sends nothing (`cancelled`); `script.ts` (action mode) and `callPageTool` do the same.
 ```ts
 export function click(t: TabTarget, refs: RefRegistry, i: { ref: string }, signal: AbortSignal): Promise<ToolOutcome>;
 export function hover(t, refs, i: { ref: string }, signal): Promise<ToolOutcome>;
@@ -129,7 +131,7 @@ Extract: dedicated isolated world, `Runtime.compileScript` syntax check, `Runtim
 
 ### lib/data/export.ts
 ```ts
-export function inferFields(rows: Record<string, unknown>[]): string[];
+export function inferFields(rows: Record<string, unknown>[], max?: number): string[];   // capped at FIELDS_MAX (500) by default
 export function toCsv(rows: Record<string, unknown>[], fields: string[]): string;   // RFC 4180 + formula-injection guard
 export function toJson(rows: Record<string, unknown>[]): string;
 export function mergeRows(existing: Record<string, unknown>[], incoming: Record<string, unknown>[], key?: string): { rows: Record<string, unknown>[]; added: number; duplicates: number };

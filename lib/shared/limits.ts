@@ -27,6 +27,10 @@ export const LIMITS = {
   batchMaxBytes: 1024 * 1024,
   modelPreviewMaxBytes: 8 * 1024,
   datasetRowsMax: 20_000,
+  /** Batches (pages) per dataset: a scraping job stops here (spec §9.5.5 "configured page limits"). */
+  datasetBatchesMax: 200,
+  /** Datasets one run may create (spec §11.3 storage growth). */
+  datasetsPerRun: 20,
   datasetPageMax: 200,
 
   // WebMCP (spec §9.6)
@@ -39,12 +43,18 @@ export const LIMITS = {
   // Credentials (spec §13.1)
   pbkdf2Iterations: 600_000,
 
+  // Retention (spec §9.5.5, §11.3 storage growth, §13): sessions that are not running and untouched this long are
+  // deleted at startup, unless they are the current session of an open tab in this browser lifetime.
+  historyRetentionMs: 30 * 24 * 60 * 60_000,
+
   // UI/persistence batching (spec §7.4)
   activityFlushMs: 250,
   activityInState: 200,
 
   // Gateway transport
   gatewayRequestTimeoutMs: 120_000,
+  /** Longest silence in a streamed Gateway response before it is treated as stalled (spec §11.3, A21). */
+  gatewayIdleTimeoutMs: 60_000,
 } as const;
 
 /** The only network destination the extension contacts (spec §13). */

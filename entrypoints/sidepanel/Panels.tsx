@@ -97,7 +97,7 @@ function DatasetItem({ d, send }: { d: DatasetSummary; send: Send }) {
         <strong className="text">{d.label}</strong>{' '}
         <span className="muted">
           {d.rowCount} {d.rowCount === 1 ? 'row' : 'rows'}
-          {d.truncated ? ' · partial' : ''}
+          {d.truncated || d.incomplete ? ' · partial' : ''}
           {d.batches > 1 ? ` · ${d.batches} batches` : ''}
         </span>
       </div>

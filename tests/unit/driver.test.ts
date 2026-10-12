@@ -61,7 +61,7 @@ describe('attachTabTarget', () => {
     expect(methods).not.toContain('Page.bringToFront');
     expect(dbg.sent.every((s) => s.target.tabId === TAB)).toBe(true);
     expect(dbg.sent.find((s) => s.method === 'Target.setAutoAttach')?.params).toMatchObject({ autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
-    expect(t).toMatchObject({ tabId: TAB, attached: true, mainFrameId: 'MAIN', url: 'https://a.test/start', documentEpoch: 0 });
+    expect(t).toMatchObject({ tabId: TAB, attached: true, mainFrameId: 'MAIN', url: 'https://a.test/start' });
   });
 
   test('a failed attach throws and leaves no listeners behind', async () => {
@@ -73,39 +73,55 @@ describe('attachTabTarget', () => {
 });
 
 describe('navigation and epochs', () => {
+  // Epochs are per tab across attachments (below), so each test reads the epoch it started at.
   test('main-frame document changes bump the epoch; subframes and other tabs do not', async () => {
     const t = await attach();
+    const e0 = t.documentEpoch;
     dbg.emit({ tabId: 99 }, 'Page.frameNavigated', main('https://other.test/'));
     dbg.emit({ tabId: TAB }, 'Page.frameNavigated', { frame: { id: 'SUB', parentId: 'MAIN', url: 'https://ads.test/' } });
-    expect(t.documentEpoch).toBe(0);
+    expect(t.documentEpoch).toBe(e0);
     expect(signals).toEqual([]);
 
     dbg.emit({ tabId: TAB }, 'Page.frameNavigated', main('https://a.test/next', { urlFragment: '#top' }));
-    expect(t.documentEpoch).toBe(1);
+    expect(t.documentEpoch).toBe(e0 + 1);
     expect(t.url).toBe('https://a.test/next#top');
-    expect(signals).toEqual([{ type: 'navigated', url: 'https://a.test/next#top', epoch: 1, sameDocument: false, userInitiated: true }]);
+    expect(signals).toEqual([{ type: 'navigated', url: 'https://a.test/next#top', epoch: e0 + 1, sameDocument: false, userInitiated: true }]);
   });
 
   test('renderer-requested and agent-expected navigations are not user-initiated', async () => {
     const t = await attach();
+    const e0 = t.documentEpoch;
     dbg.emit({ tabId: TAB }, 'Page.frameRequestedNavigation', { frameId: 'MAIN', url: 'https://a.test/link', disposition: 'currentTab', reason: 'anchorClick' });
     dbg.emit({ tabId: TAB }, 'Page.frameNavigated', main('https://a.test/link'));
     t.expectNavigation(1_000);
     dbg.emit({ tabId: TAB }, 'Page.frameNavigated', main('https://a.test/typed'));
     dbg.emit({ tabId: TAB }, 'Page.frameNavigated', main('https://a.test/omnibox')); // expectation was consumed
     expect(signals.map((s) => s.type === 'navigated' && s.userInitiated)).toEqual([false, false, true]);
-    expect(t.documentEpoch).toBe(3);
+    expect(t.documentEpoch).toBe(e0 + 3);
+  });
+
+  // Spec §8.1, §9.6.3 (regression): the controller detaches while idle and re-attaches for the next turn. Epochs restarted
+  // at 0 on every attach, so a page tool or record bound to an epoch before a navigation matched again afterwards.
+  test('a re-attach never reuses an epoch from an earlier attachment of the tab', async () => {
+    const first = await attach();
+    dbg.emit({ tabId: TAB }, 'Page.frameNavigated', main('https://a.test/next'));
+    const seen = new Set([first.documentEpoch - 1, first.documentEpoch]);
+    await first.detach();
+    const second = await attach(); // navigations while detached are never observed
+    expect(seen.has(second.documentEpoch)).toBe(false);
+    expect(second.documentEpoch).toBeGreaterThan(first.documentEpoch);
   });
 
   test('same-document navigations keep the epoch; only history traversal can be the user', async () => {
     const t = await attach();
+    const e0 = t.documentEpoch;
     dbg.emit({ tabId: TAB }, 'Page.navigatedWithinDocument', { frameId: 'MAIN', url: 'https://a.test/spa/2', navigationType: 'historyApi' });
     dbg.emit({ tabId: TAB }, 'Page.navigatedWithinDocument', { frameId: 'MAIN', url: 'https://a.test/spa/1', navigationType: 'other' });
-    expect(t.documentEpoch).toBe(0);
+    expect(t.documentEpoch).toBe(e0);
     expect(t.url).toBe('https://a.test/spa/1');
     expect(signals).toEqual([
-      { type: 'navigated', url: 'https://a.test/spa/2', epoch: 0, sameDocument: true, userInitiated: false },
-      { type: 'navigated', url: 'https://a.test/spa/1', epoch: 0, sameDocument: true, userInitiated: true },
+      { type: 'navigated', url: 'https://a.test/spa/2', epoch: e0, sameDocument: true, userInitiated: false },
+      { type: 'navigated', url: 'https://a.test/spa/1', epoch: e0, sameDocument: true, userInitiated: true },
     ]);
   });
 });
@@ -130,9 +146,39 @@ describe('dialogs (spec §4, A17)', () => {
   });
 });
 
+// Phase 0 P8: a child tab's tabs.openerTabId is whichever tab was active, so the task page's own Page.windowOpen is
+// the popup signal, from the main session or an OOPIF's. A popup with no user gesture is blocked by Chrome (probed:
+// Page.windowOpen still fires, and no tab opens).
+describe('popups (spec §9.4, A17)', () => {
+  test('window.open with a gesture, from any frame of the tab, signals a popup; a blocked one does not', async () => {
+    await attach();
+    dbg.emit({ tabId: TAB }, 'Page.windowOpen', { url: 'https://a.test/blocked', userGesture: false, windowName: '_blank', windowFeatures: [] });
+    dbg.emit({ tabId: TAB }, 'Page.windowOpen', { url: 'https://a.test/later', userGesture: true, windowName: '_blank', windowFeatures: [] });
+    dbg.emit({ tabId: TAB, sessionId: 'S1' }, 'Page.windowOpen', { url: 'https://pay.test/', userGesture: true, windowName: 'pay', windowFeatures: [] });
+    dbg.emit({ tabId: 99 }, 'Page.windowOpen', { url: 'https://other.test/', userGesture: true, windowName: '_blank', windowFeatures: [] });
+    expect(signals).toEqual([
+      { type: 'popup', url: 'https://a.test/later' },
+      { type: 'popup', url: 'https://pay.test/' },
+    ]);
+  });
+});
+
+// Spec §3.2, A02: a file chooser the page opens (input.click() from a handler) would take the foreground, and uploads
+// need the user. The driver intercepts it, signals it, and stops intercepting so the user's own upload on A works.
+describe('file choosers (spec §3.2)', () => {
+  test('are intercepted from attach on; one opening is signalled once, and interception ends for the user', async () => {
+    await attach();
+    expect(dbg.sent.find((s) => s.method === 'Page.setInterceptFileChooserDialog')?.params).toEqual({ enabled: true });
+    dbg.emit({ tabId: TAB }, 'Page.fileChooserOpened', { frameId: 'MAIN', mode: 'selectSingle', backendNodeId: 30 });
+    expect(signals).toEqual([{ type: 'file_chooser' }]);
+    expect(dbg.sent.filter((s) => s.method === 'Page.setInterceptFileChooserDialog').map((s) => s.params)).toEqual([{ enabled: true }, { enabled: false }]);
+  });
+});
+
 describe('detach (A20, A49)', () => {
   test('cancelling the infobar signals detached, stops sends, and ignores later events', async () => {
     const t = await attach();
+    const e0 = t.documentEpoch;
     dbg.detach({ tabId: 99 }, 'canceled_by_user'); // another tab's debugger
     expect(t.attached).toBe(true);
     dbg.detach({ tabId: TAB }, 'canceled_by_user');
@@ -140,7 +186,7 @@ describe('detach (A20, A49)', () => {
     expect(t.attached).toBe(false);
     await expect(t.send('Page.reload')).rejects.toThrow('not attached');
     dbg.emit({ tabId: TAB }, 'Page.frameNavigated', main('https://a.test/late'));
-    expect(t.documentEpoch).toBe(0);
+    expect(t.documentEpoch).toBe(e0);
     expect(dbg.listenerCount()).toBe(0);
   });
 

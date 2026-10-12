@@ -5,7 +5,7 @@ import { jsonCopy, normalizeRecords } from '../data/export';
 import { diag } from '../shared/diag';
 import { LIMITS } from '../shared/limits';
 import type { ScriptEffect, ToolOutcome, ToolStatus } from '../shared/types';
-import type { CdpTarget } from './target';
+import { held, type CdpTarget } from './target';
 
 export interface ScriptRequest {
   mode: 'extract' | 'action';
@@ -54,6 +54,17 @@ const clip = (s: string, maxBytes: number) => {
 const isPlainObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v) && [Object.prototype, null].includes(Object.getPrototypeOf(v));
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+// The approval card's visible source is the control (spec §9.5.3). Defense in depth behind the sidebar's reveal():
+// format characters (bidi overrides, zero-width), U+2028/U+2029, and a lone CR, which JS treats as a line break that
+// the card does not show as one, never reach an action script's card.
+const HIDDEN = /[\p{Cf}\u2028\u2029]|\r(?!\n)/u;
+function hiddenIn(field: string, value: unknown): string | null {
+  const m = typeof value === 'string' ? HIDDEN.exec(value) : null;
+  if (!m) return null;
+  const cp = m[0].codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0');
+  return `${field} contains U+${cp}, an invisible, bidirectional, or line-breaking character that the approval card would not show as it runs. Remove it; inside a string literal, write it as a \\u escape.`;
+}
 
 // ---------------------------------------------------------------------------------------------
 // Validation (spec §9.5.1). The source is only measured, never parsed: syntax is checked in the
@@ -104,6 +115,8 @@ export function validateScriptRequest(input: unknown): { ok: true; req: ScriptRe
     } else if (worldReason !== undefined) {
       return fail('worldReason is only allowed with world "page".');
     }
+    const hidden = hiddenIn('purpose', purpose) ?? hiddenIn('code', code) ?? hiddenIn('worldReason', worldReason);
+    if (hidden) return fail(hidden);
   }
 
   if (limit !== undefined) {
@@ -466,9 +479,9 @@ async function execute(t: CdpTarget, req: ScriptRequest, signal: AbortSignal, ru
       if (!('r' in ready)) return notRun(ready);
     }
 
-    // Last checks, after the final await before dispatch: no new evaluation after Stop (A32), and none
-    // in a document other than the one the context was resolved for (A33).
-    if (signal.aborted) return finish('cancelled', 'Cancelled before the script ran.');
+    // Last checks, after the final await before dispatch: no new evaluation after Stop (A32) or, for an action,
+    // while the run is paused (spec §10), and none in a document other than the one the context was resolved for (A33).
+    if (action ? held(t, signal) : signal.aborted) return finish('cancelled', 'Cancelled before the script ran.');
     if (t.documentEpoch !== epoch) return finish('stale_reference', 'The document changed before the script ran; nothing was executed.', { hint: RE_OBSERVE });
 
     const sent = t.send<EvalResult>(
@@ -534,8 +547,9 @@ async function execute(t: CdpTarget, req: ScriptRequest, signal: AbortSignal, ru
         return finish('rejected', 'The browser could not rule out a side effect, so the extraction was blocked.', { hint: REWRITE, evidence: text });
       }
       // The thrown message can be page text, so it goes in evidence, not the host-authored summary.
+      // It ran up to the throw: dispatched, so the journal records it as uncertain, not failed (spec §11.1, A18).
       return action
-        ? finish('error', 'The action script threw an error.', { hint: `It may have changed part of the page. ${RE_OBSERVE}`, evidence: text })
+        ? finish('error', 'The action script threw an error.', { hint: `It may have changed part of the page. ${RE_OBSERVE}`, evidence: text, data: { dispatched: true } })
         : finish('error', 'The extraction script threw an error.', { evidence: text });
     }
 

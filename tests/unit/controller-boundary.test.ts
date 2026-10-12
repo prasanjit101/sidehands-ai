@@ -41,10 +41,10 @@ describe('parseCommand', () => {
 
   test('accepts every command type in its documented shape', () => {
     const ok = [
-      { type: 'message', sessionId: 's', text: 'also the price' },
-      { type: 'stop', sessionId: 's' },
-      { type: 'resume', sessionId: 's' },
-      { type: 'close', sessionId: 's' },
+      { type: 'message', sessionId: 's', generation: 3, text: 'also the price' },
+      { type: 'stop', sessionId: 's', generation: 3 },
+      { type: 'resume', sessionId: 's', generation: 0 },
+      { type: 'close', sessionId: 's', generation: 3 },
       { type: 'new_session', tabId: 1 },
       { type: 'respond', sessionId: 's', requestId: 'r', generation: 2, response: 'provide_info', text: 'blue' },
       { type: 'respond', sessionId: 's', requestId: 'r', generation: 0, response: 'allow_once' },
@@ -59,6 +59,9 @@ describe('parseCommand', () => {
       { type: 'dataset_export', datasetId: 'd', format: 'csv' },
       { type: 'dataset_delete', datasetId: 'd' },
       { type: 'clear_history', tabId: 1 },
+      { type: 'clear_history', tabId: 1, all: true },
+      { type: 'open_session', tabId: 1, sessionId: 's' },
+      { type: 'delete_session', sessionId: 's' },
       { type: 'ack_infobar_notice' },
       { type: 'diagnostics_export' },
     ];
@@ -84,7 +87,10 @@ describe('parseCommand', () => {
     ['a blank task', { type: 'start', tabId: 3, task: '   ', modelId: 'a/b' }],
     ['an oversized task', { type: 'start', tabId: 3, task: 'x'.repeat(20_001), modelId: 'a/b' }],
     ['an oversized message', { type: 'message', sessionId: 's', text: 'x'.repeat(20_001) }],
-    ['a message without a session', { type: 'message', text: 'hi' }],
+    ['a message without a session', { type: 'message', generation: 1, text: 'hi' }],
+    ['a message without the rendered generation (spec §8.3)', { type: 'message', sessionId: 's', text: 'hi' }],
+    ['a stop without the rendered generation', { type: 'stop', sessionId: 's' }],
+    ['a resume with a fractional generation', { type: 'resume', sessionId: 's', generation: 1.5 }],
     ['an unknown response kind', { type: 'respond', sessionId: 's', requestId: 'r', generation: 1, response: 'approve_everything' }],
     ['a response without a generation', { type: 'respond', sessionId: 's', requestId: 'r', response: 'allow_once' }],
     ['a negative generation', { type: 'respond', sessionId: 's', requestId: 'r', generation: -1, response: 'allow_once' }],
@@ -95,14 +101,17 @@ describe('parseCommand', () => {
     ['a negative dataset offset', { type: 'dataset_page', datasetId: 'd', offset: -1, limit: 10 }],
     ['a zero dataset page', { type: 'dataset_page', datasetId: 'd', offset: 0, limit: 0 }],
     ['an unknown export format', { type: 'dataset_export', datasetId: 'd', format: 'xlsx' }],
+    ['a non-boolean clear-all flag', { type: 'clear_history', tabId: 1, all: 'yes' }],
+    ['opening a session without a tab', { type: 'open_session', sessionId: 's' }],
+    ['deleting without a session', { type: 'delete_session' }],
   ])('rejects %s and still replies to its id', (_, body) => {
     expect(parseCommand({ id: 'c9', ...body })).toEqual({ ok: false, id: 'c9', error: 'Invalid command.' });
   });
 
   test('a __proto__ field cannot smuggle properties into the command', () => {
-    const raw = JSON.parse('{"id":"c","type":"stop","sessionId":"s","__proto__":{"type":"credential_forget","polluted":true}}');
+    const raw = JSON.parse('{"id":"c","type":"stop","sessionId":"s","generation":2,"__proto__":{"type":"credential_forget","polluted":true}}');
     const r = parseCommand(raw);
-    expect(r).toEqual({ ok: true, cmd: { id: 'c', type: 'stop', sessionId: 's' } });
+    expect(r).toEqual({ ok: true, cmd: { id: 'c', type: 'stop', sessionId: 's', generation: 2 } });
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
   });
 });

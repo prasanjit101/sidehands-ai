@@ -39,6 +39,7 @@ function state(patch: Partial<PanelState> = {}): PanelState {
     session: { sessionId: 's1' } as SessionRecord,
     activity: [],
     datasets: [],
+    earlier: [],
     credential: 'set',
     remembered: false,
     models: [],
@@ -171,7 +172,7 @@ describe('PanelClient', () => {
 
   it('reports a command whose reply was lost as uncertain, never as a safe-to-resend failure (A03)', async () => {
     last().emit({ type: 'state', state: state() });
-    const timedOut = client.send({ type: 'message', sessionId: 's1', text: 'also collect the price' });
+    const timedOut = client.send({ type: 'message', sessionId: 's1', generation: 1, text: 'also collect the price' });
     vi.advanceTimersByTime(REPLY_TIMEOUT_MS);
     await expect(timedOut).rejects.toBeInstanceOf(UncertainError);
 

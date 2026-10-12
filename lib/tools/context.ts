@@ -57,7 +57,14 @@ export interface ToolContext {
 
   /**
    * Pause for the user (spec §10). Sets needs_attention + badge while pending, resolves with the
-   * response, or 'cancelled' when the run ends first. Stale/duplicate responses never resolve it.
+   * response. Stale/duplicate responses never resolve it.
+   * - One request shows at a time: while another is pending (an approval, a dialog card the controller
+   *   raised from the driver signal), this one queues behind it and shows once that one is answered.
+   *   A popup request joins a popup card that is still pending and resolves with its answer.
+   * - Resolves 'cancelled', never with a response, when the run ends first (Stop, failure, interruption,
+   *   a turn that ends while paused), when the run is already stale or not running, and for a dialog
+   *   card whose dialog closed without an answer from the sidebar. Callers treat 'cancelled' as
+   *   "dispatch nothing more".
    */
   requestAttention(
     req: Omit<AttentionRequest, 'requestId' | 'fence' | 'createdAt'>,

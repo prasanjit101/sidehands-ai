@@ -98,7 +98,7 @@ How the bridge reads these shapes:
 
 ### Listing
 1. **Frames.** Listing covers the main frame, plus frames in `Page.getFrameTree` whose `securityOrigin` equals the main frame's, up to 32. If the main origin is opaque, only the main frame is listed.
-2. **Per frame.** `LIST_FN(LIST_LIMITS, remainingBudget, onlyName)` runs in the page and builds `{name, description, schemaJson, annotations}` for each tool. A tool is **skipped before transfer** when any of these holds:
+2. **Per frame.** `LIST_FN(LIST_LIMITS, remainingBudget, onlyName)` runs in the page and builds `{name, description, schemaJson, annotations}` for each tool. `onlyName` filters only when it is a string: chrome.debugger delivers a `{ value: null }` CallArgument as `undefined` (probed on Chromium 156), so in-page code never tests an argument with `=== null`. A tool is **skipped before transfer** when any of these holds:
    - the frame already has 128 tools;
    - the name is empty or longer than 256 characters;
    - the description is longer than 4 Ki characters;
@@ -125,7 +125,8 @@ The run fence, `validateArgs`, and approval are the caller's job. `callPageTool`
 2. **Epoch check.** If `t.documentEpoch !== tool.documentEpoch`, it returns `unavailable` with the hint "Call webmcp_list…".
 3. **Argument check.** `args ?? {}` must be a plain object that `JSON.stringify` accepts. Otherwise it returns `invalid_input`.
 4. **Re-confirmation (spec §9.6.4, A37/A38).** The frame must still be same-origin with the recorded origin. The bridge then re-lists **only this tool by name** and recomputes its hash, which must equal `tool.definitionHash`. Any mismatch or error returns `unavailable`, and nothing is dispatched.
-5. **Dispatch.** `CALL_FN` runs and races four things: the result, `LIMITS.webmcpCallDeadlineMs` (30 s), `signal`, and a non-alert `Page.javascriptDialogOpening`.
+5. **Dispatch fence.** Right before dispatch, `held(t, signal)` (`lib/cdp/target.ts`) returns `cancelled` on Stop or when the run paused during the re-confirmation (`t.dispatchOpen()` false, spec §10). Nothing reaches the page.
+6. **Dispatch.** `CALL_FN` runs and races four things: the result, `LIMITS.webmcpCallDeadlineMs` (30 s), `signal`, and a non-alert `Page.javascriptDialogOpening`.
 
 | Outcome | Status |
 | --- | --- |
@@ -143,7 +144,8 @@ The run fence, `validateArgs`, and approval are the caller's job. `callPageTool`
 
 **Result data:**
 - `outcome.data` has the shape `{result, truncated, bytes?}`. When the result text is at most 64 KiB (`LIMITS.webmcpResultMaxBytes`), `result` is the parsed value; otherwise it is UTF-8-safe truncated text.
-- `raw` holds the full parsed value when it is at most `LIMITS.batchMaxBytes` (1 MiB), so the caller can store it as a dataset.
+- `raw` holds the full parsed value when it is at most `LIMITS.batchMaxBytes` (1 MiB), so the caller can store it as a dataset: the tools layer saves an array's records, the one array of a wrapper such as `{results: [...]}`, or else the whole result as one row.
+- Declarative tools are also shown in the page snapshot (`(webmcp tool "name": description)` on the form's line, `lib/cdp/snapshot.ts`), so with WebMCP unavailable the agent still sees them (spec §9.6.1).
 - The page cuts the text at 1 Mi characters before transfer.
 
 The bridge emits `diag('webmcp.call', {status, ms, tool: <hash prefix>, needsUserInteraction})`.
@@ -242,6 +244,13 @@ Produces `[untrusted page tool from <origin>] <description>`.
 - **Untrusted page data.** Everything the page supplies is data. Signals, diagnostics, and summaries carry no page text, except the tool name in summaries, which has control characters collapsed and is cut to 64 bytes.
 - **Annotations are not hashed** (per the spec). Callers must recompute `riskSignals` and `grantForbidden` from the **current** listing on every call. A grant that matches name, origin, and hash must still be refused if `grantForbidden` is now true.
 
+## Fixes after the e2e journeys
+
+| Bug | Root cause | Fix | Regression test |
+| --- | --- | --- | --- |
+| Every listing was empty, so no `page__` tools were offered and `webmcp_list`/`webmcp_call` saw nothing (J8, A36–A38, A41, A42) | `listFrame` passes `onlyName = null` as a `Runtime.callFunctionOn` argument; chrome.debugger delivers `{ value: null }` as `undefined`, and `LIST_FN`'s `onlyName !== null` check then skipped every tool without counting it | `LIST_FN` filters only when `typeof onlyName === 'string'` | The bridge fake now delivers null as undefined: 12 bridge tests failed before the fix. e2e: J8 (flag on) |
+| A pause (dialog, popup, sidebar close) that began during the re-confirmation still called the tool | The tools layer's gate ran before `callPageTool`; its own awaits were unfenced | `held(t, signal)` as the last check before dispatch | "does not call the tool when the run pauses while its registration is re-confirmed" |
+
 ## Known limitations and ponytail ceilings
 
 | Ceiling | Effect | Upgrade path |
@@ -253,7 +262,8 @@ Produces `[untrusted page tool from <origin>] <description>`.
 | Recursive schemas (`$ref` cycles, `$recursiveRef`) are rejected | Such tools can't be called | Allow cycles with an argument-depth cap and a per-level cost bound |
 | Listing ceilings: 32 frames, 128 tools per frame, name 256 / description 4 Ki / schema 32 Ki / annotations 4 Ki characters, 1 Mi characters per listing | Tools past them are invisible (counted in `skipped`) | Page through the listing via meta-tools |
 | Same-origin frames that run out of process (OOPIF), and cross-origin tools exposed via `fromOrigins`/`exposedTo`, are not listed | Those tools are unreachable | List through the driver's OOPIF sessions, and add an explicit frame reference to `webmcp_call` |
-| No `toolchange` subscription | Changes appear only on the next listing | `Runtime.addBinding` scoped to the world |
+| No `toolchange` subscription | Changes appear on the next listing. The controller also re-lists 500 ms after every document change and re-attach, so the registry and the sidebar follow navigation (spec §4, §9.6.3); a registration without navigation waits for the next listing | `Runtime.addBinding` scoped to the world |
+| `page__*` calls have no stated purpose | The "agent's stated purpose" risk signal (spec §9.6.5) applies to `webmcp_call` only; the other signals apply to both | Route risky tools through `webmcp_call` |
 | Declarative (form) tool results across navigation (`getCrossDocumentScriptToolResult`) are not retrieved | A `null` result means "navigated, re-observe" | Read the result on the target document |
 | Window between the hash re-check and `executeTool` (one CDP round trip) | A hostile page can change behaviour without changing its definition anyway | None needed: the hash protects honest pages and grant binding |
 | Up to 32 frames × 5 s list timeout when the page's main thread is busy | `inspect_page` waits; the worker is not blocked | An overall listing deadline |
@@ -270,7 +280,11 @@ Produces `[untrusted page tool from <origin>] <description>`.
 
 ## Tests
 
-Run `pnpm exec vitest run tests/unit/webmcp-policy.test.ts`. There are 50 tests.
+Run `pnpm exec vitest run tests/unit/webmcp-policy.test.ts`. There are 51 tests.
+
+The bridge's fake CDP delivers arguments the way chrome.debugger does: a `{ value: null }` CallArgument reaches the
+page as `undefined` (probed on Chromium 156). Before, the fake passed `null` through, so the unit tests missed the
+bug below.
 
 **Policy:**
 - **Naming:** collisions, the 64-character bound.
@@ -310,6 +324,7 @@ Run `pnpm exec vitest run tests/unit/webmcp-policy.test.ts`. There are 50 tests.
 - subframe reload;
 - the deadline;
 - large results;
-- user interaction.
+- user interaction;
+- a pause during the re-confirmation calls nothing (spec §10).
 
 **Regression check:** the review fix added 13 tests and extended the A41 table, 14 in all. The 13 that can run on the pre-fix code all fail there. The `format: "url"` test was left out of that run because it hangs on the old code. Two inputs were shrunk for that run only, since at full size they hang the old code: the hidden fan-out depth (30 → 12) and the self-reference nesting (40 → 10).

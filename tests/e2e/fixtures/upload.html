@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Upload fixture</title>
+</head>
+<body>
+<h1>Attach a file</h1>
+<!-- A script-driven file chooser (input.click() from a button's handler): only the driver's interception sees it. -->
+<input type="file" id="file" hidden>
+<button id="attach">Attach a file</button>
+<p>Result: <output id="result"></output></p>
+<script>
+  document.getElementById('attach').addEventListener('click', () => {
+    document.getElementById('result').textContent = 'chooser:requested';
+    document.getElementById('file').click();
+  });
+  document.getElementById('file').addEventListener('change', (e) => {
+    document.getElementById('result').textContent = 'picked:' + e.target.files.length;
+  });
+</script>
+</body>
+</html>

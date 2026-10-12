@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { buildRecoverySummary, RECOVERY_MAX_CHARS } from '../../lib/session/recovery';
+import { buildRecoverySummary, RECOVERY_MAX_CHARS, unfinishedActions } from '../../lib/session/recovery';
 import type { ActionRecord, ActivityEntry } from '../../lib/shared/types';
 
 let n = 0;
@@ -90,6 +90,20 @@ describe('buildRecoverySummary (spec §11.2)', () => {
     const resumed = buildRecoverySummary({ task: 'Submit the form', activity: [result], actions: [old, after] });
     expect(lineOf(resumed, 'click_submit_new')).toMatch(/DO NOT REPEAT/);
     expect(lineOf(resumed, 'click_submit_old')).not.toMatch(/DO NOT REPEAT/);
+  });
+
+  test("actions before the user's answer to a recovery card are history; later ones stay unfinished", () => {
+    // The user checked the page for them (spec §11.2 step 6): a later Resume must not ask again, nor the model redo them.
+    const old = action({ tool: 'click_pay_old', status: 'uncertain', retry: 'reconcile', createdAt: 10 });
+    const checked: ActivityEntry = { id: 'chk', sessionId: 's', runId: 'r', at: 20, kind: 'status', text: 'You checked them.', reconciled: true };
+    const after = action({ tool: 'click_pay_new', status: 'dispatched', retry: 'unsafe', createdAt: 30 });
+
+    expect(unfinishedActions([checked], [old, after])).toEqual([after]);
+    const s = buildRecoverySummary({ task: 'Pay the invoice', activity: [checked], actions: [old, after] });
+    expect(lineOf(s, 'click_pay_old')).toMatch(/the user checked the page after it, so do not repeat it/);
+    expect(lineOf(s, 'click_pay_new')).toMatch(/DO NOT REPEAT/);
+    // An ordinary status line settles nothing.
+    expect(unfinishedActions([{ ...checked, reconciled: undefined }], [old])).toEqual([old]);
   });
 
   test('marks steering messages and says when nothing ran', () => {

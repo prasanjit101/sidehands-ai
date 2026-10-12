@@ -17,17 +17,24 @@ const frameSessions = new WeakMap<object, Map<string, string>>();
 const live = new Map<number, TabTarget>();
 /** The latest attach per tab. Attaches to one tab run one after another (CLAUDE.md: one task, one tab). */
 const attaching = new Map<number, Promise<unknown>>();
+/**
+ * Last document epoch per tab, across attachments: the controller detaches while idle, and a navigation in between is
+ * never observed, so every attach starts a new epoch and none is ever reused (spec §8.1, §9.6.3).
+ * ponytail: one number per tab ever attached in this worker's lifetime; prune on tab removal if that ever matters.
+ */
+const lastEpoch = new Map<number, number>();
 
 /** The OOPIF child session that owns `frameId`, or undefined for frames rendered by the tab's main session. */
 export function frameSession(t: object, frameId: string): string | undefined {
   return frameSessions.get(t)?.get(frameId);
 }
 
-export function attachTabTarget(tabId: number, onSignal: (s: TargetSignal) => void): Promise<TabTarget> {
+/** `dispatchOpen`: the run's dispatch fence, exposed on the target for the action modules (spec §10). */
+export function attachTabTarget(tabId: number, onSignal: (s: TargetSignal) => void, dispatchOpen?: () => boolean): Promise<TabTarget> {
   // Overlapping attaches (start vs. resume, reattach racing a new run) would both pass the `live` check, and the
   // second would take the first's live session for a stale one and detach it, leaving two drivers on one tab.
   // Queued, each attach sees the previous one in `live` and replaces it.
-  const run = (attaching.get(tabId) ?? Promise.resolve()).catch(() => {}).then(() => attachOnce(tabId, onSignal));
+  const run = (attaching.get(tabId) ?? Promise.resolve()).catch(() => {}).then(() => attachOnce(tabId, onSignal, dispatchOpen));
   attaching.set(tabId, run);
   const forget = () => {
     if (attaching.get(tabId) === run) attaching.delete(tabId);
@@ -36,7 +43,7 @@ export function attachTabTarget(tabId: number, onSignal: (s: TargetSignal) => vo
   return run;
 }
 
-async function attachOnce(tabId: number, onSignal: (s: TargetSignal) => void): Promise<TabTarget> {
+async function attachOnce(tabId: number, onSignal: (s: TargetSignal) => void, dispatchOpen?: () => boolean): Promise<TabTarget> {
   await live.get(tabId)?.detach();
 
   const debuggee = { tabId };
@@ -46,7 +53,8 @@ async function attachOnce(tabId: number, onSignal: (s: TargetSignal) => void): P
   const ring: ConsoleEntry[] = [];
   let attached = false;
   let closed = false;
-  let epoch = 0;
+  let epoch = (lastEpoch.get(tabId) ?? -1) + 1;
+  lastEpoch.set(tabId, epoch);
   let mainFrameId: string | null = null;
   let url = '';
   let expectUntil = 0;
@@ -133,6 +141,20 @@ async function attachOnce(tabId: number, onSignal: (s: TargetSignal) => void): P
       case 'Page.javascriptDialogClosed':
         dialog = null;
         return;
+      // Phase 0 P8: the child tab's openerTabId is whichever tab was active, so this is the only reliable popup signal.
+      // Without a gesture Chrome blocks the popup, though the event still fires (probed).
+      // ponytail: a site the user allowed to open popups without a gesture is not reported; correlate tabs.onCreated
+      // within a short window if that matters.
+      case 'Page.windowOpen':
+        if (p.userGesture) signal({ type: 'popup', url: String(p.url ?? '') });
+        return;
+      // Intercepted, so no chooser took the foreground (spec §3.2). The user uploads instead: stop intercepting for the
+      // rest of this attachment, or their own click on the task tab would be swallowed too.
+      // ponytail: a second chooser in the same attachment is not intercepted; the next turn's re-attach restores it.
+      case 'Page.fileChooserOpened':
+        send('Page.setInterceptFileChooserDialog', { enabled: false }, sid).catch(() => {});
+        signal({ type: 'file_chooser' });
+        return;
       case 'Log.entryAdded':
         if (p.entry?.level === 'error' || p.entry?.level === 'warning') pushConsole(p.entry.level, String(p.entry.text ?? ''), p.entry.url);
         return;
@@ -156,7 +178,7 @@ async function attachOnce(tabId: number, onSignal: (s: TargetSignal) => void): P
         if (p.frame?.parentId) return;
         mainFrameId = p.frame.id;
         url = String(p.frame.url ?? '') + String(p.frame.urlFragment ?? '');
-        epoch++; // new document: refs and contexts from the old one are invalid (spec §8.1)
+        lastEpoch.set(tabId, ++epoch); // new document: refs and contexts from the old one are invalid (spec §8.1)
         dialog = null;
         signal({ type: 'navigated', url, epoch, sameDocument: false, userInitiated: !consumeAgentOrPage() });
         return;
@@ -219,6 +241,7 @@ async function attachOnce(tabId: number, onSignal: (s: TargetSignal) => void): P
       return url;
     },
     send,
+    dispatchOpen,
     on(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -261,6 +284,9 @@ async function attachOnce(tabId: number, onSignal: (s: TargetSignal) => void): P
     attached = true;
     await Promise.all([send('Page.enable'), send('Runtime.enable'), send('DOM.enable'), send('Log.enable')]);
     await send('Page.setLifecycleEventsEnabled', { enabled: true });
+    // A file chooser would take the foreground from the user's tab (spec §3.2): intercept it and report it instead.
+    // ponytail: the tab's main session only; a chooser opened from an OOPIF is not intercepted.
+    await send('Page.setInterceptFileChooserDialog', { enabled: true }).catch((e) => diag('cdp.file_chooser_unavailable', { error: String(e).slice(0, 200) }));
     // Focus-dependent widgets behave as if focused without focusing the window (spec §9.4).
     await send('Emulation.setFocusEmulationEnabled', { enabled: true });
     // ponytail: unfreezes once at attach; re-assert before actions if Phase 0 shows tabs freeze mid-run.

@@ -18,6 +18,19 @@ export interface CdpTarget {
   send<T = any>(method: string, params?: Record<string, unknown>, sessionId?: string): Promise<T>;
   /** Subscribe to CDP events from this tab (and its child sessions). Returns unsubscribe. */
   on(listener: CdpListener): () => void;
+  /**
+   * False while the run may not send effects: paused for the user, suspended while a lifecycle event is classified,
+   * or fenced off (spec §4.1, §10). Set by the session controller. Absent means always open.
+   */
+  readonly dispatchOpen?: () => boolean;
+}
+
+/**
+ * True when an action must not start dispatching now: Stop, or a pause that began during its own awaits (spec §10).
+ * Checked as the last step before input, navigation, or page code is sent; the tools layer gates before that.
+ */
+export function held(t: CdpTarget, signal: AbortSignal): boolean {
+  return signal.aborted || t.dispatchOpen?.() === false;
 }
 
 /** High-level signals the driver raises to the session controller. */
@@ -39,6 +52,13 @@ export type TargetSignal =
       /** alert dialogs are accepted by the driver and only reported (spec §2). */
       autoHandled: boolean;
     }
+  /**
+   * The page asked for a new tab or window with a user gesture (Page.windowOpen on any frame of this tab), so one
+   * opened, and Chrome made it the active tab (Phase 0 P8). The agent never controls it (spec §9.4, A17).
+   */
+  | { type: 'popup'; url: string }
+  /** The page opened a file chooser; the driver intercepted it, so nothing was shown (spec §3.2). Uploads need the user. */
+  | { type: 'file_chooser' }
   | { type: 'detached'; reason: string };
 
 export interface ConsoleEntry {

@@ -94,6 +94,8 @@ test('environment: Chromium ≥ 142 with the extension service worker', async ({
   expect(Number(ext.chromeVersion.split('.')[0])).toBeGreaterThanOrEqual(142); // spec §2.1
   const manifest = await ext.sw.evaluate(() => chrome.runtime.getManifest());
   expect(manifest.manifest_version).toBe(3);
+  // No global panel (spec §12.3): the panel exists only through the per-tab setOptions on the action click.
+  expect(manifest.side_panel).toBeUndefined();
   expect(manifest.permissions).toContain('debugger');
 });
 
@@ -143,14 +145,20 @@ test('P3 control and SW<->panel messaging continue while A\'s side panel is hidd
     }
     const s: P3State = (g.__p3 = { log: [], received: [], port: null });
     const log = (kind: string, tabId?: number) => s.log.push({ kind, tabId, at: Date.now() });
+    // The product's controller sees every port too and closes any that is not a sidebar port (`panel:<tabId>` from
+    // sidepanel.html?tabId=<tabId>, spec §13), so the probe's port uses that name from A's panel. The real sidebar
+    // holds a port with the same name; the probe's own is the one whose first message is its hello.
     chrome.runtime.onConnect.addListener((port) => {
-      if (port.name !== 'gentic-p3-probe') return;
-      s.port = port;
-      log('port_connected');
-      port.onMessage.addListener((m) => s.received.push(m));
-      port.onDisconnect.addListener(() => {
-        s.port = null;
-        log('port_disconnected');
+      if (!port.name.startsWith('panel:')) return;
+      port.onMessage.addListener((m) => {
+        if ((m as { p3?: unknown } | null)?.p3 === 'hello') {
+          s.port = port;
+          log('port_connected');
+          port.onDisconnect.addListener(() => {
+            s.port = null;
+            log('port_disconnected');
+          });
+        } else if (s.port === port) s.received.push(m);
       });
     });
     chrome.sidePanel.onOpened.addListener((i) => log('sidePanel.onOpened', i.tabId));
@@ -171,10 +179,12 @@ test('P3 control and SW<->panel messaging continue while A\'s side panel is hidd
   const panel = await openSidePanel(ext, a);
   const cdp = await Cdp.attach(ext.sw, a.tabId);
   try {
-    // The panel document plays the sidebar: one port to the SW, counting what it receives (spec §6.1).
+    // The panel document plays the sidebar: one port to the SW, counting the probe's messages (spec §6.1). The
+    // controller also posts state and replies on it, which are not counted.
     await panel.evaluate(`(() => { const s = globalThis.__p3 = { received: 0, disconnected: false };
-      const port = chrome.runtime.connect({ name: 'gentic-p3-probe' }); globalThis.__p3port = port;
-      port.onMessage.addListener(() => { s.received++; }); port.onDisconnect.addListener(() => { s.disconnected = true; }); })()`);
+      const port = chrome.runtime.connect({ name: 'panel:${a.tabId}' }); globalThis.__p3port = port;
+      port.onMessage.addListener((m) => { if (m && typeof m.seq === 'number') s.received++; });
+      port.onDisconnect.addListener(() => { s.disconnected = true; }); port.postMessage({ p3: 'hello' }); })()`);
     await expect.poll(async () => (await swState()).connected).toBe(true);
     await expect.poll(() => panel.evaluate('document.visibilityState')).toBe('visible');
     expect(await panelUrls()).toEqual([panel.url]);

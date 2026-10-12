@@ -103,6 +103,11 @@ changes to the caller's object can't alter what was approved.
 | `world` | Action only. `'isolated'` or `'page'`; the default `'isolated'` is always filled in. |
 | `worldReason` | Required with `world: 'page'`, non-empty, at most 1,000 characters. Rejected in any other case. |
 | `limit`, `deadlineMs` | A positive safe integer, clamped to its ceiling. `0`, negative numbers, fractions, NaN, Infinity, and numeric strings are rejected, not clamped. |
+| hidden characters (action only) | `purpose`, `code`, and `worldReason` with a format character (`\p{Cf}`: bidi overrides and isolates, zero-width characters, soft hyphen, BOM, tag characters), U+2028, U+2029, or a lone CR are rejected. The error names the code point and says to remove it or write it as a `\u` escape in a string literal. CRLF, tabs, and non-Latin text pass. Extraction is not affected (no approval card). |
+
+The hidden-character rule is defense in depth behind the sidebar's `reveal()` (sidepanel-ui.md): the approval card's
+visible source is the control (spec §9.5.3), and these characters either don't show or (lone CR, U+2028/9) end a JS
+line where the card shows none.
 
 `runScript` validates the request again itself. A request that fails validation returns `invalid_input` and makes no
 CDP call.
@@ -136,9 +141,10 @@ validate ─► per-tab queue ─► aborted? ─► attached + frame? ─► bi
    code. The response is released whenever it arrives, even after Stop or the deadline.
 6. **Observation setup (action only).** The runner subscribes with `t.on`, then sends `Network.enable` to the main
    session and to the script's frame session. Both are inside the `try` whose `finally` undoes them.
-7. **Final pre-dispatch check.** This runs after the last await. If the run was aborted, it returns `cancelled`. If
-   the epoch changed, it returns `stale_reference` ("nothing was executed"). Either way, no `Runtime.evaluate` is sent
-   (A32, A33).
+7. **Final pre-dispatch check.** This runs after the last await. If the run was aborted, or for an action script the
+   run paused (`held(t, signal)`: `t.dispatchOpen()` false, spec §10), it returns `cancelled`. If the epoch changed,
+   it returns `stale_reference` ("nothing was executed"). Either way, no `Runtime.evaluate` is sent (A32, A33). An
+   extraction is a read and is not held by a pause.
 8. **Evaluate.** It is called with `{ expression, contextId, returnByValue: true, userGesture: false,
    includeCommandLineAPI: false, silent: true, timeout: deadline }`:
    - Extract adds `throwOnSideEffect: true, awaitPromise: false`. The host backstop is `deadline + 1 s`, so the
@@ -203,7 +209,7 @@ The envelope is `{ ok: true, value } | { ok: true, records, total } | { ok: fals
 | Host deadline reached | n/a | `uncertain`; the late result is ignored |
 | Stop during evaluation | `cancelled`; the late result is discarded | `uncertain` |
 | CDP error during evaluation | `stale_reference` (navigated) or `error` | `uncertain`, with `navigated` set if the page navigated |
-| Script threw | `error`; the message goes in `evidence` | `error` and a re-observe hint; the message goes in `evidence` |
+| Script threw | `error`; the message goes in `evidence` | `error`, `data.dispatched: true` (it ran up to the throw, so the journal records `uncertain`, spec §11.1), and a re-observe hint; the message goes in `evidence` |
 | Epoch changed by the time the result arrives | `stale_reference`, data discarded | `uncertain`, data discarded |
 | Non-plain value in the result | `invalid_input`, naming the type and path | `success`, value dropped, summary says why |
 | The first record or the value exceeds 1 MiB of UTF-8 | `invalid_input` ("larger than …") | `success`, value dropped |
@@ -274,7 +280,9 @@ pause). Observation errs toward reporting: any frame and any request count, incl
   - `__proto__` stays an own data key and never changes a prototype.
 - **`normalizeRecords`** keeps plain objects as rows. Any other JSON value becomes `{ value }`. An `undefined` slot
   becomes `{}`. A non-array input or a non-JSON value gives `{ error }`. It always returns copies.
-- **`inferFields`** returns the union of keys in first-seen order, capped at 500.
+- **`inferFields(rows, max = FIELDS_MAX)`** returns the union of keys in first-seen order, capped at `max` (500 by
+  default, which bounds the data view). The CSV export asks for `FIELDS_MAX + 1` and refuses a wider dataset ("Export
+  it as JSON instead"), so a CSV never silently drops columns the JSON has (A35).
 - **`toCsv`** writes RFC 4180:
   - CRLF after every record, including the last.
   - A cell is quoted when it contains `"`, `,`, CR, or LF, and `"` is doubled.
@@ -291,10 +299,25 @@ pause). Observation errs toward reporting: any frame and any request count, incl
     `missingKey`.
   - The inputs are not mutated.
 
+### Datasets in the controller (spec §9.5.5, §11.3)
+
+`appendRows()` (lib/session/controller.ts) owns the dataset records:
+
+- **Limits:** `datasetRowsMax` rows (20,000), `datasetBatchesMax` batches, i.e. pages, per dataset (200: the batch is
+  not added, `truncated` is set, and the model is told to stop and report a partial result), and `datasetsPerRun`
+  datasets per run (20: a new label beyond it is refused; "only the preview is available").
+- **Partial on interruption:** a batch marks its dataset `incomplete`; a turn that ends cleanly (settle or complete)
+  clears it. Stop, a failure, an interruption, or worker loss leave it set, and the sidebar shows "partial".
+- **Delete:** `dataset_delete` runs on the run's dataset chain, after any batch being added, so that batch cannot
+  write the deleted dataset back (A35, regression).
+- **What delete does not remove:** the bounded preview the model already saw (`LIMITS.modelPreviewMaxBytes`) stays in
+  the live conversation and in its idle checkpoint until the session's history is cleared (Clear history, Delete in
+  Earlier sessions, Clear all, or retention). The dataset record itself is gone.
+
 ## 5. Edge cases handled
 
 - Stop, or a main-frame commit, during `createIsolatedWorld`, `compileScript`, or `Network.enable`: no evaluation is
-  sent (regression test).
+  sent (regression test). The same holds for an action when the run pauses there (regression test).
 - A renderer that never answers a prep call: Stop returns at once. Otherwise the run fails closed at the prep budget,
   and the per-tab queue is released (regression tests).
 - A hung action promise returns `uncertain` at the host deadline, and the next script on the tab still runs.
@@ -317,6 +340,9 @@ pause). Observation errs toward reporting: any frame and any request count, incl
 | Prep calls ignored Stop and had no deadline | Only `Runtime.evaluate` was raced. | `prep()` races every pre-dispatch call against `signal` and a shared `deadline + 1 s` budget. |
 | Over-1 MiB first record reported as "matched nothing" | `CHECK` counts UTF-16 units while `shape()` counts UTF-8 bytes, and zero kept rows fell through to the empty-result branch. | `shape()` returns "larger than …" when no row fits but some exist. |
 | `ScriptRun.url` taken at queue time | `url` was set in `runScript`, before `serial()`. | `execute()` sets `run.url = t.url` together with the epoch. |
+| An action script that threw was journaled `failed`, which recovery could repeat | The tools layer mapped `error` to `failed` with no sign that the script had run. | `data.dispatched: true` on that outcome; the tools layer settles it `uncertain`. |
+| Hidden or bidi characters could reach an action script's approval card (sidepanel-ui.md remaining risk) | Only the sidebar's `reveal()` marked them. | `validateScriptRequest` rejects them in action-mode `purpose`, `code`, and `worldReason`. |
+| An approved action script ran although the run paused (dialog, popup, sidebar close) during the runner's own setup (spec §10) | The tools layer's gate ran before `runScript`; the runner's final check looked only at Stop and the epoch. | For action mode the final check is `held(t, signal)`, which also reads the controller's `dispatchOpen`. |
 
 ## 7. Security and invariants
 
@@ -342,7 +368,7 @@ pause). Observation errs toward reporting: any frame and any request count, incl
 | Network observation covers the main session and the script's frame session only. | Enable Network on every attached child session for the run. |
 | `Network.enable`/`disable` per action run. If the driver ever keeps Network on permanently, this module will turn it off. | Reference-count enable/disable in the driver. |
 | `debugger.onDetach` doesn't fire for the extension's own `detach()`, so dead registry entries can linger. They fail closed. | Have the driver expose a detach hook, or clear entries on `attachTabTarget`. |
-| The CSV and data view are capped at 500 columns. | Make it a `LIMITS` entry. |
+| The data view is capped at 500 columns; a wider dataset exports as JSON only. | Make it a `LIMITS` entry. |
 | `ScriptRun.url` is the tab's top-level URL, not a child frame's URL. | Read the frame URL from `Page.getFrameTree` when `frameId` is not the main frame. |
 | The prep budget is `deadline + 1 s`. A legitimately slow but healthy renderer can make an extraction `unavailable`. | Tune it from Phase 0 measurements. |
 | Same-document navigations (`pushState`) don't bump the epoch, so an extraction across one is still `success`. | The driver's epoch definition (spec §8.1). |
@@ -373,16 +399,21 @@ pnpm exec vitest run tests/unit/script-request.test.ts tests/unit/export.test.ts
 pnpm compile
 ```
 
-- `script-request.test.ts` has 33 tests.
+- `script-request.test.ts` has 36 tests.
   - The `validateScriptRequest` tests cover the field allowlist (negative cases for `tabId`, `targetId`, `contextId`,
     `sessionId`, `frameRef`), the UTF-8 size cap, rejection of non-JSON `args` and copy-on-validate, the action-only
-    fields, the page-world reason, clamping versus rejection, and the `frameId` format.
+    fields, the page-world reason, clamping versus rejection, the `frameId` format, and (regression) hidden, bidi, and
+    line-breaking characters in action-mode `code`, `purpose`, and `worldReason` (CRLF and non-Latin text pass,
+    extraction unaffected).
   - The `runScript` tests use a fake `CdpTarget` whose `Runtime.evaluate` runs the real expression in a `node:vm`
     realm, with Chrome's response shapes. Per-method hooks can hang, abort, or navigate in the middle of a call.
   - They cover: isolated-world parameters, side-effect rejection without retry and with release, syntax and breakout
     errors, cancellation before and during a run, stale document, refusal of non-plain results, limit truncation, an
     honest empty result, timeout, page-world fail-closed, action observation, the action deadline, navigation during an
     action, and per-tab serialization.
+  - Regression: an action script that throws is `error` with `data.dispatched: true`; a syntax error is not marked.
+  - Regression (spec §10): an action is not evaluated when the run pauses during `Network.enable`; an extraction on a
+    paused target still runs.
   - Regression tests for the four review fixes: Stop or navigation during `Network.enable`, a hung `compileScript`
     with Stop and the queue, a hung `createIsolatedWorld` at the deadline, a UTF-8-oversized first record, and queued
     URL provenance.

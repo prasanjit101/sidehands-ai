@@ -77,14 +77,15 @@ Malformed events and events from a superseded Port are ignored.
 | Control | Command |
 | --- | --- |
 | Start (fresh session) | `start` |
-| Composer with a task (steer or follow-up) | `message` |
-| Header actions | `stop`, `resume`, `new_session`, `close` |
-| Stop that task (other tab) | `stop` with the other session's id |
+| Composer with a task (steer or follow-up) | `message` with the rendered `generation` |
+| Header actions | `stop`, `resume`, `close` with the rendered `generation` (spec §8.3: a lagging view's command is refused); `new_session` |
+| Stop that task (other tab) | `stop` with the other session's id and generation (`otherRunning.generation`) |
 | Attention card | `respond` with `generation = req.fence.generation`, and `text` only for `provide_info` or prompt-dialog accept |
 | Grants | `revoke_grant` |
 | Credentials | `credential_set`, `credential_unlock`, `credential_lock`, `credential_forget` |
 | Data | `dataset_page`, `dataset_export`, `dataset_delete` |
-| Settings | `clear_history` |
+| Settings | `clear_history`; with `all: true`, "Clear all history and settings" |
+| Earlier sessions | `open_session`, `delete_session` |
 | Infobar notice | `ack_infobar_notice` |
 | Debug | `diagnostics_export` |
 
@@ -157,17 +158,19 @@ A value that is empty or not curated shows the custom-ID field. A local `customM
 - Leave-page dialogs are labelled "Leave page" and "Stay on page".
 
 **Approval details.**
-- Action script: purpose, world (page world shown as a warning with `worldReason`), effects (flagged as declared, not verified), origin, frame, args, and full source.
+- Action script: purpose, world (page world shown as a warning with `worldReason`), effects (flagged as declared, not verified), origin, frame, args, and full source. The note says what the host does with undeclared effects: under "Allow this tool for this task", navigation, a network request, or a dialog the script did not declare end the allowance and pause the task; it no longer claims every script is stopped (spec §9.5.3, §14).
 - WebMCP: tool name, origin, frame, args, the page's description (marked untrusted), and the risk signals in plain words.
 
 **Data.**
-- Each dataset shows its label, row count, partial flag, and batch count.
+- Each dataset shows its label, row count, partial flag, and batch count. "partial" means truncated (row or page limit) or `incomplete` (the job that filled it was interrupted, or is still running).
 - Preview reads 25 rows per `dataset_page`. It reloads when `updatedAt` changes, so new batches appear. A failed read shows the error with a Retry button.
 - Export JSON or CSV asks the worker for the text, then saves it through a temporary `<a download>` blob URL. This needs no downloads permission and the save is triggered by the user's click.
 - Delete uses `ConfirmButton`.
 - A tool row whose dataset was deleted shows "Deleted".
 
-**Settings.** Key state (set, remembered or session-only), Lock, Forget, the privacy note, and Clear history. Clear history is disabled while the task is active, including at the confirm step.
+**Settings.** Key state (set, remembered or session-only), Lock, Forget, the privacy note, Clear history (this tab's sessions; disabled while the task is active, including at the confirm step), and Clear all history and settings (every session that is not running, in every browser lifetime, plus prefs; spec §13).
+
+**Earlier sessions** (shown when `state.earlier` is not empty). Sessions no open tab shows: from before a browser restart, of a closed tab, or replaced by New session (spec §4 "restore history"). Each lists the task, status, tab title, and time, with **Open here** (binds it to this tab at the user's request, spec §8.1; disabled while this tab's task is active; it does not resume) and **Delete**.
 
 **Debug.** Shows the tab ID, connection, session, run and generation, engine, model, usage, WebMCP shape, and the environment error. It also offers the redacted diagnostics export.
 
@@ -194,6 +197,9 @@ A value that is empty or not curated shows the custom-ID field. A local `customM
     - a lone CR, U+2028, and U+2029. JS treats these as line terminators, but the display doesn't break the line, so `// note⟨CR⟩submit()` would otherwise read as a comment.
   - The attention card applies `reveal()` to the reason, proposal, evidence, dialog message, purpose, `worldReason`, code, args JSON, tool name, and description. It shows a warning whenever any field had hidden characters. Tool rows reveal script purpose and code.
   - `pre.code` uses `white-space: pre-wrap; overflow-wrap: anywhere`, so long lines and padded statements wrap into view instead of sitting off to the side. It also uses `direction: ltr; unicode-bidi: bidi-override`, so code shows in strict logical order even with RTL letters in strings.
+  - Defense in depth: the worker never raises an action-script card whose `purpose`, `code`, or `worldReason` carries
+    a format character, U+2028/U+2029, or a lone CR. `validateScriptRequest` rejects it with an error the model can
+    fix (script-runner-and-datasets.md §4.1). `reveal()` still covers args, WebMCP fields, and page text.
   - Approval code and args use `pre.code.full`, which has no max height. The whole source is part of the card, so blank-line padding can't push code out of an inner scroll box. On macOS, overlay scrollbars would hide that scroll box.
 - **Key.** The key field is cleared on submit, and the sidebar only ever sees `CredentialState` (spec §13.1).
 - **Untrusted page descriptions.** WebMCP descriptions are labelled "untrusted: written by the page".

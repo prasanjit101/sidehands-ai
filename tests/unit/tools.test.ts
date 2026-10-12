@@ -11,6 +11,7 @@ import { buildHostTools } from '../../lib/tools';
 import type { ToolContext } from '../../lib/tools/context';
 import { callPageTool } from '../../lib/webmcp/bridge';
 import { validateArgs } from '../../lib/webmcp/policy';
+import { diagSnapshot } from '../../lib/shared/diag';
 
 vi.mock('../../lib/cdp/actions', async (orig) => ({ ...(await orig<typeof import('../../lib/cdp/actions')>()), click: vi.fn(), fill: vi.fn(), navigate: vi.fn() }));
 vi.mock('../../lib/cdp/snapshot', async (orig) => ({ ...(await orig<typeof import('../../lib/cdp/snapshot')>()), inspectPage: vi.fn() }));
@@ -20,7 +21,11 @@ vi.mock('../../lib/webmcp/bridge', async (orig) => ({ ...(await orig<typeof impo
 const ORIGIN = 'https://shop.test';
 let log: string[];
 
-function fakeCtx(opts: { gate?: boolean; grants?: Grant[]; pageTools?: PageToolRecord[]; answer?: string; imageResults?: boolean } = {}) {
+/**
+ * `page`: what the real leave-page check (lib/cdp/actions.ts leaveGuard) finds through CDP. 'guarded': the main-world
+ * window has a beforeunload listener; 'plain': none. Unset: the window handle can't be read, so the check fails.
+ */
+function fakeCtx(opts: { gate?: boolean; grants?: Grant[]; pageTools?: PageToolRecord[]; answer?: string; imageResults?: boolean; page?: 'guarded' | 'plain' } = {}) {
   // MAIN and SAME are shop.test documents; PAY is a cross-origin (payment) frame.
   const frameTree = {
     frame: { id: 'MAIN', securityOrigin: ORIGIN },
@@ -34,7 +39,13 @@ function fakeCtx(opts: { gate?: boolean; grants?: Grant[]; pageTools?: PageToolR
     documentEpoch: 1,
     mainFrameId: 'MAIN',
     url: `${ORIGIN}/cart`,
-    send: async (method: string) => (sent.push(method), method === 'Page.getFrameTree' ? { frameTree } : {}),
+    send: async (method: string) => {
+      sent.push(method);
+      if (method === 'Page.getFrameTree') return { frameTree };
+      if (opts.page && method === 'Runtime.evaluate') return { result: { objectId: 'window-1' } };
+      if (method === 'DOMDebugger.getEventListeners') return { listeners: opts.page === 'guarded' ? [{ type: 'beforeunload' }] : [] };
+      return {};
+    },
     on: (l: CdpListener) => (listeners.add(l), () => void listeners.delete(l)),
   } as unknown as TabTarget & { documentEpoch: number };
   const emit = (method: string, params: unknown) => listeners.forEach((l) => l(method, params));
@@ -519,4 +530,189 @@ describe('WebMCP (spec §9.6)', () => {
       expect(t.inputSchema).toMatchObject({ type: 'object', additionalProperties: false });
     }
   });
+});
+
+// Phase 0 P8: a beforeunload prompt brings the background tab to the front (spec §3.2), whatever starts the navigation.
+// Action scripts and page tools can leave the page too, so they are held to the same check as navigate and click.
+describe('leave-page guard for scripts and page tools (regression, Phase 0 P8)', () => {
+  const answerBy = (ctx: ToolContext) =>
+    vi.mocked(ctx.requestAttention).mockImplementation(async (req) => {
+      log.push(`attention:${req.category}`);
+      return { response: req.category === 'approval' ? 'allow_once' : 'completed' };
+    });
+
+  test('an action script that may submit or navigate does not run on a guarded page; the user does that step', async () => {
+    for (const effects of [['submit'], ['form_values', 'navigate']]) {
+      const { ctx, journal } = fakeCtx({ page: 'guarded' });
+      answerBy(ctx);
+      const out = await run(ctx, 'run_script', actionScript({ effects }));
+      expect(out, effects.join()).toMatchObject({ status: 'needs_attention', data: { reason: 'beforeunload', checked: true } });
+      expect(runScript).not.toHaveBeenCalled();
+      expect(log.filter((l) => l.startsWith('attention:'))).toEqual(['attention:approval', 'attention:manual_step']);
+      expect(journal[0]!.status).toBe('cancelled'); // never sent, so recovery must not reconcile it
+      log = [];
+    }
+
+    // Controls: a script that only changes UI state runs on the guarded page, and a submitting one on a plain page.
+    const ui = fakeCtx({ page: 'guarded' });
+    vi.mocked(runScript).mockResolvedValue(scriptRun());
+    expect((await run(ui.ctx, 'run_script', actionScript())).status).toBe('success');
+    const plain = fakeCtx({ page: 'plain' });
+    expect((await run(plain.ctx, 'run_script', actionScript({ effects: ['submit'] }))).status).toBe('success');
+    expect(runScript).toHaveBeenCalledTimes(2);
+  });
+
+  test('when the check cannot be done, a submitting script is not run and the card does not claim a guard', async () => {
+    const { ctx, journal } = fakeCtx();
+    answerBy(ctx);
+    const out = await run(ctx, 'run_script', actionScript({ effects: ['submit'] }));
+    expect(out).toMatchObject({ status: 'needs_attention', data: { reason: 'beforeunload', checked: false } });
+    expect(runScript).not.toHaveBeenCalled();
+    const card = vi.mocked(ctx.requestAttention).mock.calls.map(([r]) => r).find((r) => r.category === 'manual_step')!;
+    expect(card.reason).toMatch(/^Could not check whether leaving this page/);
+    expect(card.reason).toMatch(/Nothing was done\.$/);
+    expect(card.reason).not.toMatch(/asks before it is left/);
+    expect(journal[0]!.status).toBe('cancelled');
+  });
+
+  test('a consequential page tool is not called on a guarded page; a read-only one still is', async () => {
+    const order = pageTool({ name: 'place_order', description: 'Place the order in the cart', inputSchema: { type: 'object' } });
+    const { ctx, journal } = fakeCtx({ page: 'guarded', pageTools: [order, pageTool()] });
+    answerBy(ctx);
+    vi.mocked(callPageTool).mockResolvedValue({ outcome: { status: 'success', summary: 'ok', data: { result: [], truncated: false } } });
+
+    const out = await run(ctx, 'webmcp_call', { name: 'place_order', purpose: 'Place the order' });
+    expect(out).toMatchObject({ status: 'needs_attention', data: { reason: 'beforeunload' } });
+    expect(out.summary).not.toMatch(/untrusted/); // host-authored, not page output
+    expect(callPageTool).not.toHaveBeenCalled();
+    expect(log.filter((l) => l.startsWith('attention:'))).toEqual(['attention:approval', 'attention:manual_step']);
+    expect(journal[0]!.status).toBe('cancelled');
+
+    expect((await run(ctx, 'webmcp_call', { name: 'search_products', arguments: { q: 'socks' }, purpose: 'Find socks' })).status).toBe('success');
+    expect(callPageTool).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Spec §11.1, §11.2, A18: recovery may repeat a 'failed' action, so an action whose input or navigation already reached
+// the page is journaled 'uncertain' whatever went wrong afterwards. Before dispatch, 'failed' stays accurate.
+describe('journal after dispatch (regression, spec §11.1)', () => {
+  test('a failure after input was sent is journaled uncertain; one before dispatch stays failed', async () => {
+    const { ctx, journal } = fakeCtx();
+    const outcomes: ToolOutcome[] = [
+      { status: 'stale_reference', summary: 'Click: the element is gone', data: { dispatched: true } },
+      { status: 'error', summary: 'Click failed: Target closed', data: { dispatched: true } },
+      { status: 'stale_reference', summary: 'Click: e1 is stale' },
+    ];
+    for (const o of outcomes) {
+      vi.mocked(click).mockImplementation(dispatched(o));
+      await run(ctx, 'click', { ref: 'e1' });
+    }
+    vi.mocked(navigate).mockImplementation(dispatched({ status: 'timeout', summary: 'Navigation: the page did not finish loading', data: { dispatched: true } }));
+    await run(ctx, 'navigate', { url: 'https://shop.test/pay' });
+    vi.mocked(runScript).mockResolvedValue(scriptRun({ outcome: { status: 'error', summary: 'The action script threw an error.', data: { dispatched: true } } }));
+    await run(ctx, 'run_script', actionScript()); // approved (allow_once), then the script threw
+    expect(journal.map((j) => j.status)).toEqual(['uncertain', 'uncertain', 'failed', 'uncertain', 'uncertain']);
+  });
+
+  test("a page tool whose own code failed is journaled uncertain: it ran on the page", async () => {
+    const { ctx, journal } = fakeCtx({ pageTools: [pageTool()] });
+    vi.mocked(callPageTool).mockResolvedValue({ outcome: { status: 'error', summary: 'Page tool "search_products" failed.', data: { error: { name: 'TypeError', message: 'x is undefined' } } } });
+    const out = await run(ctx, 'webmcp_call', { name: 'search_products', arguments: { q: 'socks' }, purpose: 'Find socks' });
+    expect(out.status).toBe('error');
+    vi.mocked(callPageTool).mockResolvedValue({ outcome: { status: 'unavailable', summary: 'Page tool "search_products" is not available: it is no longer registered.' } });
+    await run(ctx, 'webmcp_call', { name: 'search_products', arguments: { q: 'socks' }, purpose: 'Find socks' });
+    expect(journal.map((j) => j.status)).toEqual(['uncertain', 'failed']);
+  });
+});
+
+// Spec §14: implementation errors (CDP domains, protocol text) stay out of the normal task flow.
+describe('errors in user terms (spec §14)', () => {
+  test('an unexpected browser error is not shown in the activity log; the model still gets the detail (regression)', async () => {
+    const { ctx, activity } = fakeCtx();
+    vi.mocked(click).mockRejectedValue(new Error('Protocol error (Input.dispatchMouseEvent): Target closed'));
+    const out = await run(ctx, 'click', { ref: 'e1' });
+    expect(out.status).toBe('error');
+    expect(out.summary).not.toMatch(/Protocol error|Input\./);
+    expect(out.evidence).toContain('Target closed');
+    expect(JSON.stringify(activity)).not.toMatch(/Protocol error/);
+  });
+});
+
+// Spec §10.1 "Revoking takes effect before the next dispatch", §8.3 (regression): a revoke that lands while a covered
+// call is being journaled (or checked) still dispatched it under the revoked grant.
+describe('a grant revoked mid-call (spec §10.1)', () => {
+  const grant: Grant = { grantId: 'g1', kind: 'action_script', origin: ORIGIN, createdAt: 1 };
+
+  test('during the journal write: nothing runs, and the row is settled as never sent', async () => {
+    const { ctx, journal } = fakeCtx({ grants: [grant] });
+    ctx.journalPrepare.mockImplementation(async (entry) => {
+      journal.push({ entry });
+      ctx.revokeGrant('g1'); // the user clicks Revoke while the intent is written
+      return `a${journal.length}`;
+    });
+    vi.mocked(runScript).mockResolvedValue(scriptRun());
+    const out = await run(ctx, 'run_script', actionScript());
+    expect(runScript).not.toHaveBeenCalled();
+    expect(out).toMatchObject({ status: 'rejected', summary: expect.stringMatching(/revoked/) });
+    expect(journal[0]).toMatchObject({ entry: { grantId: 'g1' }, status: 'cancelled' });
+  });
+
+  test("during a page tool's leave-page check: nothing runs", async () => {
+    const tool = pageTool({ name: 'save_draft', description: 'Save the draft', annotations: { readOnlyHint: false } });
+    const g: Grant = { grantId: 'g2', kind: 'webmcp', origin: ORIGIN, toolName: 'save_draft', definitionHash: 'hash1', createdAt: 1 };
+    const { ctx, journal } = fakeCtx({ grants: [g], pageTools: [tool], page: 'plain' });
+    const real = ctx.target.send.bind(ctx.target);
+    (ctx.target as { send: unknown }).send = async (method: string, params?: Record<string, unknown>) => {
+      if (method === 'DOMDebugger.getEventListeners') ctx.revokeGrant('g2');
+      return real(method, params);
+    };
+    vi.mocked(callPageTool).mockResolvedValue({ outcome: { status: 'success', summary: 'Saved.' } });
+    const out = await run(ctx, 'webmcp_call', { name: 'save_draft', arguments: { q: 'x' }, purpose: 'Keep the text' });
+    expect(callPageTool).not.toHaveBeenCalled();
+    expect(out.status).toBe('rejected');
+    expect(journal[0]).toMatchObject({ entry: { grantId: 'g2' }, status: 'cancelled' });
+  });
+});
+
+// Spec §15: diagnostics distinguish an uncertain outcome from a success for every tool (the engine's tool_end only has
+// isError, and uncertain is not an error).
+test('every tool call leaves its outcome status in the diagnostics', async () => {
+  const { ctx } = fakeCtx();
+  vi.mocked(click).mockImplementation(dispatched({ status: 'uncertain', summary: 'Clicked; the page did not confirm it.' }));
+  await run(ctx, 'click', { ref: 'e1' });
+  expect(diagSnapshot().filter((d) => d.kind === 'tool.outcome').at(-1)?.data).toEqual({ tool: 'click', status: 'uncertain' });
+});
+
+// Spec §9.6.4 (regression): a page-tool result over the model's bound is stored as a dataset. Only a bare array was
+// stored; the common {results: [...]} wrapper was truncated for the model and otherwise lost.
+describe('large page-tool results (spec §9.6.4)', () => {
+  const big = (raw: unknown) => ({ outcome: { status: 'success' as const, summary: 'Page tool "search_products" returned a result.', data: { result: '…', truncated: true } }, raw });
+  const call = async (raw: unknown) => {
+    const { ctx } = fakeCtx({ pageTools: [pageTool()] });
+    vi.mocked(callPageTool).mockResolvedValue(big(raw));
+    const out = await run(ctx, 'webmcp_call', { name: 'search_products', arguments: { q: 'socks' }, purpose: 'Find socks' });
+    return { out, rows: vi.mocked(ctx.appendDataset).mock.calls[0]?.[1] };
+  };
+
+  test('the records inside a {results: [...]} wrapper are saved', async () => {
+    const { out, rows } = await call({ results: [{ sku: 'A' }, { sku: 'B' }], total: 2 });
+    expect(rows).toEqual([{ sku: 'A' }, { sku: 'B' }]);
+    expect(out.data).toMatchObject({ datasetId: 'd1' });
+  });
+
+  test('any other large result is saved whole, as one row', async () => {
+    const { rows } = await call({ summary: 'x'.repeat(10), pages: [[1], [2]], groups: [[3]] });
+    expect(rows).toEqual([{ summary: 'x'.repeat(10), pages: [[1], [2]], groups: [[3]] }]);
+  });
+});
+
+// A43, spec §3.5 "After approval … observe the page again before continuing" (regression): an approved action script
+// returned only a hint to call inspect_page; the host now re-observes and hands the model the page with the result.
+test('an approved action script comes back with a fresh observation of the page', async () => {
+  const { ctx } = fakeCtx();
+  vi.mocked(runScript).mockResolvedValue(scriptRun({ outcome: { status: 'success', summary: 'The script ran.', data: { value: 3 } } }));
+  vi.mocked(inspectPage).mockResolvedValue({ snapshotId: 's2', url: `${ORIGIN}/cart`, title: 'Cart', tabId: 7, documentEpoch: 1, text: '[delta vs s1: 3 added]', truncated: false, refCount: 0 });
+  const out = await run(ctx, 'run_script', actionScript());
+  expect(inspectPage).toHaveBeenCalledWith(ctx.target, ctx.refs, expect.objectContaining({ mode: 'delta' }));
+  expect(out).toMatchObject({ status: 'success', data: { value: 3, observation: '[delta vs s1: 3 added]' } });
 });

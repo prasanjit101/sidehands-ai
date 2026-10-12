@@ -21,6 +21,7 @@ This document supersedes `cdp.md`, which describes the module before the review 
 | §6.4 `chrome.debugger` transport, explicit target, never the active tab | driver |
 | §8.1 document epoch invalidates refs | driver epoch, `RefRegistry.sync()` |
 | §8.3, A05, A21 nothing dispatched after Stop; Stop stays effective | signal checks before every dispatch point; bounded renderer calls |
+| §4.1, §10 no dispatch while the run waits for the user | `held(t, signal)` (Stop or `t.dispatchOpen()` false) as the last check before every dispatch point |
 | §9 tool contracts, argument validation independent of the model | every exported action |
 | §9.1 bounded snapshot, refs, interactive filter, delta, no secrets | `inspectPage`, `renderTree`, `defang`, secret checks |
 | §9.2 resolve, revalidate, dispatch, observe, verified outcome | `withRef` and each action |
@@ -36,7 +37,10 @@ This document supersedes `cdp.md`, which describes the module before the review 
 
 ```ts
 // driver.ts
-export function attachTabTarget(tabId: number, onSignal: (s: TargetSignal) => void): Promise<TabTarget>;
+// dispatchOpen: the run's dispatch fence, exposed as TabTarget.dispatchOpen (set by the session controller)
+export function attachTabTarget(tabId: number, onSignal: (s: TargetSignal) => void, dispatchOpen?: () => boolean): Promise<TabTarget>;
+// target.ts
+export function held(t: CdpTarget, signal: AbortSignal): boolean;   // signal.aborted || t.dispatchOpen?.() === false
 export function frameSession(t: object, frameId: string): string | undefined;   // OOPIF child session for a frame
 
 // snapshot.ts
@@ -106,6 +110,12 @@ The tools layer owns the run fence (spec §8.3): it checks the generation before
 - An aborted signal dispatches nothing.
 - An abort during a pre-dispatch wait returns `cancelled` at once.
 - Once input was dispatched, the action finishes observing and reports what happened.
+- **`data.dispatched: true`** is on every non-success outcome reached after something that may change the page was
+  sent (spec §11.1, A18): the mouse press of a click (also for `select_option` on an ARIA option and `set_checked`),
+  the `fill` prep step (it clears the field in replace mode), the native `select_option` change (cleared again when the
+  page function reports nothing changed), any key event of `press_key`, `Page.navigate`, and the `navigate_history`
+  send. The tools layer then journals `uncertain`, never `failed`, which recovery could take as safe to repeat. Hover
+  and scroll never set it (safe to repeat), and a pointer move alone does not count.
 
 When an outcome is `needs_attention`, pause the run. If `data.popupUrl` is present, use the attention category `popup`.
 If the summary names a dialog, use `dialog`. Otherwise use `foreground`.
@@ -118,7 +128,8 @@ If the summary names a dialog, use `dialog`. Otherwise use `foreground`.
   timeout), so whether a prompt would show is unknown, and the card must not claim one.
 - settle the journal entry as `cancelled` ("cancelled before it was sent"), not `uncertain`.
 - run `leaveGuard(t, signal, failClosed, what)` before any other dispatch that can leave the page: an action script
-  whose effects include `navigate` or `submit`, and a WebMCP call. Then map its outcome the same way.
+  whose effects include `navigate` or `submit` (fail closed), and a WebMCP call with any risk signal (fail open). Then
+  map its outcome the same way. Done in `lib/tools/index.ts` (tools.md).
 
 Journal retry classes (spec §11.1):
 
@@ -138,8 +149,9 @@ Attaches to one tab are **queued per tab**. Each attach waits for the previous o
    can only be a stale attachment of this extension, for example from before a worker restart, because the queue rules
    out a live or pending driver of this worker. Another extension's attachment can't be detached, so the retry fails
    with that extension's error.
-4. `Page.enable`, `Runtime.enable`, `DOM.enable`, `Log.enable`, then `Page.setLifecycleEventsEnabled`,
-   `Emulation.setFocusEmulationEnabled({enabled:true})`, and a best-effort `Page.setWebLifecycleState({state:'active'})`.
+4. `Page.enable`, `Runtime.enable`, `DOM.enable`, `Log.enable`, then `Page.setLifecycleEventsEnabled`, a best-effort
+   `Page.setInterceptFileChooserDialog({enabled:true})` (below), `Emulation.setFocusEmulationEnabled({enabled:true})`,
+   and a best-effort `Page.setWebLifecycleState({state:'active'})`.
 5. `Page.getFrameTree` gives the initial `mainFrameId` and `url`. The URL includes the fragment.
 6. Best effort: `Target.setAutoAttach({autoAttach:true, waitForDebuggerOnStart:false, flatten:true, filter:[{type:'iframe'}]})`.
 
@@ -167,6 +179,24 @@ OOPIF's root frame id equals its target id.
 | `Page.navigatedWithinDocument` for the main frame | `url` updated, epoch unchanged, signal `navigated {sameDocument:true}` |
 | subframes, child sessions, other tabs | nothing |
 
+Epochs are per tab across attachments, never per attachment: every attach starts one past the tab's last epoch in this
+worker (`lastEpoch`). The controller detaches while idle and re-attaches for the next turn, and navigations in between
+are never observed, so an epoch from an earlier attachment must never match again: a start-snapshot page tool or a ref
+bound to it would otherwise pass its epoch check on another document (spec §8.1, §9.6.3).
+
+### Popups and file choosers (spec §3.2, §9.4, A17)
+
+- **`Page.windowOpen`** (any session of the tab, OOPIFs included) with `userGesture: true` signals
+  `{ type: 'popup', url }`, whenever it happens: a `setTimeout` or `fetch` callback after the agent's click is outside
+  the click's own watch window (J13). Phase 0 P8: a child tab's `tabs.openerTabId` is whichever tab was active, so this
+  is the only reliable signal. Without a gesture Chrome blocks the popup, but the event still fires (probed:
+  `userGesture: false`, no tab opens), so those are not signalled. A site allowed to open popups without a gesture is
+  the ceiling.
+- **File choosers** are intercepted (`Page.setInterceptFileChooserDialog`), so a script calling `input.click()` from
+  a handler shows nothing and takes no foreground. `Page.fileChooserOpened` signals `{ type: 'file_chooser' }` once and
+  turns interception off for the rest of the attachment, so the user's own upload on the tab works; the next turn's
+  re-attach turns it on again. Main session only (`ponytail:`); a chooser from an OOPIF is not intercepted.
+
 `userInitiated` is a heuristic (`ponytail:`). A navigation counts as agent- or page-caused in either case:
 
 - it follows `Page.frameRequestedNavigation` (main frame, `currentTab`) within 30 s, or
@@ -192,6 +222,11 @@ for `navigationType: 'other'` (history traversal).
 ## Snapshot (`snapshot.ts`)
 
 ### Format (spec §9.1)
+
+A `<form>` with a declarative WebMCP tool (`toolname`, `tooldescription`) shows it on its own line, e.g.
+`- form [ref=e1] (webmcp tool "subscribe_newsletter": Subscribe an email address to the store newsletter.)`, defanged
+and bounded (64/200 characters), from `DOM.describeNode` of each form node (at most 50). With WebMCP unavailable this
+is the only place the agent sees them (spec §9.6.1); it fills the form with the DOM tools.
 
 ```
 [page] url: https://shop.test/login | title: "Shop – Sign in" | tab: 7 | epoch: 1 | snapshot: s1 | mode: full
@@ -315,7 +350,7 @@ Every await on the page is bounded:
 | `Accessibility.getFullAXTree` | 10 s | `inspectPage` throws `PageTimeout` |
 | other snapshot calls | 5 s | values stay hidden, a frame becomes `[not inspectable]`, or the call throws `PageTimeout` |
 | each `wait_for` check | min(2 s, max(time left, 250 ms)), raced with the signal | the check counts as "page did not respond" |
-| leave-page guard check (`Runtime.evaluate` + `DOMDebugger.getEventListeners` + `onbeforeunload`), raced with the signal | 2 s | navigate/history: `needs_attention` with `data.checked: false` (fail closed); click/Enter/Space: proceed |
+| leave-page guard check (`Runtime.evaluate` + `DOMDebugger.getEventListeners` + `onbeforeunload`), raced with the signal | 2 s | navigate/history: `needs_attention` with `data.checked: false` (fail closed); a leaving click/Enter/Space: the same |
 | `press_key` focused-element check (no ref), raced with the signal | 2 s | proceed (a popup is still detected afterwards) |
 | `Page.navigate` / reload / history, then load | 30 s | `timeout` |
 | `Page.captureScreenshot` | 5 s | `unsupported` |
@@ -335,7 +370,10 @@ Every await on the page is bounded:
 | `invalid_input` | Bad arguments. |
 | `rejected` | Shortcut policy, a history entry that isn't http(s), or a reload of a form-submission page. |
 | `unsupported` | No capture of this tab, or the URL starts a download. |
-| `error` | Detached debugger, page exception, or another CDP failure. |
+| `error` | Detached debugger, page exception, or another CDP failure. The summary is "<Action> failed unexpectedly"; the browser's text is in `evidence` (defanged) for the model, never in the activity log (spec §14). |
+
+Any non-`success` status above can carry `data.dispatched: true` when it was reached after input or navigation was
+sent (see "Wiring" above).
 
 ### `click` and `hover` (A01, A02, A50)
 
@@ -349,6 +387,7 @@ Every await on the page is bounded:
 5. Click-only refusals, so nothing escapes the tab or opens native UI that takes focus (spec §3.2, §9.4):
    - a native `<select>`: use `select_option`
    - a file, color, date, or time input: file uploads need the user; the rest use `fill`
+   - a `<label>` (or anything inside one) whose control is a file input: it opens the chooser too
    - a **link** whose effective target opens a new tab. The effective target is the link's own `target`, or else the
      first `<base target>`. It must be `_self`, `_top`, `_parent`, empty, or the name of an iframe in this document.
      The hint is `navigate {"url": …}`.
@@ -361,7 +400,8 @@ Every await on the page is bounded:
    `#fragment` of this one, not `javascript:`) or a submit button/input of a form, **whose scope is `top`**. Only then
    does the guard check run (see [Leave-page guard](#leave-page-guard-phase-0-p8)). A guard returns `needs_attention`
    with nothing dispatched. A `frame`-scoped navigation skips the check, because the top document's `beforeunload` does
-   not fire for it. If the check itself fails, the click proceeds.
+   not fire for it. If the check itself fails, nothing is sent either (`checked: false`): a page could make the check
+   fail on purpose (security review).
 7. `Input.dispatchMouseEvent`: `mouseMoved`, `mousePressed`, `mouseReleased` (left button, clickCount 1) on the tab
    session, which routes to OOPIFs by position. `hover` sends only `mouseMoved`.
    - **Abort check after `mouseMoved`:** a Stop during the (up to 5 s) move ack returns `cancelled` with nothing
@@ -421,7 +461,7 @@ Every await on the page is bounded:
      - `new`: `not_interactable`, and nothing is focused or sent. The hint is `navigate {"url": …}` for a link, to
        press without modifiers when only the modifiers made it `new`, or else to ask the user.
      - `top` (and not a same-document `#fragment` link): the leave-page guard check runs. A guard returns
-       `needs_attention` with no key sent. A failed check proceeds.
+       `needs_attention` with no key sent. So does a failed check (`checked: false`).
      - `frame` or nothing: pressed normally.
   2. Optionally `DOM.focus(ref)`.
   3. A `rawKeyDown` for each modifier.
@@ -526,8 +566,8 @@ check whether leaving this page would show a leave-page prompt…".
 | Caller | When it checks | Check fails (error, timeout) |
 | --- | --- | --- |
 | `navigate`, `navigate_history` back/forward/reload | always, before dispatch | fail closed: `checked: false` |
-| `click`, `select_option` (ARIA option), `set_checked` | the hit test says the click leaves the top-level document | proceed with the click |
-| `press_key` Enter/Space | `KEY_NAV_FN` says the key leaves the top-level document | proceed with the key |
+| `click`, `select_option` (ARIA option), `set_checked` | the hit test says the click leaves the top-level document | fail closed: `needs_attention`, `checked: false`, no input |
+| `press_key` Enter/Space | `KEY_NAV_FN` says the key leaves the top-level document | fail closed: `needs_attention`, `checked: false`, no key |
 | other dispatchers via exported `leaveGuard` (tools layer) | caller's choice: action scripts declaring `navigate`/`submit`, WebMCP calls | caller's choice of `failClosed` |
 
 ### `read_console` and `capture_page`
@@ -574,7 +614,7 @@ check whether leaving this page would show a leave-page prompt…".
 | Pointer actions reach one cross-process level only; nested OOPIFs are `not_interactable` | Chain `DOM.getFrameOwner` offsets through each parent session |
 | Page functions run in the page's main world; a hostile page can lie about hit tests or `innerText` | Run them in a dedicated isolated world like the script runner |
 | `wait_for` text and whole-page `extract` read the main frame only | Use a ref inside the frame, or iterate frames |
-| New-tab check: frames named in other documents of the tab count as new tabs; `window.open` from a click handler is only detected afterwards (`needs_attention`) | Search the whole frame tree for named targets |
+| New-tab check: frames named in other documents of the tab count as new tabs; `window.open` from a click handler is only detected afterwards (`needs_attention`, and the driver's `popup` signal for one that comes later), by which time Chrome has made the new tab active. The run pauses, but the foreground is already lost (spec §3.2 residual) | Search the whole frame tree for named targets; nothing can stop a page's own `window.open` without blocking popups for the user |
 | Reload refuses every `form_submit` entry, including GET forms (`NavigationEntry` has no method field) | `navigate` to the current URL instead |
 | Scroll's inner-region fallback only finds the scroller under the viewport center | The model passes the region's ref |
 | `scrollBy` doesn't drive wheel-only virtualized lists | Fall back to `Input.dispatchMouseEvent` `mouseWheel` |
@@ -589,6 +629,7 @@ check whether leaving this page would show a leave-page prompt…".
 | A `_top` link inside an iframe is compared for `#fragment` sameness against the iframe's URL, not the top's | Read the top URL from the target |
 | A fragment-only `navigate` or a same-document (pushState) history entry fires no `beforeunload` but is still checked and paused on a guarded page | Skip the check when only the fragment changes |
 | `run_script` action mode and WebMCP calls are guarded only if the tools layer calls the exported `leaveGuard` before dispatch | Wire it in `lib/tools/index.ts` (see the integration obligations) |
+| The dispatch fence (`held`) is checked once, just before a dispatch starts. A pause that begins during the dispatch itself (between a mouse press and its release, between key events, during `Page.navigate`) does not cut it short, and a held action returns `cancelled` instead of waiting for the pause to end | None needed: cutting an input sequence would leave a button or key down; the model re-observes after a `cancelled` |
 
 ## Phase 0: what real Chrome must confirm
 
@@ -629,6 +670,10 @@ pnpm exec vitest run tests/unit/driver.test.ts tests/unit/snapshot.test.ts tests
   - Alert auto-accept versus confirm waiting, and a single answer.
   - Infobar cancel gives `detached`; sends reject afterwards and later events are ignored.
   - Idempotent detach and same-tab replacement.
+  - **A re-attach never reuses an epoch** (regression, spec §8.1, §9.6.3).
+  - **`Page.windowOpen` with a gesture, from any session of the tab, signals `popup`; a blocked one does not**
+    (regression, A17).
+  - **File choosers are intercepted from attach on, signalled once, and interception ends for the user** (spec §3.2).
   - **Overlapping attaches leave one driver** (regression).
   - OOPIF routing, and unknown sessions refused.
   - Console ring bounds.
@@ -640,6 +685,8 @@ pnpm exec vitest run tests/unit/driver.test.ts tests/unit/snapshot.test.ts tests
   - **Forged `[ref=…]` in names, text, values, and the URL** (regression).
   - **Non-numeric `maxChars`** (regression).
   - **An AX tree that never answers rejects with `PageTimeout`** (regression).
+  - **A declarative WebMCP form shows `(webmcp tool "name": description)` on its line, defanged** (regression, spec
+    §9.6.1).
   - `renderTree` line cap, owned listbox, `diffLines`, `isSecretField`.
 - **`cdp-actions.test.ts`:** against a recording fake target.
   - The click lands at the center, on the tab session.
@@ -647,6 +694,7 @@ pnpm exec vitest run tests/unit/driver.test.ts tests/unit/snapshot.test.ts tests
   - **Stop during the pointer move presses nothing** (regression).
   - **A confirm or a new tab after a click gives `needs_attention` with `popupUrl`** (regression).
   - **Stop during a hanging resolve gives `cancelled` with no input** (regression).
+  - A ref in a frame that navigated, or whose OOPIF child session is gone, is `stale_reference` with no input (A12).
   - `fill` uses `insertText`.
   - Clipboard shortcuts send nothing.
   - Non-http(s) navigation and history entries send nothing.
@@ -657,8 +705,8 @@ pnpm exec vitest run tests/unit/driver.test.ts tests/unit/snapshot.test.ts tests
   - **Leave-page guard (Phase 0 P8)** (regression): navigate and back/forward/reload on a guarded page send nothing and
     return `needs_attention` with `data.reason: 'beforeunload'`; the check uses a main-world `window` handle and
     releases it; `onbeforeunload` alone counts; a failing check fails closed for navigation and a hanging one ends on
-    Stop; a leaving click sends no input, a non-leaving click is still sent, and a leaving click proceeds when the
-    check fails; Enter in a form field or on a link to another page is held back, while Enter on a `#fragment` link,
+    Stop; a leaving click sends no input, a non-leaving click is still sent, and a leaving click or Enter sends nothing
+    when the check fails; Enter in a form field or on a link to another page is held back, while Enter on a `#fragment` link,
     in a textarea, or in a field without a form is pressed. Space on a submit button is held back, and Space in a text
     field is typed. A link inside an iframe is pressed and clicked despite the top page's guard, while a `_top` link
     there is held back. A failed check reports `checked: false`. The hint never says to call `request_user_input`.
@@ -667,6 +715,16 @@ pnpm exec vitest run tests/unit/driver.test.ts tests/unit/snapshot.test.ts tests
     focused only), or under `<base target=_blank>`, is refused with a navigate hint. So are Enter or Space submitting
     into a `target=_blank` form and Enter through a default button with `formtarget=_blank`. Shift/Control/Meta+Enter
     on any link (even `#fragment`) or form field is refused too. Shift+Enter in a textarea is pressed.
+  - **A pause that begins during the pre-dispatch checks sends nothing** (regression, spec §10): with
+    `dispatchOpen()` turning false while the ref resolves, click, fill, select, and press_key return `cancelled` with
+    no input, focus, scroll, or page function after it; while the leave-page check runs, a leaving click, Enter on a
+    link, navigate, and back/forward/reload send nothing; during the pointer move, the click is not pressed. Without a
+    pause the click is sent as usual.
+  - **`data.dispatched` after sending** (regression, spec §11.1): a click whose release fails after the press, and a
+    key press whose keyUp fails, are marked; a click that fails on the pointer move, and a select whose page function
+    reports no change, are not. A navigation that returns
+    `errorText` and a reload that lands on a browser error page are marked; a history action refused before sending
+    is not.
 - **`cdp-page-functions.test.ts`:** runs the real page-side function strings against small DOM stand-ins, through the
   public API.
   - **Secret detection for password, cc-number, api_key, and token-id fields in `fill` and `extract`.** It catches a
@@ -674,6 +732,7 @@ pnpm exec vitest run tests/unit/driver.test.ts tests/unit/snapshot.test.ts tests
   - **`maxlength` isn't bypassed by the setter fallback**, and the fallback still fixes swallowed typing.
   - **`<base target=_blank>` links and new-tab form submits are refused**, while same-tab and named-iframe targets
     are clicked.
+  - **A label for a file input (by `for` or by wrapping) is refused** like the input (regression, spec §3.2).
   - **Inner-region scroll**, and no "end of content" claim when nothing scrolls.
 - **`cdp-helpers.test.ts`:** key definitions; the shortcut policy, including the **Shift/Alt holes** (regression);
   URL validation; redaction; visible-center geometry.
@@ -698,9 +757,11 @@ not part of this module.
 | Click presses after Stop during the move | Fixed: abort check after the move ack (and before the key after modifiers) |
 | Concurrent attaches hijack each other | Fixed: per-tab attach queue |
 | Secret tests never ran page code | Fixed: `cdp-page-functions.test.ts` runs the real page functions |
-| Phase 0 P8: a `beforeunload` prompt activates the background tab (focus steal, spec §3.2) on any navigation | Fixed: leave-page guard check before navigate/history (fail closed) and before leaving clicks and Enter (fail open); `needs_attention` with `data.reason: 'beforeunload'` |
+| Failures after input or navigation was sent (a stale node after the press, a timed-out or error-page reload) were journaled `failed`, which recovery could repeat (spec §11.1, A18) | Fixed: `data.dispatched: true` on those outcomes (`afterSend`); the tools layer settles them `uncertain` |
+| Phase 0 P8: a `beforeunload` prompt activates the background tab (focus steal, spec §3.2) on any navigation | Fixed: leave-page guard check before navigate/history (fail closed) and before leaving clicks and Enter/Space (fail closed too, since a page can make the check fail on purpose; security review); `needs_attention` with `data.reason: 'beforeunload'` |
 | `press_key` Enter on a new-tab link or form, or Shift/Ctrl/Meta+Enter, gets past click's new-tab refusal and takes focus | Fixed: `KEY_NAV_FN` resolves the effective target (shared `PAGE_NAV_SCOPE`), treats modifiers as a new tab, and refuses before any input; Space on a submit button is covered too |
 | Frame-local navigations were checked against the top page's guard (false pause) | Fixed: `top`/`frame` scope; only `top` is checked |
 | The fail-closed check was indistinguishable from a found guard | Fixed: `data.checked: false` and its own summary; the card wording is the tools layer's |
 | The guard hint told the model to call `request_user_input`, which the tools layer already does | Fixed: the hint says the run pauses and not to ask again |
-| Action scripts and WebMCP calls skip the guard | `leaveGuard` exported; the call sites are in `lib/tools/index.ts` (open) |
+| Action scripts and WebMCP calls skip the guard | `leaveGuard` exported; the call sites are in `lib/tools/index.ts` (done there) |
+| A pause (dialog, popup, user navigation, sidebar close) that began during an action's own awaits (ref resolution, leave-page check, pointer move) did not stop the dispatch; the tools layer's gate runs only before the action starts (spec §10) | Fixed: the controller passes its gate condition to `attachTabTarget` as `dispatchOpen`; every action checks `held(t, signal)` as its last step before dispatch and returns `cancelled` |

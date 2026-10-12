@@ -186,7 +186,8 @@ export type ActivityEntry =
       script?: { mode: 'extract' | 'action'; purpose: string; code: string; world?: 'isolated' | 'page' };
       datasetId?: string;
     })
-  | (ActivityBase & { kind: 'status'; text: string })
+  /** `reconciled`: the user answered a recovery card; recovery treats every action before it as settled (spec §11.2). */
+  | (ActivityBase & { kind: 'status'; text: string; reconciled?: boolean })
   | (ActivityBase & { kind: 'error'; text: string; action?: string })
   | (ActivityBase & { kind: 'result'; text: string; evidence?: string });
 
@@ -203,6 +204,8 @@ export interface DatasetRecord {
   rows: Record<string, unknown>[];
   truncated: boolean;
   dedupeKey?: string;
+  /** Batches were added during a turn that has not ended cleanly yet; left set when Stop, a failure, or worker loss ended it. */
+  incomplete?: boolean;
 }
 
 export interface DatasetSummary {
@@ -211,6 +214,8 @@ export interface DatasetSummary {
   rowCount: number;
   fields: string[];
   truncated: boolean;
+  /** The job that filled it was interrupted, or is still running (spec §9.5.5 partial completion). */
+  incomplete: boolean;
   batches: number;
   updatedAt: number;
 }
@@ -244,6 +249,8 @@ export interface SessionRecord {
   usage: { modelRequests: number; actions: number; inputTokens: number; outputTokens: number };
   createdAt: number;
   updatedAt: number;
+  /** When an earlier session was opened in its current tab (open_session); the tab shows its latest bound session. */
+  boundAt?: number;
 }
 
 export type CredentialState = 'not_set' | 'locked' | 'set';

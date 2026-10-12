@@ -17,7 +17,7 @@ import { attachTabTarget } from '../cdp/driver';
 import { inspectPage, RefRegistry } from '../cdp/snapshot';
 import type { TabTarget, TargetSignal } from '../cdp/target';
 import { vault } from '../credentials/vault';
-import { inferFields, mergeRows, toCsv, toJson } from '../data/export';
+import { FIELDS_MAX, inferFields, mergeRows, toCsv, toJson } from '../data/export';
 import { fxEngine } from '../engine/fx';
 import { createGatewayFetch } from '../engine/gateway-fetch';
 import type { AgentEngine, EngineConversation, EngineEvent, EngineTurn, EngineTurnResult } from '../engine/types';
@@ -42,7 +42,7 @@ import { buildHostTools } from '../tools/index';
 import { detectWebMcp, listPageTools, type ListedPageTool } from '../webmcp/bridge';
 import { grantsAfterOriginChange } from './grants';
 import { classifyDisconnect, closeAction, DISCONNECT_SKEW_MS, type LifecycleInput } from './lifecycle';
-import { buildRecoverySummary } from './recovery';
+import { actionLine, buildRecoverySummary, unfinishedActions } from './recovery';
 import { acceptsMessage, canResume, isActive, transition, type SessionEvent } from './state';
 import { getBrowserSessionId, prefs, store } from './store';
 
@@ -106,14 +106,21 @@ function buildCommand(m: Record<string, unknown>, id: string): PanelCommand | nu
         ? { id, type: 'start', tabId: m.tabId, task: m.task, modelId: m.modelId }
         : null;
     case 'message':
-      return sessionId && isText(m.text) ? { id, type: 'message', sessionId, text: m.text } : null;
+      return sessionId && isInt(m.generation) && isText(m.text) ? { id, type: 'message', sessionId, generation: m.generation, text: m.text } : null;
     case 'stop':
     case 'resume':
     case 'close':
-      return sessionId ? { id, type: m.type, sessionId } : null;
+      return sessionId && isInt(m.generation) ? { id, type: m.type, sessionId, generation: m.generation } : null;
     case 'new_session':
-    case 'clear_history':
       return isInt(m.tabId) ? { id, type: m.type, tabId: m.tabId } : null;
+    case 'clear_history':
+      return isInt(m.tabId) && (m.all === undefined || typeof m.all === 'boolean')
+        ? { id, type: 'clear_history', tabId: m.tabId, ...(m.all === true && { all: true }) }
+        : null;
+    case 'open_session':
+      return isInt(m.tabId) && sessionId ? { id, type: 'open_session', tabId: m.tabId, sessionId } : null;
+    case 'delete_session':
+      return sessionId ? { id, type: 'delete_session', sessionId } : null;
     case 'respond': {
       const text = m.text == null ? undefined : typeof m.text === 'string' && m.text.length <= TEXT_MAX ? m.text : null;
       if (!sessionId || !isStr(m.requestId, ID_MAX) || !isInt(m.generation) || !RESPONSES.has(m.response) || text === null) return null;
@@ -253,20 +260,33 @@ interface Run {
   journal: Map<string, ActionRecord>;
   datasets: Map<string, string>;
   datasetChain: Promise<unknown>;
+  /** Datasets this turn added to; marked incomplete until the turn ends cleanly (spec §9.5.5 partial completion). */
+  turnDatasets: Set<string>;
   /** User messages no turn could take as steering: folded into the next turn start, else a follow-up when it settles. */
   queued: string[];
-  /** Host steering notes, so they aren't shown as user messages. */
-  internal: Set<string>;
+  /**
+   * Steering the turn accepted that no model request has carried yet (spec §3.6): shown already; a follow-up if the turn
+   * ends without it, "not delivered" if the run ends. Cleared when a model request starts (gatewayFetch()).
+   */
+  steered: string[];
   /** Checkpoint + detach after a settled turn; the next turn waits for it. */
   idle: Promise<void>;
+  /** Pending page-tool rediscovery after a document change or a re-attach. */
+  rediscover?: ReturnType<typeof setTimeout>;
 }
 
 const HISTORY_MAX = 500;
+/** Earlier sessions listed in the sidebar, most recent first. */
+const EARLIER_SHOWN = 20;
 /** Recent activity scanned for the latest finish when building a recovery summary (spec §11.2). */
 const RECOVERY_SCAN = 1_000;
+/** Unconfirmed actions listed one per line on the recovery card; older ones are counted. */
+const RECOVERY_CARD_ACTIONS = 5;
 const STATE_DEBOUNCE_MS = 50;
 const ASSISTANT_TEXT_MAX = 100_000;
 const STOP_GRACE_MS = 15_000;
+/** Pages register their tools as they load: rediscovery waits this long after the last document change. */
+const REDISCOVER_MS = 500;
 const REPLAN_NOTE =
   'Host note: several tool calls in a row failed. Call inspect_page, rethink the approach, and use request_user_input if you are stuck.';
 const USER_NAV_NOTE =
@@ -326,7 +346,8 @@ export class SessionController {
   private readonly history: LifecycleInput[] = [];
   private readonly chains = new Map<number, Promise<void>>();
   private readonly pendingActivity = new Map<string, ActivityEntry>();
-  private readonly badges = new Map<number, string>();
+  /** Last badge text set; null until the first, so a new worker clears whatever the lost one left. */
+  private badgeText: string | null = null;
   private activityTimer: ReturnType<typeof setTimeout> | undefined;
   private stateTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -367,7 +388,6 @@ export class SessionController {
   onTabRemoved(tabId: number, windowClosing: boolean): void {
     this.record({ kind: 'tab_removed', tabId, windowClosing, at: Date.now() });
     this.later(() => {
-      this.badges.delete(tabId);
       for (const s of this.sessions.values()) {
         if (s.ownerTabId !== tabId || s.browserSessionId !== this.bsid) continue;
         // Closing the task tab stops its task, even in the background (spec §3.4, A06); other tabs: nothing (A07).
@@ -387,8 +407,11 @@ export class SessionController {
       for (const s of this.sessions.values()) {
         if (s.ownerTabId !== removedTabId || s.browserSessionId !== this.bsid) continue;
         // Same page under a new tab id (prerender/instant): the session follows it, the debugger target is lost.
-        // ponytail: the new tab has no tab-specific panel options until the user clicks the action again.
         s.ownerTabId = addedTabId;
+        // Its tab-specific panel follows too (spec §12.3); the global panel is disabled. Opening it still needs the user.
+        browser.sidePanel
+          .setOptions({ tabId: addedTabId, path: `sidepanel.html?tabId=${addedTabId}`, enabled: true })
+          .catch((e) => diag('panel.options_failed', { error: errName(e) }));
         const run = this.runs.get(s.sessionId);
         if (run && isActive(s.status)) {
           this.endRun(s, run, 'interrupt', { text: 'Chrome replaced the tab, so the agent lost its connection.', action: 'Resume to continue.' });
@@ -415,35 +438,18 @@ export class SessionController {
       const s = this.current(tabId);
       if (!s) return;
       if (tab.title !== undefined) s.tabTitle = clip(tab.title, 300);
-      if (change.url !== undefined) {
-        s.tabUrl = clip(change.url, 2_048);
-        this.badges.delete(tabId); // ponytail: re-assert the per-tab badge after navigation in case Chrome reset it
-      }
+      if (change.url !== undefined) s.tabUrl = clip(change.url, 2_048);
       this.changed(s);
-    });
-  }
-
-  /** A child tab or popup of the task tab pauses the run; it is never closed or controlled (spec §4, A17). */
-  onTabCreated(tab: Browser.tabs.Tab): void {
-    const opener = tab.openerTabId;
-    if (opener === undefined) return;
-    this.later(() => {
-      const s = this.current(opener);
-      const run = s && this.runs.get(s.sessionId);
-      if (!s || !run) return;
-      const url = tab.pendingUrl || tab.url;
-      void this.raise(s, run, {
-        category: 'popup',
-        reason: 'The task page opened a new tab or window. The agent does not control it.',
-        proposal: 'Look at it yourself if needed, then continue.',
-        evidence: url ? clip(url, 300) : undefined,
-        responses: ['completed', 'stop'],
-      });
     });
   }
 
   onPanelClosed(info: { tabId?: number; windowId: number }): void {
     this.record({ kind: 'panel_closed_event', tabId: info.tabId, windowId: info.windowId, at: Date.now() });
+    const tabId = info.tabId;
+    if (tabId === undefined) return;
+    // Spec §4.1: a close is classified even when no port disconnect follows, because no view was connected (it closed
+    // before its page connected, or between reconnects). With a view connected, its disconnect does the classifying.
+    this.later(() => this.serial(tabId, () => (this.ports.has(tabId) ? Promise.resolve() : this.classifyClose(tabId, true))));
   }
 
   // -------------------------------------------------------------------------------------------------
@@ -453,7 +459,9 @@ export class SessionController {
     try {
       await engine.checkSupport();
     } catch (e) {
-      this.envError = errMessage(e);
+      // Spec §14: user terms; the engine's own message goes to the diagnostics.
+      diag('engine.unsupported', { message: errMessage(e).slice(0, 200) });
+      this.envError = "This browser can't run the agent engine. Update to Chrome 142 or newer, then reload the extension.";
     }
     diag('runtime', { engine: engine.id, version: engine.version, supported: this.envError === null, ua: navigator.userAgent.slice(0, 200) });
     this.bsid = await getBrowserSessionId();
@@ -465,14 +473,20 @@ export class SessionController {
       if (!isActive(s.status) || !this.move(s, 'interrupt')) continue;
       s.generation++;
       s.pendingAttention = null;
-      s.grants = [];
+      this.endGrants(s, 'restart');
       if (s.status === 'interrupted') {
         s.failure = 'The extension restarted while the task was running.';
         this.note(s, s.currentRunId, { kind: 'error', text: s.failure, action: 'Resume to continue from a fresh look at the page.' });
       }
       await this.save(s);
-      this.badge(s);
     }
+    this.badge();
+    // Retention (spec §9.5.5, §11.3 storage growth, §13): history nobody can reach from an open tab, untouched for
+    // historyRetentionMs, is deleted with its datasets.
+    const cutoff = Date.now() - LIMITS.historyRetentionMs;
+    const stale = (await this.unreachable()).filter((s) => s.updatedAt < cutoff);
+    for (const s of stale) await this.forget(s);
+    if (stale.length) diag('history.pruned', { count: stale.length });
     // A debugger session left by the lost worker blocks the next attach and keeps the infobar up. detach()
     // only ever ends our own client's session; another client's attachment just makes it fail.
     const targets = await browser.debugger.getTargets().catch(() => []);
@@ -509,17 +523,17 @@ export class SessionController {
         this.sameTab(tabId, cmd.tabId);
         return this.start(tabId, cmd.task, cmd.modelId);
       case 'message':
-        return this.message(this.own(tabId, cmd.sessionId), cmd.text);
+        return this.message(this.fenced(this.own(tabId, cmd.sessionId), cmd.generation), cmd.text);
       case 'stop': {
         // Also allowed for the task running on another tab: the sidebar offers that instead of a transfer (spec §3.1).
         const s = this.sessions.get(cmd.sessionId);
         if (!s || s.browserSessionId !== this.bsid || (s !== this.current(tabId) && !isActive(s.status))) throw new Error('Unknown session.');
-        return this.stop(s, 'Stopped by you.');
+        return this.stop(this.fenced(s, cmd.generation), 'Stopped by you.');
       }
       case 'resume':
-        return this.resume(this.own(tabId, cmd.sessionId));
+        return this.resume(this.fenced(this.own(tabId, cmd.sessionId), cmd.generation));
       case 'close': {
-        const s = this.own(tabId, cmd.sessionId);
+        const s = this.fenced(this.own(tabId, cmd.sessionId), cmd.generation);
         this.stop(s, 'Stopped: you closed the sidebar.');
         s.desiredPanelOpen = false;
         this.changed(s);
@@ -558,19 +572,36 @@ export class SessionController {
         // The text goes back to the sidebar, which saves it from the user's click (spec §9.5.5).
         const d = await this.dataset(tabId, cmd.datasetId);
         const name = d.label.replace(/[^\w.-]+/g, '_').slice(0, 60) || 'dataset';
-        return cmd.format === 'csv'
-          ? { filename: `${name}.csv`, mimeType: 'text/csv', text: toCsv(d.rows, d.fields) }
-          : { filename: `${name}.json`, mimeType: 'application/json', text: toJson(d.rows) };
+        if (cmd.format === 'json') return { filename: `${name}.json`, mimeType: 'application/json', text: toJson(d.rows) };
+        // Every column or none: a CSV that silently dropped columns would misrepresent the data (spec §9.5.5, A35).
+        const fields = inferFields(d.rows, FIELDS_MAX + 1);
+        if (fields.length > FIELDS_MAX) throw new Error(`This dataset has more than ${FIELDS_MAX} columns, too many for a CSV file. Export it as JSON instead.`);
+        return { filename: `${name}.csv`, mimeType: 'text/csv', text: toCsv(d.rows, fields) };
       }
       case 'dataset_delete': {
-        await this.dataset(tabId, cmd.datasetId);
-        await store.deleteDataset(cmd.datasetId);
-        for (const run of this.runs.values()) for (const [label, id] of run.datasets) if (id === cmd.datasetId) run.datasets.delete(label);
+        const d = await this.dataset(tabId, cmd.datasetId);
+        const del = async () => {
+          await store.deleteDataset(d.datasetId);
+          for (const run of this.runs.values()) for (const [label, id] of run.datasets) if (id === d.datasetId) run.datasets.delete(label);
+        };
+        // After a batch being added to it, which would otherwise write the deleted dataset back (spec §9.5.5, A35).
+        const run = this.runs.get(d.sessionId);
+        if (run) {
+          const next = run.datasetChain.then(del);
+          run.datasetChain = next.catch(() => {});
+          await next;
+        } else await del();
         return this.markAll();
       }
       case 'clear_history':
         this.sameTab(tabId, cmd.tabId);
-        return this.clearHistory(tabId);
+        return cmd.all ? this.clearAll() : this.clearHistory(tabId);
+      case 'open_session':
+        this.sameTab(tabId, cmd.tabId);
+        return this.openSession(tabId, cmd.sessionId);
+      case 'delete_session':
+        await this.forget(await this.earlierSession(cmd.sessionId));
+        return this.markAll();
       case 'ack_infobar_notice':
         await prefs.set({ infobarNoticeSeen: true });
         return this.markAll();
@@ -595,6 +626,12 @@ export class SessionController {
 
   private sameTab(portTab: number, cmdTab: number): void {
     if (portTab !== cmdTab) throw new Error('This sidebar belongs to another tab.');
+  }
+
+  /** Spec §8.3: the command was made for the generation the sidebar rendered; a newer run is not its target. */
+  private fenced(s: SessionRecord, generation: number): SessionRecord {
+    if (s.generation !== generation) throw new Error('The task changed; check its status.');
+    return s;
   }
 
   /** The tab's current session, by id: a panel only drives its own tab's session. */
@@ -640,12 +677,14 @@ export class SessionController {
   private async followUp(s: SessionRecord, text: string, record: boolean): Promise<void> {
     if (s.task === null) throw new Error('Start a task first.');
     await this.preflight(s.modelId);
-    const live = this.runs.get(s.sessionId);
-    const recovery = live?.conversation && !live.dead ? '' : await this.recoverySummary(s);
+    // Only a run that still owns the session continues; continueRun() ignores any other, which would leave this
+    // session running with no turn (spec §8.3).
+    const reusable = (r: Run | undefined): r is Run => !!r?.conversation && !this.stale(s, r);
+    const recovery = reusable(this.runs.get(s.sessionId)) ? '' : (await this.recoverySummary(s)).summary;
     if (acceptsMessage(s.status) !== 'follow_up') throw new Error('This task is not waiting for a follow-up.');
     this.assertNoActiveTask();
     const run = this.runs.get(s.sessionId);
-    if (run?.conversation && !run.dead) {
+    if (reusable(run)) {
       // Same conversation, same run and fence: a new turn (spec §3.6).
       this.move(s, 'start');
       s.result = null;
@@ -655,10 +694,11 @@ export class SessionController {
       void this.continueRun(s, run, text);
       return;
     }
-    // The conversation is gone (completed, or the worker restarted): a fresh one with a summary (spec §11.2).
+    // The conversation is gone (completed, or the worker restarted): a fresh one with a summary (spec §11.2), framed as
+    // earlier work, not as an interrupted task.
     const fresh = this.claim(s, 'start');
     if (record) this.note(s, fresh.runId, { kind: 'user', text });
-    void this.setupRun(s, fresh, text, recovery || undefined);
+    void this.setupRun(s, fresh, text, recovery ? { summary: recovery, kind: 'follow_up' } : undefined);
   }
 
   private async message(s: SessionRecord, text: string): Promise<void> {
@@ -668,11 +708,19 @@ export class SessionController {
     if (mode === 'reject' || !run) {
       throw new Error(s.status === 'needs_attention' ? 'Answer the pending request first.' : 'This task is not running. Resume it or start a new task.');
     }
-    // Steering (spec §3.6, A47): recorded when the engine applies it (steering_applied).
+    // Steering (spec §3.6, A47): shown once the turn accepts it; the engine adds it to its next model request. Tracked from
+    // before the call, which queues it synchronously: any model request that starts after that carries it.
     if (run.turn?.steer && engine.capabilities.steer) {
+      run.steered.push(text);
       try {
-        return await run.turn.steer(text);
+        await run.turn.steer(text);
+        this.note(s, run.runId, { kind: 'user', text, steering: true });
+        return;
       } catch {
+        const i = run.steered.indexOf(text);
+        // Gone: the turn ended meanwhile and its end took the text along as a follow-up (consume()). Only the row is missing.
+        if (i < 0) return void this.note(s, run.runId, { kind: 'user', text });
+        run.steered.splice(i, 1);
         // The turn just settled. If it already went idle, its queue was drained: a follow-up now.
         if (acceptsMessage(s.status) === 'follow_up') return this.followUp(s, text, true);
       }
@@ -694,13 +742,13 @@ export class SessionController {
     await this.preflight(s.modelId);
     // spec §11.2: the original tab must still exist; never rebind to another tab.
     if (!(await browser.tabs.get(s.ownerTabId).catch(() => null))) throw new Error('The task tab is no longer open.');
-    const recovery = await this.recoverySummary(s);
+    const { summary, unsafe } = await this.recoverySummary(s);
     if (!canResume(s.status)) throw new Error('This task cannot be resumed.');
     this.assertNoActiveTask();
     const run = this.claim(s, 'resume');
     this.note(s, run.runId, { kind: 'status', text: 'Resuming from a fresh look at the page.' });
     // Fresh conversation, new observation, recovery summary; nothing is replayed (spec §11.2).
-    void this.setupRun(s, run, RESUME_INPUT, recovery);
+    void this.setupRun(s, run, RESUME_INPUT, { summary, kind: 'resume', unsafe });
   }
 
   private async newSession(tabId: number): Promise<{ sessionId: string }> {
@@ -716,14 +764,74 @@ export class SessionController {
 
   private async clearHistory(tabId: number): Promise<void> {
     for (const s of [...this.sessions.values()]) {
-      if (s.ownerTabId !== tabId || s.browserSessionId !== this.bsid || isActive(s.status)) continue;
-      this.dropRun(s);
-      this.sessions.delete(s.sessionId);
-      for (const [id, e] of this.pendingActivity) if (e.sessionId === s.sessionId) this.pendingActivity.delete(id);
-      await store.clearSessionData(s.sessionId);
+      if (s.ownerTabId === tabId && s.browserSessionId === this.bsid && !isActive(s.status)) await this.forget(s);
     }
-    // ponytail: sessions from earlier browser lifetimes are never shown again and stay until the profile is cleared.
     this.markAll();
+  }
+
+  /** Clear history and settings (spec §13): every session that is not running, in every browser lifetime, and prefs. */
+  private async clearAll(): Promise<void> {
+    for (const s of [...this.sessions.values()]) if (!isActive(s.status)) await this.forget(s);
+    await prefs.set({ infobarNoticeSeen: false, lastModelId: null });
+    diag('history.cleared', { all: true });
+    this.markAll();
+  }
+
+  /** Deletes a session that is not running, with its activity, journal, datasets, and checkpoint (spec §9.5.5, §13). */
+  private async forget(s: SessionRecord): Promise<void> {
+    this.dropRun(s);
+    this.sessions.delete(s.sessionId);
+    for (const [id, e] of this.pendingActivity) if (e.sessionId === s.sessionId) this.pendingActivity.delete(id);
+    await store.clearSessionData(s.sessionId);
+  }
+
+  /**
+   * Sessions no open tab's sidebar shows: from an earlier browser lifetime, of a closed tab, or replaced by New session
+   * (spec §4 "restore history"). Tab ids are not durable across restarts, so these are listed, never rebound (§8.1).
+   */
+  private async unreachable(): Promise<SessionRecord[]> {
+    const open = new Set((await browser.tabs.query({}).catch(() => [])).map((t) => t.id));
+    return [...this.sessions.values()].filter(
+      (s) => !isActive(s.status) && !(s.browserSessionId === this.bsid && open.has(s.ownerTabId) && this.current(s.ownerTabId) === s),
+    );
+  }
+
+  private async earlierSession(sessionId: string): Promise<SessionRecord> {
+    const s = this.sessions.get(sessionId);
+    if (!s || !(await this.unreachable()).includes(s)) throw new Error('Unknown session.');
+    return s;
+  }
+
+  /**
+   * Binds an earlier session to this tab at the user's explicit request (spec §8.1 forbids only automatic rebinding). It
+   * does not resume: Resume then confirms this tab, observes it afresh, and reconciles the journal (spec §11.2).
+   */
+  private async openSession(tabId: number, sessionId: string): Promise<{ sessionId: string }> {
+    const tab = await browser.tabs.get(tabId).catch(() => null);
+    if (!tab) throw new Error('This tab is no longer open.');
+    const s = await this.earlierSession(sessionId);
+    const cur = this.current(tabId);
+    if (cur && isActive(cur.status)) throw new Error('Stop the running task first.');
+    // Neither keeps a conversation: the displaced session is only listed now (as after New session), and the generation
+    // bump below would leave a run of `s` fenced out, so a follow-up reusing it would never start a turn. A follow-up
+    // takes a fresh conversation with a summary on this tab instead (spec §8.3, §11.2).
+    if (cur) this.dropRun(cur);
+    this.dropRun(s);
+    s.ownerTabId = tabId;
+    s.ownerWindowId = tab.windowId;
+    s.browserSessionId = this.bsid;
+    s.boundAt = Date.now();
+    s.tabTitle = clip(tab.title ?? '', 300);
+    s.tabUrl = clip(tab.url ?? '', 2_048);
+    s.desiredPanelOpen = this.ports.has(tabId);
+    s.generation++; // nothing from before can answer into it (spec §8.3)
+    s.pendingAttention = null;
+    this.endGrants(s, 'session_opened');
+    diag('session.opened', { sessionId: s.sessionId });
+    this.changed(s);
+    // A blank session holds nothing worth listing.
+    if (cur && cur.task === null) await this.forget(cur);
+    return { sessionId: s.sessionId };
   }
 
   private async dataset(tabId: number, datasetId: string): Promise<DatasetRecord> {
@@ -760,7 +868,7 @@ export class SessionController {
     s.result = null;
     s.failure = null;
     s.pendingAttention = null;
-    s.grants = []; // never carried into a new run (spec §10.1)
+    this.endGrants(s, 'new_run'); // never carried into a new run (spec §10.1)
     const run: Run = {
       runId: s.currentRunId,
       generation: s.generation,
@@ -782,8 +890,9 @@ export class SessionController {
       journal: new Map(),
       datasets: new Map(),
       datasetChain: Promise.resolve(),
+      turnDatasets: new Set(),
       queued: [],
-      internal: new Set(),
+      steered: [],
       idle: Promise.resolve(),
     };
     this.runs.set(s.sessionId, run);
@@ -797,10 +906,33 @@ export class SessionController {
   }
 
   /** Attach, discover, observe, create the conversation, start the first turn (spec §3.1 steps 5–6). */
-  private async setupRun(s: SessionRecord, run: Run, input: string, recovery?: string): Promise<void> {
+  private async setupRun(
+    s: SessionRecord,
+    run: Run,
+    input: string,
+    recovery?: { summary: string; kind: 'resume' | 'follow_up'; unsafe?: ActionRecord[] },
+  ): Promise<void> {
     try {
       const target = await this.attach(s, run);
       if (!target) return;
+      // Spec §11.2 steps 4–6, A18: an action that may have happened and is not safe to repeat is reconciled with the user
+      // before the model sees anything; everything below observes the page as the user left it.
+      const unsafe = recovery?.unsafe ?? [];
+      if (unsafe.length) {
+        const older = unsafe.length > RECOVERY_CARD_ACTIONS ? [`• …and ${unsafe.length - RECOVERY_CARD_ACTIONS} earlier ones`] : [];
+        const a = await this.raise(s, run, {
+          category: 'recovery',
+          // Not only actions in flight at the stop: an 'uncertain' one may have finished long before without the page
+          // confirming its effect.
+          reason: 'The outcome of these actions was never confirmed: the task stopped while they ran, or the page did not show their effect. They may or may not have taken effect, and the agent will not repeat them.',
+          proposal: 'Check the task tab and finish or undo them yourself if needed, then continue. The agent looks at the page again before acting.',
+          evidence: clip([...older, ...unsafe.slice(-RECOVERY_CARD_ACTIONS).map((x) => `• ${actionLine(x)}`), `Page now: ${target.url}`].join('\n'), 2_000),
+          responses: ['completed', 'stop'],
+        });
+        if (a.response !== 'completed' || this.stale(s, run)) return void (await this.release(run));
+        // Recorded, so a later Resume does not ask about the same actions again (lib/session/recovery.ts).
+        this.note(s, run.runId, { kind: 'status', text: 'You checked the unconfirmed actions on the task tab.', reconciled: true });
+      }
       const found = await detectWebMcp(target);
       let listed: ListedPageTool[] = [];
       let toolSetHash: string | undefined;
@@ -838,7 +970,8 @@ export class SessionController {
           image: modelOption(s.modelId).image,
           webmcpAvailable: found.available,
           pageToolNames,
-          recoverySummary: recovery,
+          recoverySummary: recovery?.summary,
+          recoveryKind: recovery?.kind,
         }),
         tools,
         fetch: this.gatewayFetch(s, run),
@@ -859,7 +992,10 @@ export class SessionController {
     try {
       await run.idle;
       if (this.stale(s, run)) return;
-      if (!run.target?.attached && !(await this.attach(s, run))) return;
+      if (!run.target?.attached) {
+        if (!(await this.attach(s, run))) return;
+        this.rediscover(s, run); // the page may have changed while detached (spec §9.6.3)
+      }
       this.startTurn(s, run, text);
     } catch (e) {
       this.endRun(s, run, 'fail', failureFor(e));
@@ -870,11 +1006,18 @@ export class SessionController {
     let target: TabTarget | null = null;
     try {
       // The explicit owner tab, never the active one (spec §6.4).
-      target = await attachTabTarget(s.ownerTabId, (sig) => {
-        if (target) this.onSignal(s, run, target, sig);
-      });
+      target = await attachTabTarget(
+        s.ownerTabId,
+        (sig) => {
+          if (target) this.onSignal(s, run, target, sig);
+        },
+        // The gate's condition, synchronously: actions re-check it right before they dispatch (spec §4.1, §10).
+        () => !this.stale(s, run) && s.status === 'running' && run.suspended === 0,
+      );
     } catch (e) {
-      throw new Failure(`Could not control this tab: ${errMessage(e)}`, 'Make sure it shows a normal web page, then Resume.');
+      // Spec §14: user terms only; the browser's own message goes to the diagnostics.
+      diag('cdp.attach_refused', { message: errMessage(e).slice(0, 200) });
+      throw new Failure("This page can't be controlled (a browser page, another debugger, or a closed tab).", 'Make sure the tab shows a normal web page, then Resume.');
     }
     run.target = target;
     diag('cdp.attach', { sessionId: s.sessionId });
@@ -889,7 +1032,7 @@ export class SessionController {
     t.on((method) => {
       if (method === 'Page.javascriptDialogClosed' && run.target === t) this.dialogGone(s, run);
     });
-    // A new attachment restarts the driver's epochs: refs from the previous one must not resolve (spec §8.1).
+    // A new attachment starts a new epoch (navigations while detached are unseen): earlier refs must not resolve (spec §8.1).
     run.refs.clear();
     run.refs.epoch = -1;
     const origin = originOf(target.url);
@@ -901,7 +1044,7 @@ export class SessionController {
   }
 
   private gatewayFetch(s: SessionRecord, run: Run): typeof fetch {
-    return createGatewayFetch({
+    const send = createGatewayFetch({
       onRequest: (info) => {
         diag('gateway.request', { ...info });
         if (run.dead) return;
@@ -911,6 +1054,16 @@ export class SessionController {
         }
       },
     });
+    return ((input: RequestInfo | URL, init?: RequestInit) => {
+      // A model request (a POST; GETs are fx's model catalog) carries the steering queued before it starts: fx takes its
+      // queue while building each request. Its steering_applied comes when the steer is queued, not delivered, and fx
+      // drops what is still queued when the turn ends, so this is the delivery signal (spec §3.6; docs/implementation/engine.md).
+      // ponytail: the signal is the request's start, not its body: a steer queued after fx built a request but before
+      // sending it (while fx waits to retry one, or as it writes a turn's prompt) counts as carried, and is lost if the
+      // turn then ends without another request.
+      if (String(init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase() !== 'GET') run.steered.length = 0;
+      return send(input, init);
+    }) as typeof fetch;
   }
 
   private startTurn(s: SessionRecord, run: Run, input: string): void {
@@ -967,6 +1120,8 @@ export class SessionController {
     const status = (error as { status?: unknown } | null)?.status;
     diag('engine.turn_end', { sessionId: s.sessionId, stopReason: result?.stopReason, error: failed ? errName(error) : undefined, status });
     if (run.dead) return this.finalize(s, run);
+    // Steering no model request carried (fx dropped it with the turn) is delivered like a queued message: as a follow-up.
+    run.queued.push(...run.steered.splice(0));
     if (failed) return void this.endRun(s, run, 'fail', failureFor(error));
     if (result?.stopReason === 'cancelled') {
       return void this.endRun(s, run, 'interrupt', { text: 'The agent turn was cancelled unexpectedly.', action: 'Resume to continue.' });
@@ -988,10 +1143,9 @@ export class SessionController {
       return;
     }
     run.text = null;
-    if (ev.type === 'steering_applied') {
-      if (!run.internal.delete(ev.text)) this.note(s, run.runId, { kind: 'user', text: ev.text, steering: true });
-      return;
-    }
+    // Every steer comes from message() (shown there) or steerInternal() (never shown); delivery is tracked by
+    // gatewayFetch(), since fx reports steering_applied when it queues a steer, not when the model gets it.
+    if (ev.type === 'steering_applied') return;
     // Tools write their own activity rows; the engine's tool events are diagnostics only.
     diag(`engine.${ev.type}`, { tool: ev.name, isError: ev.type === 'tool_end' ? ev.isError : undefined });
     if (ev.type !== 'tool_end') return;
@@ -1008,8 +1162,7 @@ export class SessionController {
     const turn = run.turn;
     // ponytail: without steering the note is dropped; the tools still re-observe after every pause.
     if (!turn?.steer || !engine.capabilities.steer) return;
-    run.internal.add(text);
-    turn.steer(text).catch(() => run.internal.delete(text));
+    turn.steer(text).catch(() => {});
   }
 
   /** The turn ended after a validated finish (spec §8.2 completed): release everything (spec §4). */
@@ -1017,10 +1170,11 @@ export class SessionController {
     const f = run.finished!;
     this.clearAttention(s, run); // the turn ended while paused: nothing awaits the answer any more (A04)
     if (!this.move(s, 'complete')) return this.finalize(s, run);
+    await this.closeDatasets(run);
     run.dead = true;
     const prefix = f.status === 'success' ? '' : f.status === 'partial' ? 'Partly done: ' : 'Not completed: ';
     s.result = { text: prefix + f.summary, evidence: f.evidence };
-    s.grants = []; // grants end with the task (spec §10.1)
+    this.endGrants(s, 'task_end'); // grants end with the task (spec §10.1)
     this.note(s, run.runId, { kind: 'result', text: s.result.text, evidence: f.evidence });
     this.changed(s);
     await this.checkpoint(s, run);
@@ -1031,14 +1185,33 @@ export class SessionController {
   private async settle(s: SessionRecord, run: Run): Promise<void> {
     this.clearAttention(s, run);
     if (!this.move(s, 'settle')) return this.finalize(s, run);
+    // The turn handed control back to the user; the next instruction is approved afresh, and navigation while the
+    // debugger is detached goes unseen (spec §10.1, A46).
+    this.endGrants(s, 'turn_end');
     this.changed(s);
-    run.idle = this.checkpoint(s, run).then(async () => {
+    run.idle = Promise.all([this.closeDatasets(run), this.checkpoint(s, run)]).then(async () => {
       if (run.target?.attached) {
         await run.target.detach();
         diag('cdp.detach', { sessionId: s.sessionId, idle: true });
       }
     });
     await run.idle;
+  }
+
+  /** The turn ended cleanly: its datasets are complete as far as this turn goes (spec §9.5.5 partial results). */
+  private closeDatasets(run: Run): Promise<void> {
+    const ids = [...run.turnDatasets];
+    run.turnDatasets.clear();
+    if (!ids.length) return Promise.resolve();
+    const next = run.datasetChain.then(async () => {
+      for (const id of ids) {
+        const d = await store.getDataset(id);
+        if (d?.incomplete) await store.putDataset({ ...d, incomplete: false });
+      }
+      this.markAll();
+    });
+    run.datasetChain = next.catch(() => {});
+    return next.catch((e) => diag('store.dataset_failed', { error: errName(e) }));
   }
 
   /** Optional idle checkpoint (spec §7.6); restoring it is Phase 2. */
@@ -1069,16 +1242,17 @@ export class SessionController {
     clearTimeout(run.timer);
     this.clearAttention(s, run); // pending requests resolve 'cancelled' (spec §10)
     run.turn?.cancel();
-    s.grants = [];
+    this.endGrants(s, kind);
     if (why && kind === 'stop') this.note(s, run.runId, { kind: 'status', text: why.text });
     else if (why) {
       s.failure = why.text;
       this.note(s, run.runId, { kind: 'error', text: why.text, action: why.action });
     }
     // They were shown as sent; say so instead of dropping them silently.
-    const lost = run.queued.splice(0).length;
+    const lost = run.queued.splice(0).length + run.steered.splice(0).length;
     if (lost) this.note(s, run.runId, { kind: 'status', text: `${lost === 1 ? 'Your last message was' : `Your last ${lost} messages were`} not delivered: the run ended first.` });
-    diag('run.end', { sessionId: s.sessionId, kind });
+    // Spec §15 cancellation reasons: host-authored text only (stop notes, failure messages), never page content.
+    diag('run.end', { sessionId: s.sessionId, kind, reason: why?.text.slice(0, 120) });
     this.changed(s);
     // With a live turn, the consumer keeps draining and finalizes once the result settles (spec §7.5).
     if (!run.turn) void this.finalize(s, run);
@@ -1116,12 +1290,16 @@ export class SessionController {
     if (run) this.endRun(s, run, 'stop', { text: note }); // a no-op when already stopping or not active (idempotent)
   }
 
-  private async recoverySummary(s: SessionRecord): Promise<string> {
+  /** The summary, and the unfinished actions that are not safe to repeat (spec §11.2 steps 3–6). */
+  private async recoverySummary(s: SessionRecord): Promise<{ summary: string; unsafe: ActionRecord[] }> {
     await this.flushActivity();
     // Enough history to find the latest finish, which settles every action before it (lib/session/recovery.ts).
     // ponytail: a finish further back than RECOVERY_SCAN entries is not seen, so older open actions stay listed as unfinished.
     const [activity, actions] = await Promise.all([store.activity(s.sessionId, RECOVERY_SCAN), store.actions(s.sessionId)]);
-    return buildRecoverySummary({ task: s.task, activity, actions });
+    return {
+      summary: buildRecoverySummary({ task: s.task, activity, actions }),
+      unsafe: unfinishedActions(activity, actions).filter((a) => a.retry !== 'safe'),
+    };
   }
 
   // -------------------------------------------------------------------------------------------------
@@ -1131,7 +1309,7 @@ export class SessionController {
   private raise(s: SessionRecord, run: Run, body: AttentionBody, onRespond?: Pending['onRespond']): Promise<AttentionAnswer> {
     if (this.stale(s, run) || (s.status !== 'running' && s.status !== 'needs_attention')) return Promise.resolve({ response: 'cancelled' });
     if (body.category === 'popup') {
-      // A popup is reported by tabs.onCreated and again by the action's own outcome: one card while it is pending.
+      // A popup is reported by the driver signal and again by the action's own outcome: one card while it is pending.
       // An answered card is never reused: a later popup is another tab and pauses again (A17).
       // ponytail: a second popup that opens while the first card is still pending joins it (only the first URL is
       // shown); both tabs are in front of the user, who answers once for both.
@@ -1156,7 +1334,7 @@ export class SessionController {
     s.pendingAttention = p.req;
     if (s.status === 'running') this.move(s, 'pause', p.req.category);
     diag('attention.request', { sessionId: s.sessionId, category: p.req.category });
-    this.changed(s); // badge '!' on the task tab; never activates it (spec §3.5, A15)
+    this.changed(s); // badge '!'; never activates the task tab (spec §3.5, A15)
   }
 
   private async respond(s: SessionRecord, cmd: Extract<PanelCommand, { type: 'respond' }>): Promise<void> {
@@ -1342,7 +1520,10 @@ export class SessionController {
       updatedAt: now,
     };
     // Intent is durable before dispatch (spec §11.1); a failed write rejects, so the tool dispatches nothing.
-    await store.putAction(rec);
+    await store.putAction(rec).catch((e) => {
+      diag('store.journal_failed', { error: errName(e), phase: 'prepare' });
+      throw e;
+    });
     run.journal.set(rec.actionId, rec);
     s.lastActionId = rec.actionId;
     if (e.grantId) diag('grant.dispatch', { sessionId: s.sessionId, grantId: e.grantId });
@@ -1382,12 +1563,25 @@ export class SessionController {
     return id;
   }
 
+  /** Every grant ends (spec §10.1), logged like a revocation (spec §15). */
+  private endGrants(s: SessionRecord, reason: string): void {
+    if (!s.grants.length) return;
+    diag('grant.revoke', { sessionId: s.sessionId, count: s.grants.length, reason });
+    s.grants = [];
+  }
+
   private revoke(s: SessionRecord, grantId: string, reason: string): void {
     const kept = s.grants.filter((g) => g.grantId !== grantId);
     if (kept.length === s.grants.length) return;
     s.grants = kept; // takes effect before the next dispatch (spec §10.1)
     diag('grant.revoke', { sessionId: s.sessionId, grantId, reason: clip(reason, 60) });
     this.changed(s);
+  }
+
+  /** Debounced page-tool rediscovery, so the registry and the sidebar follow the document (spec §4, §9.6.3, §14). */
+  private rediscover(s: SessionRecord, run: Run): void {
+    clearTimeout(run.rediscover);
+    run.rediscover = setTimeout(() => void this.refreshPageTools(s, run).catch((e) => diag('webmcp.list_failed', { error: errName(e) })), REDISCOVER_MS);
   }
 
   private async refreshPageTools(s: SessionRecord, run: Run): Promise<PageToolRecord[]> {
@@ -1408,7 +1602,10 @@ export class SessionController {
     return listing.tools.slice();
   }
 
-  /** Datasets are keyed by session, run and label (spec §9.5.5); capped at LIMITS.datasetRowsMax. */
+  /**
+   * Datasets are keyed by session, run and label (spec §9.5.5); bounded by LIMITS.datasetRowsMax rows,
+   * datasetBatchesMax batches (pages), and datasetsPerRun datasets.
+   */
   private async appendRows(
     s: SessionRecord,
     run: Run,
@@ -1420,6 +1617,9 @@ export class SessionController {
     const known = run.datasets.get(label);
     let d = known ? await store.getDataset(known) : undefined;
     if (!d) {
+      if (!known && run.datasets.size >= LIMITS.datasetsPerRun) {
+        throw new Error(`This task already has ${LIMITS.datasetsPerRun} datasets; add rows to one of them instead.`);
+      }
       d = {
         datasetId: crypto.randomUUID(),
         sessionId: s.sessionId,
@@ -1436,15 +1636,19 @@ export class SessionController {
       run.datasets.set(label, d.datasetId);
     }
     const before = d.rows.length;
-    const merged = mergeRows(d.rows, rows, meta.dedupeKey ?? d.dedupeKey);
+    // Page limit (spec §9.5.5): the batch is not added, and the dataset is partial.
+    const full = d.sources.length >= LIMITS.datasetBatchesMax;
+    const merged = full ? { rows: d.rows, duplicates: 0 } : mergeRows(d.rows, rows, meta.dedupeKey ?? d.dedupeKey);
     const capped = merged.rows.length > LIMITS.datasetRowsMax;
     d.rows = capped ? merged.rows.slice(0, LIMITS.datasetRowsMax) : merged.rows;
     d.fields = inferFields(d.rows);
-    d.truncated = d.truncated || meta.truncated || capped;
+    d.truncated = d.truncated || meta.truncated || capped || full;
     d.dedupeKey ??= meta.dedupeKey;
-    d.sources.push({ url: clip(meta.url, 2_048), frameId: meta.frameId, at: now, codeHash: meta.codeHash, rows: rows.length });
+    if (!full) d.sources.push({ url: clip(meta.url, 2_048), frameId: meta.frameId, at: now, codeHash: meta.codeHash, rows: rows.length });
+    d.incomplete = true;
     d.updatedAt = now;
     await store.putDataset(d);
+    run.turnDatasets.add(d.datasetId);
     this.markAll();
     return { datasetId: d.datasetId, rowCount: d.rows.length, added: d.rows.length - before, duplicates: merged.duplicates, truncated: d.truncated };
   }
@@ -1470,7 +1674,33 @@ export class SessionController {
     if (run.dead || run.target !== target) return;
     if (sig.type === 'navigated') this.onNavigated(s, run, sig);
     else if (sig.type === 'dialog') this.onDialog(s, run, target, sig);
+    else if (sig.type === 'popup') this.onPopup(s, run, sig.url);
+    else if (sig.type === 'file_chooser') {
+      // Spec §3.2, §3.5: uploads need the user; the driver kept the chooser from taking the foreground.
+      void this.raise(s, run, {
+        category: 'manual_step',
+        reason: 'The page asked for a file to upload. File uploads need you, so the task paused.',
+        proposal: 'On the task tab, choose the file yourself, then continue here. Or stop the task.',
+        responses: ['completed', 'stop'],
+      });
+    }
     else this.onDetached(s, run, sig.reason);
+  }
+
+  /**
+   * A child tab or popup of the task page pauses the run; it is never closed or controlled (spec §4, §9.4, A17). From
+   * A's own Page.windowOpen, never tabs.onCreated: Chrome gives a child tab whichever tab was active as its opener, so a
+   * tab the user opens while on A looks like A's child and a real popup from a background A does not (Phase 0 P8).
+   */
+  private onPopup(s: SessionRecord, run: Run, url: string): void {
+    void this.raise(s, run, {
+      category: 'popup',
+      // Spec §3.2 residual: Chrome shows a page's new tab in front; the extension can neither prevent nor undo that.
+      reason: 'The task page opened a new tab or window, and Chrome may have brought it to the front. The agent does not control it.',
+      proposal: 'Look at it yourself if needed, then continue.',
+      evidence: url ? clip(url, 300) : undefined,
+      responses: ['completed', 'stop'],
+    });
   }
 
   private onNavigated(s: SessionRecord, run: Run, sig: Extract<TargetSignal, { type: 'navigated' }>): void {
@@ -1483,8 +1713,10 @@ export class SessionController {
       if (kept.length !== s.grants.length) diag('grant.origin_ended', { sessionId: s.sessionId, count: s.grants.length - kept.length });
       s.grants = kept;
       run.origin = origin;
-      // Page tools belong to the old document; the next refresh rediscovers them (spec §4, §9.6.3).
+      // Page tools belong to the old document; rediscover them on the new one (spec §4, §9.6.3).
       s.pageTools = [];
+      s.webmcp = { ...s.webmcp, toolSetHash: undefined };
+      this.rediscover(s, run);
     }
     diag('session.navigated', { sessionId: s.sessionId, sameDocument: sig.sameDocument, userInitiated: sig.userInitiated });
     this.changed(s);
@@ -1535,9 +1767,10 @@ export class SessionController {
     // Cancelling Chrome's debugging infobar is Stop (spec §4, A49).
     if (reason === 'canceled_by_user') return void this.endRun(s, run, 'stop', { text: "Stopped: you cancelled Chrome's debugging bar." });
     // Anything else: the tab closed (Stop, A06) or the connection was lost (interrupted, no more actions, A20).
-    void browser.tabs.get(s.ownerTabId).then(
-      () => this.endRun(s, run, 'interrupt', { text: 'The agent lost its connection to the tab.', action: 'Resume to continue from a fresh look at the page.' }),
-      () => this.endRun(s, run, 'stop', { text: 'Stopped: the task tab was closed.' }),
+    void this.tabState(s.ownerTabId).then((t) =>
+      t.exists
+        ? this.endRun(s, run, 'interrupt', { text: 'The agent lost its connection to the tab.', action: 'Resume to continue from a fresh look at the page.' })
+        : this.endRun(s, run, 'stop', { text: 'Stopped: the task tab was closed.' }),
     );
   }
 
@@ -1552,11 +1785,13 @@ export class SessionController {
     this.later(() => this.serial(tabId, () => this.classifyClose(tabId)));
   }
 
-  private async classifyClose(tabId: number): Promise<void> {
+  /** `noView`: no panel view is connected, so the view is classified as gone now (onPanelClosed without a disconnect). */
+  private async classifyClose(tabId: number, noView = false): Promise<void> {
     const s = this.current(tabId);
     if (!s || !isActive(s.status)) return;
     const run = this.runs.get(s.sessionId);
-    let c = classifyDisconnect(tabId, this.history, await this.tabState(tabId));
+    const history = (): LifecycleInput[] => (noView ? [...this.history, { kind: 'panel_disconnected', tabId, at: Date.now() }] : this.history);
+    let c = classifyDisconnect(tabId, history(), await this.tabState(tabId));
     diag('lifecycle.classified', { tabId, classification: c, final: c === 'hidden' || c === 'tab_closed' });
     if (c === 'explicit_close' || c === 'unclassified') {
       // Correlated signals (onActivated, onClosed, a reconnect) can trail the disconnect: suspend new side
@@ -1564,7 +1799,7 @@ export class SessionController {
       if (run) run.suspended++;
       try {
         await sleep(DISCONNECT_SKEW_MS);
-        c = classifyDisconnect(tabId, this.history, await this.tabState(tabId));
+        c = classifyDisconnect(tabId, history(), await this.tabState(tabId));
         diag('lifecycle.classified', { tabId, classification: c, final: true });
       } finally {
         if (run) {
@@ -1615,11 +1850,12 @@ export class SessionController {
   // -------------------------------------------------------------------------------------------------
   // Sessions, persistence, UI updates
 
-  /** The tab's session in this browser lifetime; an old lifetime's session is never rebound (spec §8.1). */
+  /** The tab's latest session in this browser lifetime; an old lifetime's session is never rebound on its own (spec §8.1). */
   private current(tabId: number): SessionRecord | null {
+    const at = (s: SessionRecord) => s.boundAt ?? s.createdAt;
     let best: SessionRecord | null = null;
     for (const s of this.sessions.values()) {
-      if (s.ownerTabId === tabId && s.browserSessionId === this.bsid && (!best || s.createdAt >= best.createdAt)) best = s;
+      if (s.ownerTabId === tabId && s.browserSessionId === this.bsid && (!best || at(s) >= at(best))) best = s;
     }
     return best;
   }
@@ -1677,7 +1913,7 @@ export class SessionController {
 
   private changed(s: SessionRecord): void {
     void this.save(s);
-    this.badge(s);
+    this.badge();
     this.markAll();
   }
 
@@ -1687,15 +1923,18 @@ export class SessionController {
     await store.putSession(s).catch((e) => diag('store.session_failed', { error: errName(e) }));
   }
 
-  /** Per-tab action badge: '•' while active, '!' while waiting for the user (spec §10.1, §14). */
-  private badge(s: SessionRecord): void {
-    if (s.browserSessionId !== this.bsid || this.current(s.ownerTabId) !== s) return;
-    const text = s.status === 'needs_attention' ? '!' : isActive(s.status) ? '•' : '';
-    const tabId = s.ownerTabId;
-    if (this.badges.get(tabId) === text) return; // no rapid repeats (spec §14)
-    this.badges.set(tabId, text);
-    browser.action.setBadgeText({ tabId, text }).catch(() => {});
-    if (text) browser.action.setBadgeBackgroundColor({ tabId, color: text === '!' ? '#d93025' : '#1a73e8' }).catch(() => {});
+  /**
+   * The action badge: '•' while a task is active, '!' while it waits for the user (spec §3.5, §10.1, §14). Global, not
+   * per tab: a tab-specific badge shows only while that tab is selected, so the user working in B would never see that
+   * the task on A needs them (A15). One task is active at a time (spec §2.1), so the global badge is its badge.
+   */
+  private badge(): void {
+    const a = this.activeSession();
+    const text = a?.status === 'needs_attention' ? '!' : a ? '•' : '';
+    if (this.badgeText === text) return; // no rapid repeats (spec §14)
+    this.badgeText = text;
+    browser.action.setBadgeText({ text }).catch(() => {});
+    if (text) browser.action.setBadgeBackgroundColor({ color: text === '!' ? '#d93025' : '#1a73e8' }).catch(() => {});
   }
 
   private note(s: SessionRecord, runId: string | null, body: ActivityBody): void {
@@ -1743,13 +1982,19 @@ export class SessionController {
   private async buildState(tabId: number): Promise<PanelState> {
     await this.flushActivity();
     const s = this.current(tabId);
-    const [credential, remembered, p, activity, datasets] = await Promise.all([
+    const [credential, remembered, p, activity, datasets, unreachable] = await Promise.all([
       vault.state(),
       vault.remembered(),
       prefs.get(),
       s ? store.activity(s.sessionId, LIMITS.activityInState) : [],
       s ? store.datasetsFor(s.sessionId) : [],
+      this.unreachable(),
     ]);
+    const earlier = unreachable
+      .filter((e) => e.task !== null)
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, EARLIER_SHOWN)
+      .map((e) => ({ sessionId: e.sessionId, title: e.tabTitle, url: e.tabUrl, task: clip(e.task ?? '', 300), status: e.status, updatedAt: e.updatedAt }));
     const other = this.activeSession();
     const custom = s?.modelId && !CURATED_MODELS.some((m) => m.id === s.modelId) ? [modelOption(s.modelId)] : [];
     return {
@@ -1757,11 +2002,13 @@ export class SessionController {
       session: s, // never holds the key (spec §13.1)
       activity,
       datasets,
+      earlier,
       credential,
       remembered,
       models: [...CURATED_MODELS, ...custom],
       lastModelId: p.lastModelId,
-      otherRunning: other && other.ownerTabId !== tabId ? { sessionId: other.sessionId, tabId: other.ownerTabId, title: other.tabTitle } : null,
+      otherRunning:
+        other && other.ownerTabId !== tabId ? { sessionId: other.sessionId, generation: other.generation, tabId: other.ownerTabId, title: other.tabTitle } : null,
       infobarNoticeSeen: p.infobarNoticeSeen,
       environmentError: this.envError,
     };

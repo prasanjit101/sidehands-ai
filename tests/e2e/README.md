@@ -79,13 +79,14 @@ for manual checks.
 | Page | Purpose |
 | --- | --- |
 | `user-tab.html` | Tab B, the user's own work: fixed textarea `#notes`, tall page, solid blue |
-| `form.html` | text, email, password, textarea, select, checkbox, radio, submit → `#confirmation` (never echoes the password); hover target; last-key log; page-world global `fixtureMarker` |
+| `form.html` | text, email, password, textarea, select, checkbox, radio, submit → `#confirmation` (never echoes the password); hover target (a button, so it gets a ref); last-key log; page-world global `fixtureMarker` |
 | `controlled.html` | React-like controlled input: state changes only through `input` events, a value tracker swallows events after a bare `.value =`, and blur re-renders |
 | `custom-dropdown.html` | ARIA combobox + listbox (click and keyboard) |
 | `table.html`, `table-page2.html` (+ `table.js`) | 50 products per page (`tr.product[data-sku]`, `.title a`, `.price`, `.stock`) with rel=next/prev links |
 | `infinite-scroll.html` | Nested scroll container that appends 20 items near its bottom, up to 100 |
 | `dialogs.html` | alert/confirm/prompt buttons → `#result`; `#guard` arms `beforeunload` |
-| `popup.html` | `window.open` tab, popup window, `target=_blank` link, same-tab link |
+| `popup.html` | `window.open` tab, popup window, a `window.open` 600 ms after the click (`#open-later`), `target=_blank` link, same-tab link |
+| `upload.html` | A hidden file input opened by a button's handler (`input.click()`) |
 | `frames.html` (+ `frame-child.html`) | Same-origin and cross-site iframe; `?child=<file>.html` swaps the frame page |
 | `focus.html` | Autocomplete that renders suggestions only while `document.hasFocus()` |
 | `capture.html` | Solid red page for screenshot checks |
@@ -122,11 +123,134 @@ headless for hidden-tab behaviour.
 
 | Item | Why | Where it lands |
 | --- | --- | --- |
-| 1 `createFxAgent()` in the SW, 12 libfx JS under the CSP | No entrypoint imports `lib/engine/fx.ts` yet; a module SW cannot `import()` from `sw.evaluate` | e2e test seam: `fxEngine.checkSupport()` |
-| 2 stream, Gateway tool call, steering | Needs the wired engine and a Gateway key | integration e2e with a stub or real Gateway |
-| 3 *event consumption* by the engine while hidden | P3 covers the transport (CDP + SW↔panel port) only; no engine stream exists yet | integration e2e: run a task, switch tabs |
 | 4 native panel close button | CDP cannot press browser UI; P4 uses `sidePanel.close()` | manual check on real Chrome |
-| 6 cancel during inference / tool | Needs the session controller | integration e2e |
-| Chrome 142 (minimum) | Only Playwright's Chromium 156 has run | `CHROME_PATH=<Chrome for Testing 142> pnpm exec playwright test` |
+| Branded Chrome 142 (minimum) | Chromium 156 and Chrome for Testing 142 (`default` project) have run | `CHROME_PATH=<Chrome 142> pnpm exec playwright test` |
+| Real Gateway (status codes, each curated model, A22) | Journeys script the Gateway | manual run with a key |
 | Cross-site iframe tools via `fromOrigins` | Not probed | WebMCP bridge e2e |
+
+
+## Journeys (`journeys.spec.ts`, `gateway-stub.ts`)
+
+End-to-end user journeys (spec §16) through the real extension: service worker, fx engine WASM, controller,
+tools, driver, and sidebar UI, against the fixture site. The model is a **scripted Gateway inside the service
+worker**, so no API key or network is needed.
+
+```sh
+pnpm exec wxt build --mode e2e && pnpm exec playwright test tests/e2e/journeys.spec.ts            # both projects
+pnpm exec playwright test tests/e2e/journeys.spec.ts --project=default -g J4                      # one journey
+pnpm exec playwright test tests/e2e/journeys.spec.ts --project=webmcp-flag                        # J8, flag on
+```
+
+### Scripted Gateway
+
+- `GatewayStub.install(ext.sw)` replaces `globalThis.fetch` in the worker. The engine reads it lazily
+  (`lib/engine/gateway-fetch.ts`). `chrome-extension://` URLs, such as fx's WASM, pass through to the real
+  fetch. A GET to `…/models` gets a small catalog. Every POST to `https://ai-gateway.vercel.sh/` is parked.
+- The wire format is the one `tests/unit/fx-engine.test.ts` proves: `text/event-stream` with
+  `data: <AI SDK stream part>\n\n` (`text-start`/`text-delta`/`text-end`, `tool-call`, `finish`), or a JSON
+  error with an HTTP status. Use the helpers `say`, `callTool`, `finish`, and `done`.
+- **The script runs in Node.** The worker parks each request. The stub polls for it, runs the next step,
+  and posts the reply back. A step can be a fixed reply or a function of the request. Because it runs in
+  Node, it can read the last snapshot (`snapshotText`, `refIn(text, /textbox "Name"/)`) and the last tool
+  outcome (`lastOutcome`), close over test state, and `await` a `gate()` to hold a request open. Once the
+  script runs out, each request gets `done()`. A step that throws fails the test through `stub.rethrow()`.
+- `stub.requests` records every parsed request: `body.prompt`, `body.tools`, `raw`, and whether a bearer
+  token was sent. The token itself never leaves the worker. `stub.log()` shows which requests the engine
+  aborted. `stub.ignoreAbort()` lets a late reply arrive after the abort, which simulates output already in
+  flight (A04).
+- `stub.rebind(worker)` reinstalls the stub after a worker restart (J11).
+
+### Driving the UI
+
+- Most journeys drive `sidepanel.html?tabId=A` as an ordinary tab (`openSidebarPage`), using Playwright
+  locators by label and role. The controller accepts it because it is our page and names its own tab.
+- Playwright's `click` waits for a stable painted frame, and a hidden tab never paints. So `goTo(sb)` brings
+  the sidebar tab forward before the user clicks in it. This happens only after the assertions about B being
+  in front.
+- J10 also opens the **real** side panel (`openSidePanel`) and reloads it while A is in front, which exercises
+  the controller's hide-versus-close classifier. That panel is reached through `panel.evaluate`.
+- Downloads are captured, not saved. `captureDownloads` keeps the blob text that `downloadText()` hands to
+  `<a download>`.
+- State is read where the product keeps it, from inside the worker: IndexedDB `gentic` (sessions, activity,
+  actions, datasets, checkpoints) and `chrome.storage.local`. `watchActivations` records `tabs.onActivated`
+  so a test can assert that A was never activated.
+- `sendRaw` opens a second panel Port from A's own sidebar page. It is used only for protocol-level negative
+  tests that the UI can't express, such as an approval sent after Stop (A16).
+
+### Harness notes found while writing them
+
+- A tab created over CDP while A is active gets A as its `openerTabId`, as a tab the user opens while on A does.
+  The controller used to take that for a child tab of the task page and paused the run; J12 is the regression test.
+  Popups now come only from A's own `Page.windowOpen` (J13).
+- `Target.closeTarget` on the extension's `service_worker` target stops the worker. The sidebar's reconnect
+  wakes a fresh one. Playwright may reuse the same `Worker` handle, so J11 picks the live handle that lacks
+  the old worker's globals.
+- `chrome.debugger` returns `returnByValue` objects with their **keys sorted**, so dataset columns come out
+  alphabetical rather than in the order the script produced them. J2 maps cells by header.
+
+### Coverage
+
+| Journey | Acceptance | What it proves |
+| --- | --- | --- |
+| J1 | A01 A02 A26 A50 | Contact form on background A: inspect, fill ×3, scroll, key, click, wait_for, finish. B stays active with its text, focus, and scroll. A is never activated. The result, evidence, activity, and journal are shown, with no fill values in the journal. |
+| J2 | A28 A29 A34 A35 | Extraction on two pages with dedupe (3 batches, 100 rows). A syntax error is `invalid_input` and an empty selector gives an honest 0. Sidebar preview and paging. JSON and CSV exports match the dataset. |
+| J3a/b/c | A04 A05 A32 A16 | Stop during a pending model request: the request is aborted, and the late tool call dispatches nothing. A late scraping batch never runs. An approval sent after Stop is refused and runs nothing. |
+| J4 | A43 A45 | The approval card shows purpose, world, effects, args, and full source. Reject runs nothing. Allow once runs and is journaled. A task grant covers later isolated scripts. A page-world script is highlighted, has no "allow for task", and is not covered by the grant. |
+| J5 | A06 A07 | Closing an unrelated tab: the run continues. Closing A during `wait_for`: stopped, journal settled, no errors in the UI or the diagnostics. |
+| J6 | A17 | An alert is accepted and recorded. A confirm raises a dialog card while B stays in front. After Accept the run completes. |
+| J7 | A47 | A message during a turn is shown as steering, appears in the next request, and starts no second conversation. |
+| J7b | A47 §3.6 | Regression: a steer sent during a tool call, then Stop before any model request carried it: "Your last message was not delivered" (fx had reported it applied when it queued it). |
+| J7c | A47 §3.6 | A steer sent while the turn's final response is held open reaches the model in exactly one request: fx makes one more request in the same turn, and the host does not resend it as a follow-up. |
+| J8 | A36 A41 / A39 | Flag on (`@webmcp`): `page__` tools are offered, and a purchase tool's card has no "allow for task". Flag off: no page tools, no errors, and DOM tools complete the task. |
+| J9 | A48 A25 | A remembered key is stored only as `{v, ciphertext, salt, iv, iterations}`. It does not appear in storage.local, any IndexedDB store (checkpoints included), prompts, or the diagnostics export. A wrong passphrase fails and the right one unlocks. |
+| J10 | A10 A03 | Real panel reload mid-run, then a sidebar close and reopen while on B: one session, one conversation, no re-sent prompt, and events still consumed. |
+| J11 | A18 A19 | The worker is stopped after a submission. The session is interrupted and nothing auto-runs. Resume starts a fresh conversation with `<recovery_summary>` (the click is marked done) and no replayed history or resubmission. |
+| J11b | A18 | The worker is stopped after an action script whose outcome is uncertain. Resume raises the host's recovery card before any model request; continuing gives a fresh conversation marked DO NOT REPEAT, and the script never runs twice. |
+| J12 | A01 A17 | The user, on A, opens a new tab mid-run (Chrome records A as its opener): the run is not paused. |
+| J13 | A17 | A `window.open` 600 ms after the agent's click on background A: a popup card, and the next proposed click waits for the answer. |
+| J14 / J14b / J14c | A04 A05 A09 A32 | The real side panel is closed (`sidePanel.close`) while A is in front, during a model request / a tool call / a scraping job: stopped, the late tool call or batch dispatches nothing, the in-flight call settles `cancelled`, the dataset is marked partial; reopening shows the history, Stopped, and Resume. |
+| J15 | A08 §12.3 | A→B→A four times with the real panel, a second window focused: still running, no pause; the agent navigates A and the same panel document stays. |
+| J16 | A02 §3.2 | A script-driven file chooser on background A is intercepted: a manual-step card, B stays active, A never activated. |
+| J17 | A21 §14 | A 401 fails the run with the mapped message and next step (no raw provider text); after Resume a transient 503 is retried and the task completes. |
+| J18 | A50 | The shipped `hover` and `navigate_history` back/forward/reload on background A: hover state, URLs, journal; B untouched, A never activated. |
+| J19 | A13 | `capture_page` on background A (red) while B (blue) is in front: the model request carries a JPEG whose pixels are A's red. |
+| J20 | A14 A17 | Navigating away from a page with a leave-page guard: a manual-step card instead of Chrome's prompt; A never activated; the row settles `cancelled`. |
+| J21 | A17 | A `prompt()` on background A answered with text from the sidebar card. |
+| J22 | §9.6.1 | Flag off: the declarative form's tool name and description are on its snapshot line. |
+| J23 | A37 | Flag on (`@webmcp`): after navigating to page 2, `page__search_products` is unavailable, `webmcp_list` shows the new tools, the sidebar shows 2 tools, one conversation. |
+| J24 | A38 | Flag on: a grant for `search_products`, then the page re-defines it: the grant ends, `page__` is unavailable, `webmcp_call` asks again and reaches the new definition. |
+| J25 | A40 A42 | Flag on: `quick_checkout` (annotated read-only, described as an order) needs approval without "allow for task"; the adversarial `get_store_info` changes nothing outside A and never sees the key. |
+| J6 (also) | A15 | While A waits for an answer, the action badge on B shows `!` (global badge), and clears when the run ends. |
+| J2 (also) | A35 §14 | Delete removes the dataset from the sidebar and from IndexedDB; an extraction's activity row expands to its mode and source. |
+
+**Results** (Chromium 156.0.8078.4, macOS arm64, headless): the full suite (`pnpm exec playwright test`, phase0 and
+journeys, both projects) passes: 49 passed and 4 skipped (the `@webmcp` journeys J8 flag-on, J23, J24, J25 in
+`default`, by design) in 7 of 8 full runs. J24 failed once: its first `webmcp_call` returned `unavailable` before any
+re-definition. It did not recur in 6 isolated repeats or the 7 later full runs; the cause is unknown.
+
+**Chrome for Testing 142.0.7444.175** (the minimum version, `CHROME_PATH=… pnpm exec playwright test --project=default`;
+142 has no WebMCP, so `webmcp-flag` is not run there): every journey passes, and 41 of 42 tests pass. P3's
+`document.visibilityState` poll of the hidden panel reads `visible` when P3 runs in the same browser after J6 (a
+dialog on A) or J15 (a second window); alone it passes 4 of 4. Differences seen on 142: a tab created while A is in
+front gets no `openerTabId` (J12 records it), `Runtime.terminateExecution` is allowed (P9), a nameless `<form>` is a
+generic AX node (the declarative-form note no longer depends on the AX role), and `Page.bringToFront` while A shows a
+dialog leaves the whole window hidden (J6 clicks the card through the DOM). `HEADED=1` was not run here.
+
+**Fixed since the first journeys run:**
+- J8 (flag on) failed on a product bug: every WebMCP listing was empty, so no `page__` tool was offered.
+  `lib/webmcp/bridge.ts` passed `onlyName = null` as a `Runtime.callFunctionOn` argument; chrome.debugger delivers a
+  `{ value: null }` CallArgument as `undefined` (probed), and `LIST_FN`'s `onlyName !== null` check then skipped every
+  tool. `LIST_FN` now filters only for a string. J8 passes as written, and the bridge's unit fake now delivers null as
+  undefined (12 unit tests failed before the fix).
+- `phase0.spec.ts` P3 failed on every run with "Attempting to use a disconnected port object": a test bug. Its probe
+  port `gentic-p3-probe` reaches the wired `SessionController.onConnect`, which disconnects any port that is not
+  `panel:<tabId>` from our sidebar page (spec §13); the listeners share the port, so the panel end saw a disconnect
+  right after connecting (probed: a foreign name is closed, `panel:<A>` from A's panel stays). P3 now connects
+  `panel:<A>` from A's panel, marks its port with a first `{p3: 'hello'}` message, and counts only its own `{seq}`
+  messages. Its measurements are unchanged.
+
+The journeys cover Phase 0 items that were listed above before they existed. Item 1 (`createFxAgent()` in the SW,
+libfx under the CSP) is exercised by every journey. Item 2 (stream, Gateway tool call, steering) is covered, with the
+Gateway scripted. Item 3 (event consumption while the sidebar is hidden) is
+covered by J1 and J2. Item 6 (cancel during inference or a tool) is covered by J3a and J5.
 

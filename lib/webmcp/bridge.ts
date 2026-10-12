@@ -11,7 +11,7 @@
 // prototypes. Host values reach page code only as Runtime.callFunctionOn arguments, never spliced
 // into source.
 
-import type { CdpTarget } from '../cdp/target';
+import { held, type CdpTarget } from '../cdp/target';
 import { diag } from '../shared/diag';
 import { LIMITS } from '../shared/limits';
 import type { PageToolAnnotations, PageToolRecord, ToolOutcome } from '../shared/types';
@@ -69,7 +69,10 @@ const PICK_API = `
 
 const DETECT_FN = `function () {${PICK_API} return shape; }`;
 
-/** `lim`: LIST_LIMITS. `budget`: characters left for this listing. `onlyName`: list just that tool (pre-call re-check). */
+/**
+ * `lim`: LIST_LIMITS. `budget`: characters left for this listing. `onlyName`: list just that tool (pre-call
+ * re-check); any non-string means all tools, since a null argument arrives as undefined (see inWorld).
+ */
 const LIST_FN = `async function (lim, budget, onlyName) {${PICK_API}
   if (!shape) return { shape, tools: [], skipped: 0 };
   const tools = [];
@@ -77,7 +80,7 @@ const LIST_FN = `async function (lim, budget, onlyName) {${PICK_API}
   for (const t of await ownTools()) {
     try {
       const name = typeof t.name === 'string' ? t.name : '';
-      if (onlyName !== null && name !== onlyName) continue;
+      if (typeof onlyName === 'string' && name !== onlyName) continue;
       const description = typeof t.description === 'string' ? t.description : '';
       const s = t.inputSchema;
       const schemaJson = s === undefined || s === null || s === '' ? null : typeof s === 'string' ? s : (JSON.stringify(s) ?? null);
@@ -185,6 +188,7 @@ async function inWorld<T>(t: CdpTarget, frameId: string, fn: string, args: unkno
         {
           functionDeclaration: fn,
           executionContextId,
+          // chrome.debugger delivers { value: null } as undefined (probed, Chromium 156): in-page code must not test `=== null`.
           arguments: args.map((value) => ({ value })),
           returnByValue: true,
           awaitPromise: true,
@@ -432,7 +436,7 @@ export async function callPageTool(
     return gone(`its registration could not be confirmed (${errorText(e)})`);
   }
   if (t.documentEpoch !== tool.documentEpoch) return gone('the page changed since it was listed');
-  if (signal.aborted) return cancelled();
+  if (held(t, signal)) return cancelled(); // Stop, or a pause that began during the re-check (spec §10)
 
   // Dispatch, racing the host deadline, cancellation, and dialogs.
   const callId = crypto.randomUUID();

@@ -126,6 +126,8 @@ export interface RenderOptions {
   /** Fail closed: true unless the node's value was verified safe to show. */
   isSecret(doc: FrameDoc, backendNodeId: number | undefined): boolean;
   refFor(doc: FrameDoc, node: AXNode, frameId: string, role: string, name: string): string | undefined;
+  /** Extra text for a form's line: its declarative WebMCP tool (spec §9.6.1). */
+  formNote?(doc: FrameDoc, backendNodeId: number | undefined): string | undefined;
   maxLines: number;
 }
 
@@ -211,7 +213,9 @@ function render(doc: FrameDoc, n: AXNode, depth: number, frameId: string, o: Ren
     budget.left--;
     into.push(line);
   };
-  if (n.ignored) return children(depth, out);
+  // A declarative WebMCP form is shown even where Chrome exposes it as a nameless generic node (Chrome 142).
+  const note = o.formNote?.(doc, n.backendDOMNodeId);
+  if (n.ignored && !note) return children(depth, out);
   if (SKIP.has(role)) return;
   const name = norm(str(n.name?.value));
   const indent = '  '.repeat(depth);
@@ -241,7 +245,7 @@ function render(doc: FrameDoc, n: AXNode, depth: number, frameId: string, o: Ren
   const interactive = INTERACTIVE.has(role) || editableRoot || (p.focusable === true && FLATTEN.has(role) && role !== 'RootWebArea');
   const region = REGIONS.has(role);
   const flatten = FLATTEN.has(role) || (role === 'group' && !name) || role === '';
-  const keep = o.interactive ? interactive || region : interactive || region || !flatten;
+  const keep = note !== undefined || (o.interactive ? interactive || region : interactive || region || !flatten);
   if (!keep) return children(depth, out);
 
   const nativeSelect = role === 'combobox' && p.editable === undefined;
@@ -271,7 +275,7 @@ function render(doc: FrameDoc, n: AXNode, depth: number, frameId: string, o: Ren
     }
   }
 
-  const display = editableRoot && FLATTEN.has(role) ? 'textbox' : (DISPLAY[role] ?? (role || 'generic'));
+  const display = note ? 'form' : editableRoot && FLATTEN.has(role) ? 'textbox' : (DISPLAY[role] ?? (role || 'generic'));
   const ref = (interactive || region) && n.backendDOMNodeId !== undefined ? o.refFor(doc, n, fid, display, name) : undefined;
   const value = raw ? (secret ? '[value hidden]' : JSON.stringify(clip(raw, 200))) : '';
   const head =
@@ -280,7 +284,7 @@ function render(doc: FrameDoc, n: AXNode, depth: number, frameId: string, o: Ren
     (ref ? ` [ref=${ref}]` : '') +
     states(role, p).map((s) => ` [${s}]`).join('') +
     (value ? `: ${value}` : inline ? `: ${clip(inline, 300)}` : '');
-  emit(out, head);
+  emit(out, note ? `${head} ${note}` : head);
   for (const l of sub) out.push(l);
 }
 
@@ -450,6 +454,37 @@ async function safeValueNodes(t: CdpTarget, doc: FrameDoc): Promise<Set<string>>
   return safe;
 }
 
+const MAX_TOOL_FORMS = 50;
+
+/**
+ * Declarative WebMCP forms (`form[toolname]`, spec §9.6.1): the note for each form's line, by node. Found through the DOM,
+ * not the AX role: Chrome 142 exposes a nameless <form> as a generic node. Page text, so defanged and bounded.
+ * ponytail: the document the snapshot starts in only; a declarative form inside an iframe is not annotated.
+ */
+async function toolForms(t: CdpTarget, doc: FrameDoc): Promise<Map<string, string>> {
+  const notes = new Map<string, string>();
+  const sid = doc.sessionId;
+  try {
+    const { root } = await ask(t, 'DOM.getDocument', { depth: 0 }, sid);
+    const { nodeIds } = await ask(t, 'DOM.querySelectorAll', { nodeId: root.nodeId, selector: 'form[toolname]' }, sid);
+    await Promise.all(
+      (nodeIds as number[]).slice(0, MAX_TOOL_FORMS).map(async (nodeId) => {
+        const { node } = await ask(t, 'DOM.describeNode', { nodeId }, sid);
+        const a: string[] = node?.attributes ?? [];
+        const attrs: Record<string, string> = {};
+        for (let i = 0; i + 1 < a.length; i += 2) attrs[a[i]!.toLowerCase()] = a[i + 1]!;
+        const name = norm(attrs.toolname ?? '');
+        if (!name || typeof node?.backendNodeId !== 'number') return;
+        const description = norm(attrs.tooldescription ?? '');
+        notes.set(nodeKey(sid, node.backendNodeId), `(webmcp tool ${JSON.stringify(clip(name, 64))}${description ? `: ${clip(description, 200)}` : ''})`);
+      }),
+    );
+  } catch {
+    // not annotated: the snapshot itself never fails over it
+  }
+  return notes;
+}
+
 const staleHint = (ref: string) => `Element reference ${ref} is stale (the page changed). Call inspect_page and use a fresh ref.`;
 
 export async function resolveRef(t: CdpTarget, refs: RefRegistry, ref: string): Promise<Resolved> {
@@ -508,13 +543,14 @@ export async function inspectPage(
   const doc = await loadDoc(t, region?.frameId ?? t.mainFrameId ?? '', region?.sessionId, 0, { frames: MAX_FRAMES }, startOf);
   const start = startOf(doc);
   if (region && !start) notes.push(`[region ${region.ref} has no rendered accessible content]`);
-  const safe = await safeValueNodes(t, doc);
+  const [safe, forms] = await Promise.all([safeValueNodes(t, doc), toolForms(t, doc)]);
   const snapshotId = refs.nextSnapshotId();
   const lines = start
     ? renderTree(doc, start, {
         interactive,
         maxLines: MAX_INTERNAL_LINES,
         isSecret: (d, id) => id === undefined || !safe.has(nodeKey(d.sessionId, id)),
+        formNote: (d, id) => (id === undefined ? undefined : forms.get(nodeKey(d.sessionId, id))),
         refFor: (d, n, frameId, role, name) =>
           refs.assign({ backendNodeId: n.backendDOMNodeId!, frameId, sessionId: d.sessionId, epoch, snapshotId, role, name: clip(name, 100) }),
       })
@@ -601,6 +637,6 @@ export async function extractContent(t: CdpTarget, refs: RefRegistry, opts: { re
   } catch (e) {
     if (!t.attached) return { status: 'error', summary: 'The debugger is no longer attached to the tab' };
     if (e instanceof PageTimeout) return { status: 'needs_attention', summary: `Extraction: ${e.message}`, hint: 'Ask the user for help with request_user_input; the tab may need to be shown.' };
-    return { status: 'error', summary: `Extraction failed: ${String((e as Error)?.message ?? e).slice(0, 200)}` };
+    return { status: 'error', summary: 'Extraction failed unexpectedly', evidence: defang(String((e as Error)?.message ?? e).slice(0, 200)) };
   }
 }

@@ -41,7 +41,8 @@ export const fxEngine: AgentEngine; // id 'fx', version '0.0.13', capabilities {
 // lib/engine/gateway-fetch.ts
 export interface GatewayRequestInfo { url: string; status?: number; ms: number; error?: string }
 export function createGatewayFetch(opts?: {
-  timeoutMs?: number;                              // default LIMITS.gatewayRequestTimeoutMs (120 s)
+  timeoutMs?: number;                              // default LIMITS.gatewayRequestTimeoutMs (120 s): wait for headers
+  idleMs?: number;                                 // default LIMITS.gatewayIdleTimeoutMs (60 s): longest silence in a Gateway body
   onRequest?(info: GatewayRequestInfo): void;
 }): typeof fetch;
 
@@ -52,7 +53,7 @@ export function isValidModelId(id: string): boolean;
 
 // lib/agent/instructions.ts
 export interface InstructionContext { tabId: number; url: string; title: string; task: string; image: boolean;
-  webmcpAvailable: boolean; pageToolNames: string[]; recoverySummary?: string }
+  webmcpAvailable: boolean; pageToolNames: string[]; recoverySummary?: string; recoveryKind?: 'resume' | 'follow_up' }
 export function buildInstructions(ctx: InstructionContext): string;
 ```
 
@@ -74,7 +75,7 @@ await fxEngine.checkSupport();                        // throws a user-presentab
 const conversation = await fxEngine.createConversation({
   modelId, apiKey, tools,                             // tools: HostToolSpec[] (fx limit: 64)
   instructions: buildInstructions({ tabId, url, title, task, image: modelOption(modelId).image,
-                                    webmcpAvailable, pageToolNames, recoverySummary }),
+                                    webmcpAvailable, pageToolNames, recoverySummary, recoveryKind }),
   fetch: createGatewayFetch({ onRequest: (r) => diag('gateway.request', { ...r }) }),
   onDiagnostic: (d) => diag(d.kind, d.data),
 });
@@ -187,7 +188,8 @@ The adapter therefore lets HTTP errors through, so that fx's recovery still work
 - **Gateway request options.** Requests are sent with `redirect: 'error'` and `credentials: 'omit'`. A 307/308 redirect would otherwise re-POST the key and the page-derived prompt (spec §13).
 - **Signals and timeout.** The timeout is combined with every caller signal (`init.signal` and a `Request`'s own signal) through `AbortSignal.any`.
   - The timeout covers only the wait for response headers. It is cleared when headers arrive, so long streamed answers are not cut off.
-  - It fires as a `TimeoutError` `DOMException`, which fx treats as a transport failure, not a user cancellation.
+  - After the headers, a Gateway body is piped through an idle timer (`idleBounded()`): `idleMs` without a chunk errors the body and aborts the request (spec §11.3, A21). A stream that keeps sending is never cut off, however long it runs; one that goes silent mid-turn fails instead of hanging until the turn's 30-minute limit. The caller's own signal (Stop) still ends it at once.
+  - Both fire as a `TimeoutError` `DOMException`, which fx treats as a transport failure, not a user cancellation.
 - **Accounting.** Each answered request is reported once, as `onRequest({url: protocol//host/path, status, ms})`.
   - Failures report `{url, ms, error: <error name> | 'blocked_destination'}`.
   - Reports never include the query, fragment, headers or body.
@@ -221,7 +223,12 @@ The adapter therefore lets HTTP errors through, so that fx's recovery still work
 - dialogs, and the rule that other tabs are off-limits
 - new tabs/windows and leave-page guards pause for the user (Phase 0 P8). Links, buttons and keys that would open a new tab are refused, and the model uses `navigate` with the link's URL instead. Leaving a guarded page (navigate, history, a link or submit click, Enter on a link or in a form, Space on a submit button) is not dispatched. **The host** raises the `manual_step` card. When the run resumes, the model calls `inspect_page` and does not ask again; a second `request_user_input` would ask the user twice
 - `capture_page` only for image-capable models (Phase 0 P7 confirmed target-specific capture works on hidden tabs); a text-only notice for models without image support
-- an optional recovery block (spec §11.2)
+- an optional recovery block (spec §11.2). `recoveryKind: 'resume'` (the default; the controller passes it for an
+  explicit Resume after Stop, a failure, or an interruption) heads it "# Resumed task" and calls the run a fresh run of
+  an interrupted task. `'follow_up'` (a new message after the task completed or went idle, once its conversation is
+  gone) heads it "# Earlier work in this session", with no "interrupted" sentence. Both keep the untrusted note,
+  `inspect_page` first, and the rule not to repeat uncertain or consequential actions, because open actions can be
+  listed either way
 
 **Neutralizing page-controlled input:**
 
@@ -249,6 +256,7 @@ The adapter therefore lets HTTP errors through, so that fx's recovery still work
 | `events` iterated twice | The second iterator throws. |
 | A Gateway redirect | The request fails (`redirect: 'error'`). |
 | A response that streams past the timeout | It is not cut off; the timeout covers headers only. |
+| A response body that goes silent after the headers | Errors after `idleMs` (`TimeoutError`); the turn fails with "The agent engine or the network failed." |
 
 ## Security and invariants
 
@@ -264,24 +272,23 @@ The adapter therefore lets HTTP errors through, so that fx's recovery still work
 ## Known limitations and ponytail ceilings
 
 - **`GATEWAY_RETRY_WINDOW_MS = 60_000`** (`ponytail:` in `fx.ts`). This is a fixed window, and `Retry-After` is ignored. It depends on fx 0.0.13's backoff schedule to land at about 61 s. Upgrade: honor `Retry-After`, or expose a normalized "retrying" event so the UI can show progress. During the window the turn shows no activity; only `fx.transport.response` diagnostics with the status appear.
-- **The Gateway timeout covers headers only** (`ponytail:` in `gateway-fetch.ts`). A stalled response body is bounded only by the run budget (`LIMITS.runDurationMs`) and Stop. Upgrade: an idle-chunk timer on the response body.
 - **fx-internal coupling.** fx-written text is detected through the `acp.receive` → `session/update` → `agent_message_chunk` shape and fx's "queue in push order" behavior. A libfx upgrade must re-run `fx-engine.test.ts`, whose 4xx tests fail if this changes.
   - A model chunk byte-identical to a still-pending fx error chunk would also be dropped. This has not been observed, and is implausible for `HTTP <n>: …` text.
 - **Terminal-request assumption.** A turn is judged failed when its latest model request failed. If a future fx made a request after the final answer, such as a post-turn compaction, and that request failed, a completed task would be reported as failed. fx 0.0.13 does not do this.
 - **fx-written notices after successful responses** are passed through as `text`, for example the `max_output_tokens` notice. Only text after HTTP errors is dropped.
-- **Steering timing.** `steering_applied` fires when fx queues the steer, which is the wasm backend's behavior, not at the model's safe boundary. A steer accepted just before a cancel was announced but never reached the model.
+- **Steering timing.** `steering_applied` fires when fx queues the steer, which is the wasm backend's behavior, not at the model's safe boundary. fx takes its queue while building the next model request, and drops what is still queued when the turn ends or is cancelled. So `steering_applied` does not mean the model received the steer, and the controller does not use it for delivery: it treats a steer as delivered once a model request starts after it (controller-and-background.md "Steering"; J7b, J7c). When a steer is queued during the response that ends a turn, fx makes one more request in the same turn to carry it (J7c).
 - **`tested: true` on curated models** means each is committed to the acceptance suite (spec §16). The browser-tool acceptance runs have not happened yet.
 - **Error messages are in English.** The UI can map `status` to its own text.
 
-## Phase 0 (real Chrome) still to verify
+## Phase 0 (real Chrome)
 
-The fx engine has only run in Node 25 with JSPI. In the MV3 service worker, Phase 0 (spec §7.1, §17) must prove the following:
+Every e2e journey runs the fx engine in the MV3 service worker (Chromium 156; Chrome for Testing 142): JSPI is
+available there, `fx-core.wasm` loads from the packaged `chrome-extension://` URL, and cancellation works (J3a, J5).
+The Gateway is scripted by replacing the worker's `fetch`, so these remain to verify against the real Gateway:
 
-- JSPI is available in the service worker.
-- `fx-core.wasm` loads from the packaged `chrome-extension://` URL.
-- Cancellation works.
-- The `redirect: 'error'` and `credentials: 'omit'` request options are accepted for Gateway requests from the worker.
+- The `redirect: 'error'` and `credentials: 'omit'` request options are accepted by the worker's real `fetch`.
 - The Gateway's real error status codes match the ones assumed here. The reviewer saw HTTP 400 for an unknown model ID.
+- Each curated model (A22).
 
 ## Tests
 
@@ -316,9 +323,10 @@ pnpm exec vitest run tests/unit/{fx-engine,gateway-fetch,models,instructions}.te
   - caller and `Request` signal propagation
   - an already-aborted signal
   - the header timeout, and a body that streams past it
+  - a body that stalls mid-stream errors after the idle timeout (regression, A21), and one that keeps streaming is untouched
   - exact success-path accounting (no query or headers)
   - a throwing reporter
-- **`models.test.ts` (22) and `instructions.test.ts` (11).** Cover:
+- **`models.test.ts` (22) and `instructions.test.ts` (12).** Cover:
   - model-ID validation, including negative cases
   - curated-entry copies
   - prompt-injection neutralization
@@ -328,6 +336,7 @@ pnpm exec vitest run tests/unit/{fx-engine,gateway-fetch,models,instructions}.te
   - the image and text-only variants, including `capture_page` offered only to image-capable models
   - the extraction guidance (rejected and allowed APIs, rewrite on `rejected`) and the leave-page guard and new-tab pauses (Phase 0 P8, P9)
   - **the leave-page guard line never tells the model to call `request_user_input`** (regression: the host already raised the card, so the user would be asked twice)
+  - **a `follow_up` recovery block is "Earlier work in this session" without "interrupted"; `resume` and the default stay "Resumed task"** (regression: a follow-up after completion was told the task had been interrupted)
 
 **Regression checks.** Each fix was mutation-checked by disabling it and confirming that a test fails:
 

@@ -26,7 +26,7 @@ only a cache, and storage is the source of truth. Neither module uses CDP.
 | §7.4 Streaming (batched activity) | `appendActivity` upserts a whole flush batch in one transaction |
 | §7.6, §11.3 Checkpoints, limits | `putCheckpoint` keeps only the latest checkpoint per session |
 | §8.1 Session record, browser restart | `putSession`/`getSession`/`allSessions`; `getBrowserSessionId` |
-| §9.5.5, §13, A35 Clear history | `clearSessionData` (atomic across all stores), `deleteDataset` |
+| §9.5.5, §13, A35 Clear history | `clearSessionData` (atomic across all stores), `deleteDataset`; the controller uses them for Clear history, Delete in Earlier sessions, Clear all, and retention |
 | §11.1 Action records | `putAction`, `actions` |
 | §13.1, A48, A19 Credential storage | `vault` |
 | §13, A25 No credential exposure | The vault never logs, diags, or puts the key in errors; the sidebar sees only `CredentialState` |
@@ -237,7 +237,7 @@ races a write can't bring back a stale key.
 | `datasetsFor` loads full dataset rows (up to `LIMITS.datasetRowsMax` = 20,000 each) just to count them, on every `PanelState`. | Keep a summary store, or cache in the controller. |
 | Durability is Chrome's default (relaxed). A record survives a worker or browser crash but not an OS crash or power loss. | Pass `{ durability: 'strict' }` for journal writes. |
 | No `unlimitedStorage` permission. IndexedDB is best-effort and counts against origin quota, and a quota failure rejects the write. | Add `unlimitedStorage` or call `navigator.storage.persist()` if datasets grow. |
-| The store has no retention policy of its own. "Clear history" is `clearSessionData`. | Add age-based pruning in the controller if needed. |
+| The store has no retention policy of its own. "Clear history" is `clearSessionData`; the controller prunes at startup (`LIMITS.historyRetentionMs`, controller doc "Earlier sessions, retention, clearing"). | — |
 | A blob with valid structure whose bytes were altered still reads as `'locked'` and counts failures. AES-GCM can't tell tampering apart from a wrong passphrase. The user recovers with Forget or by setting a new key. | Inherent to the design. |
 | `getBrowserSessionId` must be called from the worker only. Two contexts calling it for the first time at once could mint different ids. | Not needed while only the worker calls it. |
 

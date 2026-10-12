@@ -191,7 +191,7 @@ test('datasetsFor summarizes datasets of one session', async () => {
   await store.putDataset(dataset('s1', 'd1', 3, 2));
   await store.putDataset(dataset('s2', 'd2', 5, 1));
   expect(await store.datasetsFor('s1')).toEqual([
-    { datasetId: 'd1', label: 'products d1', rowCount: 3, fields: ['name', 'price'], truncated: false, batches: 2, updatedAt: 20 },
+    { datasetId: 'd1', label: 'products d1', rowCount: 3, fields: ['name', 'price'], truncated: false, incomplete: false, batches: 2, updatedAt: 20 },
   ]);
   await store.deleteDataset('d1');
   expect(await store.datasetsFor('s1')).toEqual([]);

@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from 'vitest';
-import { capturePage, click, fill, leaveGuard, navigate, navigateHistory, pressKey, readConsole, waitFor } from '../../lib/cdp/actions';
+import { capturePage, click, fill, leaveGuard, navigate, navigateHistory, pressKey, readConsole, selectOption, waitFor } from '../../lib/cdp/actions';
 import { RefRegistry } from '../../lib/cdp/snapshot';
 import type { CdpListener, TabTarget } from '../../lib/cdp/target';
 
@@ -162,6 +162,28 @@ describe('click', () => {
     expect(await click(f.t, f.refs, { ref: btn }, live())).toMatchObject({ status: 'stale_reference' });
     expect(await click(f.t, f.refs, { ref: 'button.buy' }, live())).toMatchObject({ status: 'not_found' });
     expect(f.methods()).not.toContain('Input.dispatchMouseEvent');
+  });
+
+  // A12, spec §9.3: a ref inside a frame whose document changed (iframe navigation), or whose OOPIF child session went
+  // away (process swap, frame removed), is stale: re-observe, never a guessed click.
+  test('a ref in a frame that navigated or whose child session is gone is stale, and nothing is dispatched (A12)', async () => {
+    const gone = fakeTab({
+      'DOM.resolveNode': (_p, sid) => {
+        if (sid === 'S1') throw new Error('Unknown CDP session for this tab');
+        return { object: { objectId: 'obj-x' } };
+      },
+    });
+    const inOopif = gone.refs.assign({ backendNodeId: 70, frameId: 'F1', sessionId: 'S1', epoch: 1, snapshotId: 's1', role: 'button', name: 'Pay' });
+    expect(await click(gone.t, gone.refs, { ref: inOopif }, live())).toMatchObject({ status: 'stale_reference' });
+
+    const navigated = fakeTab({
+      'DOM.resolveNode': () => {
+        throw new Error('No node with given id found');
+      },
+    });
+    const inFrame = navigated.refs.assign({ backendNodeId: 71, frameId: 'F2', epoch: 1, snapshotId: 's1', role: 'button', name: 'Pay' });
+    expect(await click(navigated.t, navigated.refs, { ref: inFrame }, live())).toMatchObject({ status: 'stale_reference' });
+    for (const f of [gone, navigated]) expect(f.methods().filter((m) => m.startsWith('Input.'))).toEqual([]);
   });
 
   test('a covered element is not_interactable and nothing is clicked', async () => {
@@ -344,10 +366,20 @@ describe('leave-page guard (regression, Phase 0 P8)', () => {
     expect(mouseTypes(f)).toEqual(['mouseMoved', 'mousePressed', 'mouseReleased']);
   });
 
-  test('a leaving click proceeds when the guard check itself fails (clicks fail open)', async () => {
-    const f = fakeTab({ 'DOMDebugger.getEventListeners': () => Promise.reject(new Error('boom')) }, { hit: { ok: true, navigates: true } });
-    expect(await click(f.t, f.refs, { ref: f.ref('link', 'Next page') }, live())).toMatchObject({ status: 'success' });
-    expect(mouseTypes(f)).toEqual(['mouseMoved', 'mousePressed', 'mouseReleased']);
+  // Regression (security review): a page that makes the check fail (a busy main thread times it out) must not get a
+  // leaving click or Enter dispatched past its own leave-page guard; the prompt would activate A (spec §3.2, A14).
+  test('a leaving click or Enter is not dispatched when the guard check itself fails', async () => {
+    const broken = { 'DOMDebugger.getEventListeners': () => Promise.reject(new Error('boom')) };
+    const unchecked = { status: 'needs_attention', data: { reason: 'beforeunload', checked: false } };
+    const f = fakeTab(broken, { hit: { ok: true, navigates: true } });
+    expect(await click(f.t, f.refs, { ref: f.ref('link', 'Next page') }, live())).toMatchObject(unchecked);
+    expect(dispatched(f)).toEqual([]);
+
+    const doc = new Doc();
+    const link = doc.el('A', { href: '/list?page=2' });
+    const k = fakeTab(broken, { nodes: { 50: link }, doc });
+    expect(await pressKey(k.t, k.refs, { key: 'Enter', ref: k.ref('link', 'x', 50) }, live())).toMatchObject(unchecked);
+    expect(dispatched(k)).toEqual([]);
   });
 
   test('Enter that would submit a form or follow a link is held back; Enter elsewhere is pressed', async () => {
@@ -398,11 +430,148 @@ describe('leave-page guard (regression, Phase 0 P8)', () => {
   });
 
   test('other dispatchers can run the same check (action scripts, WebMCP calls)', async () => {
-    expect(await leaveGuard(fakeTab({}, guarded).t, live(), false, 'Action script')).toMatchObject(paused);
+    expect(await leaveGuard(fakeTab({}, guarded).t, live(), false, 'Page tool')).toMatchObject(paused);
     expect(await leaveGuard(fakeTab().t, live(), true, 'Action script')).toBeUndefined();
     const broken = { 'DOMDebugger.getEventListeners': () => Promise.reject(new Error('boom')) };
     expect(await leaveGuard(fakeTab(broken).t, live(), false, 'Page tool')).toBeUndefined();
     expect(await leaveGuard(fakeTab(broken).t, live(), true, 'Page tool')).toMatchObject({ status: 'needs_attention', data: { checked: false } });
+  });
+});
+
+// Spec §11.1, A18: an outcome reached after input or navigation was sent says so, so the journal records "may have
+// happened" instead of a clean failure that recovery could repeat.
+describe('dispatched flag on failures after sending (regression, spec §11.1)', () => {
+  const gone = () => Promise.reject(new Error('No node with given id found'));
+
+  test('a click or key press that fails after its input was sent is marked dispatched; one that fails before is not', async () => {
+    const pressed = fakeTab({ 'Input.dispatchMouseEvent': (p) => (p.type === 'mouseReleased' ? gone() : {}) });
+    expect(await click(pressed.t, pressed.refs, { ref: pressed.ref('button', 'Pay') }, live())).toMatchObject({ status: 'stale_reference', data: { dispatched: true } });
+
+    const moved = fakeTab({ 'Input.dispatchMouseEvent': (p) => (p.type === 'mouseMoved' ? gone() : {}) });
+    const out = await click(moved.t, moved.refs, { ref: moved.ref('button', 'Pay') }, live());
+    expect(out.status).toBe('stale_reference');
+    expect(out.data).toBeUndefined(); // only the pointer moved: nothing was pressed
+    expect(mouseTypes(moved)).toEqual(['mouseMoved']);
+
+    const key = fakeTab({ 'Input.dispatchKeyEvent': (p) => (p.type === 'keyUp' ? Promise.reject(new Error('Target closed')) : {}) });
+    expect(await pressKey(key.t, key.refs, { key: 'Enter' }, live())).toMatchObject({ status: 'error', data: { dispatched: true } });
+
+    // The select function ran but reports it changed nothing (not a native select): not marked.
+    const sel = fakeTab();
+    const none = await selectOption(sel.t, sel.refs, { ref: sel.ref('combobox', 'Size'), value: 'M' }, live());
+    expect(none.status).toBe('not_interactable');
+    expect(none.data).toBeUndefined();
+  });
+
+  test('a navigation or reload that was sent and then failed is marked dispatched', async () => {
+    const reset = fakeTab({ 'Page.navigate': () => ({ errorText: 'net::ERR_CONNECTION_RESET' }) });
+    expect(await navigate(reset.t, { url: 'https://shop.test/pay' }, live())).toMatchObject({ status: 'error', data: { dispatched: true } });
+
+    const entry = { currentIndex: 0, entries: [{ id: 1, url: 'https://shop.test/', transitionType: 'link' }] };
+    const reload = fakeTab({
+      'Page.getNavigationHistory': () => entry,
+      'Page.reload': () => {
+        (reload.t as { url: string }).url = 'chrome-error://chromewebdata/';
+        reload.emit('Page.frameNavigated', { frame: { loaderId: 'L2' } });
+        reload.emit('Page.lifecycleEvent', { frameId: 'MAIN', loaderId: 'L2', name: 'load' });
+        return {};
+      },
+    });
+    expect(await navigateHistory(reload.t, { action: 'reload' }, live())).toMatchObject({ status: 'error', data: { dispatched: true } });
+
+    // Refused before sending: not marked.
+    const refused = await navigateHistory(fakeTab({ 'Page.getNavigationHistory': () => entry }).t, { action: 'back' }, live());
+    expect(refused.status).toBe('invalid_input');
+    expect(refused.data).toBeUndefined();
+  });
+});
+
+// Spec §4.1, §10: the run stops dispatching while it waits for the user. The tools layer checks the gate before calling
+// an action, but a pause can begin during the action's own awaits (ref resolution, the leave-page guard, the pointer
+// move); the action must then stop before it sends input or navigates.
+describe('a pause that begins during the pre-dispatch checks sends nothing (regression, spec §10)', () => {
+  const EFFECTS = /^(Input\.|Page\.(navigate|reload|navigateToHistoryEntry)$|DOM\.(focus|scrollIntoViewIfNeeded)$)/;
+  const history = { currentIndex: 1, entries: ['a', 'b', 'c'].map((p, i) => ({ id: i + 1, url: `https://shop.test/${p}`, transitionType: 'link' })) };
+  const resolve: Handler = (p) => ({ object: { objectId: `obj-${p.backendNodeId}` } });
+  const noGuard: Handler = () => ({ listeners: [] });
+  const moved: Handler = () => ({});
+
+  /** The run pauses (target.dispatchOpen() turns false) while `method` is answered; effects() is what was sent after. */
+  function pausingTab(method: string, answer: Handler, page: Record<string, any> = {}) {
+    let open = true;
+    let from = Infinity;
+    const f = fakeTab(
+      {
+        'Page.getNavigationHistory': () => history,
+        [method]: (p, sid) => {
+          if (open) [open, from] = [false, f.sent.length];
+          return answer(p, sid);
+        },
+      },
+      page,
+    );
+    Object.assign(f.t, { dispatchOpen: () => open });
+    const after = () => f.sent.slice(from);
+    return {
+      ...f,
+      effects: () => after().map((s) => s.method).filter((m) => EFFECTS.test(m)),
+      /** Page functions run after the pause, other than resolveRef's own connection check. */
+      pageFns: () => after().filter((s) => s.method === 'Runtime.callFunctionOn' && !s.params.functionDeclaration.includes('isConnected')),
+    };
+  }
+
+  test('ref tools stop when the pause begins while the ref is resolved', async () => {
+    const tools = {
+      click: (f: ReturnType<typeof pausingTab>) => click(f.t, f.refs, { ref: f.ref('button', 'Pay') }, live()),
+      fill: (f: ReturnType<typeof pausingTab>) => fill(f.t, f.refs, { ref: f.ref('textbox', 'Name'), value: 'Ada' }, live()),
+      select: (f: ReturnType<typeof pausingTab>) => selectOption(f.t, f.refs, { ref: f.ref('combobox', 'Size'), value: 'M' }, live()),
+      key: (f: ReturnType<typeof pausingTab>) => pressKey(f.t, f.refs, { key: 'a', ref: f.ref('textbox', 'Name') }, live()),
+    };
+    for (const [name, run] of Object.entries(tools)) {
+      const f = pausingTab('DOM.resolveNode', resolve);
+      expect(await run(f), name).toMatchObject({ status: 'cancelled' });
+      expect(f.effects(), name).toEqual([]);
+      expect(f.pageFns(), `${name}: no page function after the pause`).toEqual([]);
+    }
+  });
+
+  test('a leaving click, Enter on a link, navigate, and history stop when the pause begins during the leave-page check', async () => {
+    const link = () => {
+      const doc = new Doc();
+      const a = doc.el('A', { href: '/page2' });
+      doc.hit = a;
+      return { nodes: { 50: a }, doc };
+    };
+    const leavingClick = pausingTab('DOMDebugger.getEventListeners', noGuard, { ...link(), hit: { ok: true, navigates: true } });
+    expect(await click(leavingClick.t, leavingClick.refs, { ref: leavingClick.ref('link', 'Next', 50) }, live())).toMatchObject({ status: 'cancelled' });
+    expect(leavingClick.effects()).toEqual([]);
+
+    const enter = pausingTab('DOMDebugger.getEventListeners', noGuard, link());
+    expect(await pressKey(enter.t, enter.refs, { key: 'Enter', ref: enter.ref('link', 'Next', 50) }, live())).toMatchObject({ status: 'cancelled' });
+    expect(enter.effects()).toEqual([]);
+
+    const nav = pausingTab('DOMDebugger.getEventListeners', noGuard);
+    expect(await navigate(nav.t, { url: 'https://shop.test/next' }, live())).toMatchObject({ status: 'cancelled' });
+    expect(nav.effects()).toEqual([]);
+
+    for (const action of ['back', 'forward', 'reload'] as const) {
+      const h = pausingTab('DOMDebugger.getEventListeners', noGuard);
+      expect(await navigateHistory(h.t, { action }, live()), action).toMatchObject({ status: 'cancelled' });
+      expect(h.effects(), action).toEqual([]);
+    }
+  });
+
+  test('a click stops after the pointer move when the pause begins during it (like Stop, A05)', async () => {
+    const f = pausingTab('Input.dispatchMouseEvent', moved);
+    expect(await click(f.t, f.refs, { ref: f.ref('button', 'Pay') }, live())).toMatchObject({ status: 'cancelled' });
+    expect(mouseTypes(f)).toEqual(['mouseMoved']);
+  });
+
+  test('without a pause the same calls dispatch as usual', async () => {
+    const f = fakeTab();
+    Object.assign(f.t, { dispatchOpen: () => true });
+    expect(await click(f.t, f.refs, { ref: f.ref('button', 'Pay') }, live())).toMatchObject({ status: 'success' });
+    expect(mouseTypes(f)).toEqual(['mouseMoved', 'mousePressed', 'mouseReleased']);
   });
 });
 

@@ -102,6 +102,15 @@ describe('approval card', () => {
     expect(html).toMatch(/hidden or invisible characters/i);
   });
 
+  // Spec §14, §9.5.3 (regression): the card claimed undeclared navigation, network, or dialogs "stop it for your
+  // review" for every script. Only under a task grant do they end the allowance and pause; Allow once runs it as shown.
+  it('states what happens to undeclared effects accurately', () => {
+    const html = card(approvalRequest('() => 1'));
+    expect(html).not.toMatch(/stop it/);
+    expect(html).toContain('Effects are declared by the agent, not verified.');
+    expect(html).toMatch(/Allow this tool for this task.*navigation, a network request, or a dialog it did not declare.*allowance ends and the task pauses/s);
+  });
+
   it('shows clean code verbatim without a warning', () => {
     const html = card(
       approvalRequest('({ sel }) => document.querySelector(sel).click()', {
@@ -156,6 +165,7 @@ function panelState(patch: Partial<PanelState> = {}): PanelState {
     session: session(),
     activity: [],
     datasets: [],
+    earlier: [],
     credential: 'set',
     remembered: false,
     models: [],
@@ -194,8 +204,18 @@ describe('App', () => {
   });
 
   it("disables Resume while another tab's task is running (one running task, spec §3.1)", () => {
-    const html = renderApp(panelState({ otherRunning: { sessionId: 's2', tabId: 9, title: 'Mail' } }));
+    const html = renderApp(panelState({ otherRunning: { sessionId: 's2', generation: 1, tabId: 9, title: 'Mail' } }));
     expect(resumeButton(html)).toContain('disabled');
+  });
+
+  it('lists earlier sessions with Open here, which waits while this tab runs a task (spec §4, §8.1)', () => {
+    const earlier = [{ sessionId: 'old', title: 'Old shop', url: 'https://old.test/', task: 'Collect the old prices', status: 'interrupted' as const, updatedAt: 1 }];
+    const idle = renderApp(panelState({ earlier }));
+    expect(idle).toContain('Earlier sessions (1)');
+    expect(idle).toContain('Collect the old prices');
+    expect(idle).toMatch(/<button type="button">Open here<\/button>/);
+    const busy = renderApp(panelState({ earlier, session: session({ status: 'running' }) }));
+    expect(busy).toMatch(/<button type="button" disabled="">Open here<\/button>/);
   });
 
   it('an empty model choice shows the custom-ID field, not a curated model that looks selected', () => {

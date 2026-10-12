@@ -9,20 +9,51 @@ import { fakeBrowser } from 'wxt/testing/fake-browser';
 import type { CdpListener, TabTarget, TargetSignal } from '../../lib/cdp/target';
 import type { EngineTurnResult } from '../../lib/engine/types';
 import { SessionController } from '../../lib/session/controller';
+import { DISCONNECT_SKEW_MS } from '../../lib/session/lifecycle';
+import { store } from '../../lib/session/store';
+import { diagSnapshot } from '../../lib/shared/diag';
 import type { PanelEvent, PanelState } from '../../lib/shared/protocol';
 import type { ActivityEntry } from '../../lib/shared/types';
 
 const h = vi.hoisted(() => ({
   inputs: [] as string[],
+  /** Steering text delivered to the running turn. */
+  steers: [] as string[],
+  /** Instructions of every conversation created, and the latest one's tools and turn end. */
+  instructions: [] as string[],
+  tools: [] as import('../../lib/engine/types').HostToolSpec[],
+  end: (_r: import('../../lib/engine/types').EngineTurnResult) => {},
   attach: null as null | Promise<void>,
   signal: null as null | ((s: TargetSignal) => void),
   target: null as null | (TabTarget & { handleDialog: ReturnType<typeof vi.fn> }),
   listeners: new Set<(method: string, params: unknown) => void>(),
+  /** Every CDP command a tool sent, and an optional hook run before it is answered. */
+  sent: [] as string[],
+  onSend: null as null | ((method: string) => Promise<void> | void),
+  /** The page side of run_script (the script runner is faked; its dataset handling is real). */
+  runScript: null as null | (() => Promise<import('../../lib/cdp/script').ScriptRun>),
+  /** WebMCP tools the current document offers; null: WebMCP unavailable. */
+  pageTools: null as null | import('../../lib/webmcp/bridge').ListedPageTool[],
+  /** Sends a model request from the latest conversation; conversations closed so far. */
+  request: (): Promise<Response> => Promise.reject(new Error('no conversation yet')),
+  closed: 0,
+  /** When set, steer() waits for it and then refuses, as fx does for a steer that lands as its turn ends. */
+  steerRefusal: null as null | Promise<void>,
 }));
+
+vi.mock('../../lib/cdp/script', async (orig) => ({
+  ...(await orig<typeof import('../../lib/cdp/script')>()),
+  runScript: () => h.runScript!(),
+}));
+// A small page limit so a test can reach it (spec §9.5.5 "stop at configured page/record limits").
+vi.mock('../../lib/shared/limits', async (orig) => {
+  const real = await orig<typeof import('../../lib/shared/limits')>();
+  return { ...real, LIMITS: { ...real.LIMITS, datasetBatchesMax: 3 } };
+});
 
 vi.mock('../../lib/cdp/driver', async (orig) => ({
   ...(await orig<typeof import('../../lib/cdp/driver')>()),
-  attachTabTarget: async (tabId: number, onSignal: (s: TargetSignal) => void) => {
+  attachTabTarget: async (tabId: number, onSignal: (s: TargetSignal) => void, dispatchOpen?: () => boolean) => {
     await h.attach;
     h.signal = onSignal;
     const t = {
@@ -31,7 +62,14 @@ vi.mock('../../lib/cdp/driver', async (orig) => ({
       documentEpoch: 1,
       mainFrameId: 'MAIN',
       url: 'https://shop.test/',
-      send: async () => ({}),
+      dispatchOpen,
+      send: async (method: string, params?: { expression?: string }) => {
+        h.sent.push(method);
+        await h.onSend?.(method);
+        // An ordinary page for the leave-page check: a main-world window handle with no beforeunload listener.
+        if (method === 'Runtime.evaluate' && params?.expression === 'window') return { result: { objectId: 'window-1' } };
+        return method === 'DOMDebugger.getEventListeners' ? { listeners: [] } : {};
+      },
       on: (l: CdpListener) => (h.listeners.add(l), () => void h.listeners.delete(l)),
       detach: async () => void (t.attached = false),
       handleDialog: vi.fn(async () => {}),
@@ -50,15 +88,44 @@ vi.mock('../../lib/engine/fx', () => ({
     capabilities: { checkpoint: false, steer: true, imageToolResults: false },
     checkSupport: async () => {},
     listModels: async () => [],
-    createConversation: async () => ({
-      close: async () => {},
-      startTurn: (input: string) => {
-        h.inputs.push(input);
-        let end!: (r: EngineTurnResult) => void;
-        const result = new Promise<EngineTurnResult>((r) => (end = r));
-        return { events: (async function* () { await result; })(), result, steer: async () => {}, cancel: () => end({ stopReason: 'cancelled' }) };
-      },
-    }),
+    createConversation: async (o: { instructions: string; tools: typeof h.tools; fetch: typeof fetch }) => {
+      h.instructions.push(o.instructions);
+      h.tools = o.tools;
+      // A model request of this conversation, sent the way fx sends one: a POST through the transport it was given.
+      h.request = () => o.fetch('https://ai-gateway.vercel.sh/v1/ai/language-model', { method: 'POST', body: '{}' });
+      return {
+        close: async () => void h.closed++,
+        startTurn: (input: string) => {
+          h.inputs.push(input);
+          let end!: (r: EngineTurnResult) => void;
+          const result = new Promise<EngineTurnResult>((r) => (end = r));
+          h.end = end;
+          // As libfx's browser runtime does, a steer is echoed as a user message (steering_applied) the moment it is
+          // queued, before any model request carries it (node_modules/libfx/fx-sdk.js, turn.steer).
+          const queue: import('../../lib/engine/types').EngineEvent[] = [];
+          let wake = () => {};
+          let ended = false;
+          void result.then(() => ((ended = true), wake()));
+          const events = (async function* () {
+            for (;;) {
+              while (queue.length) yield queue.shift()!;
+              if (ended) return;
+              await new Promise<void>((r) => (wake = r));
+            }
+          })();
+          const steer = async (t: string) => {
+            h.steers.push(t);
+            if (h.steerRefusal) {
+              await h.steerRefusal;
+              throw new Error('no prompt is running');
+            }
+            queue.push({ type: 'steering_applied', text: t });
+            wake();
+          };
+          return { events, result, steer, cancel: () => end({ stopReason: 'cancelled' }) };
+        },
+      };
+    },
   },
 }));
 
@@ -67,7 +134,8 @@ vi.mock('../../lib/credentials/vault', () => ({
 }));
 vi.mock('../../lib/webmcp/bridge', async (orig) => ({
   ...(await orig<typeof import('../../lib/webmcp/bridge')>()),
-  detectWebMcp: async () => ({ available: false }),
+  detectWebMcp: async () => (h.pageTools ? { available: true, apiShape: 'document.modelContext' } : { available: false }),
+  listPageTools: async () => ({ tools: h.pageTools ?? [], toolSetHash: h.pageTools ? `set-${h.pageTools.length}` : undefined }),
 }));
 vi.mock('../../lib/cdp/snapshot', async (orig) => ({
   ...(await orig<typeof import('../../lib/cdp/snapshot')>()),
@@ -79,34 +147,58 @@ const URL0 = 'https://shop.test/';
 
 beforeEach(() => {
   h.inputs = [];
+  h.steers = [];
+  h.instructions = [];
   h.attach = null;
   h.signal = null;
   h.target = null;
   h.listeners.clear();
+  h.sent = [];
+  h.onSend = null;
+  h.runScript = null;
+  h.pageTools = null;
+  h.closed = 0;
+  h.steerRefusal = null;
   // Startup reconciliation lists debugger targets; nothing stale here.
   vi.spyOn(fakeBrowser.debugger, 'getTargets').mockImplementation((async () => []) as never);
+  // The Gateway behind h.request(): an empty answer, no network.
+  vi.spyOn(globalThis, 'fetch').mockImplementation((async () => new Response('{}')) as never);
 });
 
 /** A sidebar for a fresh tab, talking to a fresh controller over a fake port (messages cloned like a real port). */
-async function sidebar() {
-  const tab = await fakeBrowser.tabs.create({ url: URL0 });
+async function sidebar(opts: { active?: boolean } = {}) {
+  const tab = await fakeBrowser.tabs.create({ url: URL0, active: opts.active });
   const tabId = tab.id!;
   const c = new SessionController();
+  return { c, tabId, windowId: tab.windowId, ...connect(c, tabId), reopen: () => connect(c, tabId) };
+}
+
+/** One sidebar view of `tabId`: a panel Port to the controller. `close()` is the view going away (port disconnect). */
+function connect(c: SessionController, tabId: number) {
   const events: PanelEvent[] = [];
   let deliver: (m: unknown) => void = () => {};
+  let gone: () => void = () => {};
   const port = {
     name: `panel:${tabId}`,
     sender: { id: browser.runtime.id, url: browser.runtime.getURL(`/sidepanel.html?tabId=${tabId}`) },
     onMessage: { addListener: (f: (m: unknown) => void) => void (deliver = f) },
-    onDisconnect: { addListener: () => {} },
+    onDisconnect: { addListener: (f: () => void) => void (gone = f) },
     postMessage: (m: PanelEvent) => void events.push(structuredClone(m)),
     disconnect: () => {},
   };
   c.onConnect(port as never);
   let n = 0;
+  // Like the sidebar, commands for a run carry the generation of the snapshot it shows (spec §8.3) unless a test sets
+  // one: the latest, once the debounced state push has landed.
+  const FENCED = new Set(['message', 'stop', 'resume', 'close']);
   const send = async (body: Record<string, unknown>) => {
     const id = `c${++n}`;
-    deliver({ id, ...body });
+    let generation = {};
+    if (FENCED.has(body.type as string) && body.generation === undefined) {
+      await new Promise((r) => setTimeout(r, 80));
+      generation = { generation: state()?.session?.generation ?? 0 };
+    }
+    deliver({ id, ...body, ...generation });
     return vi.waitFor(() => {
       const r = events.find((e) => e.type === 'reply' && e.id === id);
       if (!r) throw new Error('no reply yet');
@@ -124,7 +216,7 @@ async function sidebar() {
     const req = state()!.session!.pendingAttention!;
     return send({ type: 'respond', sessionId, requestId: req.requestId, generation: req.fence.generation, response });
   };
-  return { c, tabId, send, state, activity, start, respond };
+  return { send, state, activity, start, respond, close: () => gone() };
 }
 
 const dialog = (message: string): TargetSignal => ({ type: 'dialog', dialogType: 'confirm', message, url: URL0, autoHandled: false });
@@ -163,18 +255,47 @@ describe('dialog cards (spec §10, A17)', () => {
   });
 });
 
+// Spec §4.1, §10: the run stops dispatching while it waits for the user. The tools layer's gate is checked before an
+// action starts; a pause that begins during the action's own checks must stop it too (regression: it was dispatched).
+describe('a pause that begins inside a tool (spec §10)', () => {
+  test('a dialog that opens while navigate checks the leave-page guard: no navigation is sent', async () => {
+    const p = await sidebar();
+    const sessionId = await p.start('Open the pricing page');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    h.onSend = async (method) => {
+      if (method !== 'DOMDebugger.getEventListeners') return;
+      h.signal!(dialog('Stay on this page?'));
+      await vi.waitFor(() => expect(p.state()?.session?.status).toBe('needs_attention'));
+    };
+    const navigate = h.tools.find((t) => t.name === 'navigate')!;
+    expect(await navigate.execute({ url: 'https://shop.test/pricing' }, { signal: new AbortController().signal })).toMatchObject({ status: 'cancelled' });
+    expect(h.sent).toContain('DOMDebugger.getEventListeners');
+    expect(h.sent).not.toContain('Page.navigate');
+
+    // Once the user answers, the next action dispatches as usual.
+    h.onSend = null;
+    expect(await p.respond(sessionId, 'dialog_dismiss')).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(p.state()?.session?.status).toBe('running'));
+    h.sent = [];
+    await navigate.execute({ url: 'https://shop.test/pricing' }, { signal: new AbortController().signal });
+    expect(h.sent).toContain('Page.navigate');
+    await p.send({ type: 'stop', sessionId });
+  });
+});
+
 describe('popup cards (A17)', () => {
   test('a second popup right after the first was answered still pauses with its own card', async () => {
     const p = await sidebar();
     const sessionId = await p.start('Sign in and pay');
     await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
 
-    p.c.onTabCreated({ id: 9001, openerTabId: p.tabId, url: 'https://accounts.example/' } as never);
+    // The driver's popup signal is A's own Page.windowOpen (Phase 0 P8: tabs.openerTabId names the active tab, not A).
+    h.signal!({ type: 'popup', url: 'https://accounts.example/' });
     await vi.waitFor(() => expect(p.state()?.session?.pendingAttention).toMatchObject({ category: 'popup', evidence: 'https://accounts.example/' }));
     expect(await p.respond(sessionId, 'completed')).toMatchObject({ ok: true });
     await vi.waitFor(() => expect(p.state()?.session?.status).toBe('running'));
 
-    p.c.onTabCreated({ id: 9002, openerTabId: p.tabId, pendingUrl: 'https://pay.example/' } as never);
+    h.signal!({ type: 'popup', url: 'https://pay.example/' });
     await vi.waitFor(() =>
       expect(p.state()?.session).toMatchObject({ status: 'needs_attention', pendingAttention: { category: 'popup', evidence: 'https://pay.example/' } }),
     );
@@ -206,4 +327,694 @@ describe('messages while a run is set up (spec §3.6, A47)', () => {
     await vi.waitFor(() => expect(p.activity().some((e) => e.kind === 'status' && /not delivered/.test(e.text))).toBe(true));
     expect(h.inputs).toHaveLength(0);
   });
+});
+
+// A follow-up after a finished task is not an interruption: the fresh conversation reads the journal as earlier work.
+// Only an explicit Resume after Stop or an interruption is framed as a resumed task (spec §11.2).
+describe('recovery framing for fresh conversations (spec §11.2)', () => {
+  test('a follow-up after completion gets "earlier work"; a resume after Stop gets "resumed task"', async () => {
+    const p = await sidebar();
+    const sessionId = await p.start('Find the cheapest socks');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    const finish = h.tools.find((t) => t.name === 'finish')!;
+    await finish.execute({ status: 'success', summary: 'The cheapest socks cost $3.', evidence: 'Price shown: $3.00' }, { signal: new AbortController().signal });
+    h.end({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(p.state()?.session?.status).toBe('completed'));
+
+    expect(await p.send({ type: 'start', tabId: p.tabId, task: 'Now add two pairs to the cart', modelId: MODEL })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(2));
+    expect(h.instructions[1]).toContain('# Earlier work in this session');
+    expect(h.instructions[1]).not.toMatch(/interrupted|# Resumed task/);
+
+    await p.send({ type: 'stop', sessionId });
+    await vi.waitFor(() => expect(p.state()?.session?.status).toBe('stopped'));
+    expect(await p.send({ type: 'resume', sessionId })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(h.instructions).toHaveLength(3));
+    expect(h.instructions[2]).toContain('# Resumed task');
+    expect(h.instructions[2]).toMatch(/interrupted/);
+  });
+});
+
+// Spec §11.2 steps 4–6, A18 (regression): an action whose outcome is unknown and that is not safe to repeat must not be
+// left to the model alone. Resume asks the user to reconcile it before the first turn.
+describe('resume with unfinished actions (spec §11.2, A18)', () => {
+  const rowOf = (sessionId: string, tabId: number, actionId: string, tool: string, retry: 'safe' | 'reconcile', status: 'uncertain' | 'prepared') => ({
+    actionId,
+    sessionId,
+    runId: 'r1',
+    generation: 1,
+    tool,
+    argsSummary: '{"ref":"e5"}',
+    target: { tabId, documentEpoch: 1, url: URL0 },
+    status,
+    retry,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  });
+
+  test('a recovery card lists the unsafe ones and holds the first turn until the user answers', async () => {
+    const p = await sidebar();
+    const sessionId = await p.start('Send the contact form');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    const row = (actionId: string, tool: string, retry: 'safe' | 'reconcile', status: 'uncertain' | 'prepared') => rowOf(sessionId, p.tabId, actionId, tool, retry, status);
+    await store.putAction(row('a1', 'click', 'reconcile', 'uncertain'));
+    await store.putAction(row('a2', 'scroll', 'safe', 'prepared'));
+    await p.send({ type: 'stop', sessionId });
+    await vi.waitFor(() => expect(p.state()?.session?.status).toBe('stopped'));
+
+    expect(await p.send({ type: 'resume', sessionId })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(p.state()?.session?.pendingAttention?.category).toBe('recovery'));
+    const card = p.state()!.session!.pendingAttention!;
+    expect(card.evidence).toContain('click');
+    expect(card.evidence).not.toContain('scroll'); // safe to repeat: the model may redo it
+    expect(card.responses).toEqual(['completed', 'stop']);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(h.inputs).toHaveLength(1); // no model turn before the answer
+
+    expect(await p.respond(sessionId, 'completed')).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(2));
+    expect(h.instructions.at(-1)).toContain('DO NOT REPEAT');
+    await p.send({ type: 'stop', sessionId });
+  });
+
+  // Regression: the user's answer was never recorded, so every later Resume raised the same card again, saying the
+  // actions were in progress when the task stopped.
+  test('actions the user reconciled on a recovery card are not raised again on a later Resume', async () => {
+    const p = await sidebar();
+    const sessionId = await p.start('Send the contact form');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    await store.putAction(rowOf(sessionId, p.tabId, 'a1', 'click', 'reconcile', 'uncertain'));
+    await p.send({ type: 'stop', sessionId });
+    await vi.waitFor(() => expect(p.state()?.session?.status).toBe('stopped'));
+    expect(await p.send({ type: 'resume', sessionId })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(p.state()?.session?.pendingAttention?.category).toBe('recovery'));
+    expect(await p.respond(sessionId, 'completed')).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(2));
+
+    await p.send({ type: 'stop', sessionId });
+    await vi.waitFor(() => expect(p.state()?.session?.status).toBe('stopped'));
+    expect(await p.send({ type: 'resume', sessionId })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(3)); // straight to the turn, no card
+    expect(p.state()!.session!.pendingAttention).toBeNull();
+    // Still reported to the model as earlier work, no longer as an unfinished action.
+    expect(h.instructions.at(-1)).toContain('click {"ref":"e5"}');
+    expect(h.instructions.at(-1)).not.toContain('Unfinished actions');
+    await p.send({ type: 'stop', sessionId });
+  });
+
+  test('a recovery card answered with Stop is raised again on the next Resume', async () => {
+    const p = await sidebar();
+    const sessionId = await p.start('Send the contact form');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    await store.putAction(rowOf(sessionId, p.tabId, 'a1', 'click', 'reconcile', 'uncertain'));
+    await p.send({ type: 'stop', sessionId });
+    await vi.waitFor(() => expect(p.state()?.session?.status).toBe('stopped'));
+    expect(await p.send({ type: 'resume', sessionId })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(p.state()?.session?.pendingAttention?.category).toBe('recovery'));
+    expect(await p.respond(sessionId, 'stop')).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(p.state()?.session?.status).toBe('stopped'));
+
+    expect(await p.send({ type: 'resume', sessionId })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(p.state()?.session?.pendingAttention?.category).toBe('recovery'));
+    expect(h.inputs).toHaveLength(1);
+    await p.send({ type: 'stop', sessionId });
+  });
+});
+
+// Spec §4 "Browser restarts: restore history … require explicit resume", §8.1, §13, A19, A35 (regression): sessions of
+// an earlier browser lifetime (or of a closed tab) were never shown, could not be resumed or cleared, and stayed in
+// IndexedDB forever.
+describe('earlier sessions (spec §4, §8.1, §13, A19)', () => {
+  const DAY = 24 * 60 * 60_000;
+  /** A session the previous browser lifetime left behind, with one activity row and one dataset. */
+  async function earlier(over: Partial<import('../../lib/shared/types').SessionRecord> = {}) {
+    const sessionId = crypto.randomUUID();
+    const now = Date.now();
+    await store.putSession({
+      sessionId,
+      browserSessionId: 'an-earlier-lifetime',
+      ownerTabId: 999_001, // a tab id of that lifetime; never rebound automatically (spec §8.1)
+      ownerWindowId: 1,
+      tabTitle: 'Old shop',
+      tabUrl: 'https://old.test/',
+      task: 'Collect the old prices',
+      modelId: MODEL,
+      engineId: 'fx',
+      engineVersion: 'test',
+      status: 'interrupted',
+      currentRunId: 'r-old',
+      generation: 3,
+      desiredPanelOpen: true,
+      documentEpoch: 0,
+      lastCheckpointId: null,
+      webmcp: { available: false },
+      pageTools: [],
+      grants: [],
+      pendingAttention: null,
+      lastActionId: null,
+      result: null,
+      failure: 'The extension restarted while the task was running.',
+      usage: { modelRequests: 0, actions: 0, inputTokens: 0, outputTokens: 0 },
+      createdAt: now - 1_000,
+      updatedAt: now - 1_000,
+      ...over,
+    });
+    await store.appendActivity([{ id: crypto.randomUUID(), sessionId, runId: 'r-old', at: now - 900, kind: 'user', text: 'Collect the old prices' }]);
+    await store.putDataset({
+      datasetId: `ds-${sessionId}`, sessionId, runId: 'r-old', label: 'prices', createdAt: now, updatedAt: now,
+      sources: [], fields: ['sku'], rows: [{ sku: 'A' }], truncated: false,
+    });
+    return sessionId;
+  }
+
+  test('are listed, open in this tab only on request, and then resume explicitly from a fresh look', async () => {
+    const old = await earlier();
+    const p = await sidebar();
+    await vi.waitFor(() => expect(p.state()?.earlier?.some((e) => e.sessionId === old)).toBe(true));
+    expect(p.state()!.earlier!.find((e) => e.sessionId === old)).toMatchObject({ task: 'Collect the old prices', status: 'interrupted', title: 'Old shop' });
+    expect(p.state()!.session).toBeNull(); // never bound to this tab on its own
+
+    expect(await p.send({ type: 'open_session', tabId: p.tabId, sessionId: old })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(p.state()?.session?.sessionId).toBe(old));
+    expect(p.state()!.activity.map((e) => 'text' in e && e.text)).toContain('Collect the old prices');
+    expect(p.state()!.datasets.map((d) => d.label)).toEqual(['prices']);
+    expect(p.state()!.earlier!.some((e) => e.sessionId === old)).toBe(false);
+    expect(h.inputs).toHaveLength(0); // opening is not resuming
+
+    expect(await p.send({ type: 'resume', sessionId: old })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    expect(h.instructions.at(-1)).toContain('Collect the old prices');
+    await p.send({ type: 'stop', sessionId: old });
+  });
+
+  // Regression: open_session kept the displaced session's conversation, and reopening that session left a run fenced to
+  // its old binding: the follow-up was accepted, the session showed running, and no turn ever started (holding the
+  // one-task slot until Stop).
+  test('a session displaced by Open and reopened on its tab answers a follow-up in a fresh conversation', async () => {
+    const old = await earlier();
+    const p = await sidebar();
+    const first = await p.start('Find the cheapest socks');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    h.end({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(p.state()?.session?.status).toBe('idle'));
+
+    expect(await p.send({ type: 'open_session', tabId: p.tabId, sessionId: old })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(p.state()?.session?.sessionId).toBe(old));
+    await vi.waitFor(() => expect(h.closed).toBe(1)); // the displaced session's conversation is released
+    expect(await p.send({ type: 'open_session', tabId: p.tabId, sessionId: first })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(p.state()?.session).toMatchObject({ sessionId: first, status: 'idle' }));
+
+    expect(await p.send({ type: 'message', sessionId: first, text: 'Now add two pairs to the cart' })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(2));
+    expect(h.inputs[1]).toContain('Now add two pairs to the cart');
+    expect(h.instructions.at(-1)).toContain('# Earlier work in this session');
+    await p.send({ type: 'stop', sessionId: first });
+    await vi.waitFor(() => expect(p.state()?.session?.status).toBe('stopped'));
+  });
+
+  test('delete removes one earlier session with its history and datasets', async () => {
+    const old = await earlier();
+    const p = await sidebar();
+    await vi.waitFor(() => expect(p.state()?.earlier?.some((e) => e.sessionId === old)).toBe(true));
+    expect(await p.send({ type: 'delete_session', sessionId: old })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(p.state()?.earlier?.some((e) => e.sessionId === old)).toBe(false));
+    expect(await store.getSession(old)).toBeUndefined();
+    expect(await store.activity(old, 10)).toEqual([]);
+    expect(await store.getDataset(`ds-${old}`)).toBeUndefined();
+  });
+
+  test('history older than the retention period is pruned at startup', async () => {
+    const stale = await earlier({ updatedAt: Date.now() - 31 * DAY });
+    const recent = await earlier();
+    const p = await sidebar();
+    await p.c.ready;
+    expect(await store.getSession(stale)).toBeUndefined();
+    expect(await store.getDataset(`ds-${stale}`)).toBeUndefined();
+    expect(await store.getSession(recent)).toBeDefined();
+  });
+
+  test('clear all history removes every session that is not running, in every lifetime, and the settings', async () => {
+    const old = await earlier();
+    const p = await sidebar();
+    const sessionId = await p.start('Keep this one running');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    await browser.storage.local.set({ prefs: { infobarNoticeSeen: true, lastModelId: MODEL } });
+
+    expect(await p.send({ type: 'clear_history', tabId: p.tabId, all: true })).toMatchObject({ ok: true });
+    expect(await store.getSession(old)).toBeUndefined();
+    expect(await store.getDataset(`ds-${old}`)).toBeUndefined();
+    expect((await store.allSessions()).map((s) => s.sessionId)).toEqual([sessionId]); // the running task is kept
+    expect((await browser.storage.local.get('prefs')).prefs).toMatchObject({ infobarNoticeSeen: false, lastModelId: null });
+    await p.send({ type: 'stop', sessionId });
+  });
+});
+
+// Spec §9.5.5, A34, A35: datasets are exported accurately, deleted for good, bounded by a page limit, and reported as
+// partial when the job that filled them was interrupted.
+describe('datasets (spec §9.5.5, A34, A35)', () => {
+  const signal = () => new AbortController().signal;
+  const extracted = (records: Record<string, unknown>[]) => async () => ({
+    outcome: { status: 'success' as const, summary: `Extracted ${records.length} records.` },
+    records,
+    truncated: false,
+    frameId: 'MAIN',
+    url: URL0,
+    codeHash: 'h',
+    durationMs: 1,
+    observed: { navigated: false, network: false, dialog: false },
+  });
+  const extract = (page: number) => ({ mode: 'extract', purpose: 'Collect SKUs', code: '() => []', args: { page }, dataset: { label: 'skus', dedupeKey: 'sku' } });
+  const runScriptTool = () => h.tools.find((t) => t.name === 'run_script')!;
+
+  test('a CSV export never drops columns: a dataset wider than CSV allows is refused, JSON keeps every field (regression)', async () => {
+    const p = await sidebar();
+    const sessionId = await p.start('Collect the wide table');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    const row = Object.fromEntries(Array.from({ length: 600 }, (_, i) => [`c${i}`, i]));
+    const now = Date.now();
+    await store.putDataset({ datasetId: 'wide', sessionId, runId: 'r', label: 'wide', createdAt: now, updatedAt: now, sources: [], fields: Object.keys(row).slice(0, 500), rows: [row], truncated: false });
+    expect(await p.send({ type: 'dataset_export', datasetId: 'wide', format: 'csv' })).toMatchObject({ ok: false, error: expect.stringMatching(/JSON/) });
+    const json = await p.send({ type: 'dataset_export', datasetId: 'wide', format: 'json' });
+    expect((json as { data: { text: string } }).data.text).toContain('"c599": 599');
+    await p.send({ type: 'stop', sessionId });
+  });
+
+  test('deleting a dataset while a batch is being added does not bring it back (regression)', async () => {
+    h.runScript = extracted([{ sku: 'A' }]);
+    const p = await sidebar();
+    const sessionId = await p.start('Collect SKUs');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    const first = await runScriptTool().execute(extract(1), { signal: signal() });
+    const id = (first as { data: { datasetId: string } }).data.datasetId;
+    expect(await store.getDataset(id)).toBeDefined();
+
+    // The next batch is held inside its read-modify-write of the dataset while the user deletes it.
+    const real = store.getDataset.bind(store);
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    let reached!: () => void;
+    const inside = new Promise<void>((r) => (reached = r));
+    let armed = true;
+    const spy = vi.spyOn(store, 'getDataset').mockImplementation(async (x) => {
+      const d = await real(x);
+      if (armed && x === id) {
+        armed = false;
+        reached();
+        await held;
+      }
+      return d;
+    });
+    try {
+      const second = runScriptTool().execute(extract(2), { signal: signal() });
+      await inside;
+      const del = p.send({ type: 'dataset_delete', datasetId: id });
+      await new Promise((r) => setTimeout(r, 20));
+      release();
+      await second;
+      expect(await del).toMatchObject({ ok: true });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await store.getDataset(id)).toBeUndefined();
+    await p.send({ type: 'stop', sessionId });
+  });
+
+  test('a dataset stops taking batches at the page limit and says so', async () => {
+    const p = await sidebar();
+    const sessionId = await p.start('Collect SKUs from every page');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    const outs = [];
+    for (let i = 1; i <= 4; i++) {
+      h.runScript = extracted([{ sku: `S${i}` }]);
+      outs.push(await runScriptTool().execute(extract(i), { signal: signal() }));
+    }
+    expect(outs[2]).toMatchObject({ data: { dataset: { added: 1, rowCount: 3 } } });
+    expect(outs[3]).toMatchObject({ data: { dataset: { added: 0, rowCount: 3, truncated: true } } });
+    expect((outs[3] as { summary: string }).summary).toMatch(/limit/);
+    await vi.waitFor(() => expect(p.state()?.datasets).toMatchObject([{ label: 'skus', rowCount: 3, batches: 3, truncated: true }]));
+    await p.send({ type: 'stop', sessionId });
+  });
+
+  test('a scraping job ended by Stop leaves its dataset marked partial; a turn that ends normally does not', async () => {
+    h.runScript = extracted([{ sku: 'A' }, { sku: 'B' }]);
+    const p = await sidebar();
+    const sessionId = await p.start('Collect SKUs');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    await runScriptTool().execute(extract(1), { signal: signal() });
+    h.end({ stopReason: 'end_turn' }); // the turn ends normally: the job is complete
+    await vi.waitFor(() => expect(p.state()?.session?.status).toBe('idle'));
+    await vi.waitFor(() => expect(p.state()?.datasets).toMatchObject([{ label: 'skus', incomplete: false }]));
+
+    expect(await p.send({ type: 'message', sessionId, text: 'Also collect page 2' })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(2));
+    h.runScript = extracted([{ sku: 'C' }]);
+    await runScriptTool().execute(extract(2), { signal: signal() });
+    await p.send({ type: 'stop', sessionId });
+    await vi.waitFor(() => expect(p.state()?.session?.status).toBe('stopped'));
+    await vi.waitFor(() => expect(p.state()?.datasets).toMatchObject([{ label: 'skus', rowCount: 3, incomplete: true }]));
+  });
+});
+
+// Spec §3.4, §4.1, A04, A05, A09: the sidebar closing while the task tab is in front, during a model request (the fake
+// turn never ends on its own) and with a tool call still to come. The lifecycle classifier and gate run for real.
+describe('closing the sidebar during a run (spec §4.1, A04 A05 A09)', () => {
+  const past = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const statusIn = async (sessionId: string) => (await store.getSession(sessionId))?.status;
+
+  test('an explicit close stops the run; late model output dispatches nothing; reopening shows it stopped', async () => {
+    const p = await sidebar({ active: true });
+    const sessionId = await p.start('Open the pricing page');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    const navigate = h.tools.find((t) => t.name === 'navigate')!;
+
+    p.c.onPanelClosed({ tabId: p.tabId, windowId: p.windowId }); // chrome.sidePanel.onClosed, then the view's port goes
+    p.close();
+    await past(DISCONNECT_SKEW_MS + 200);
+    await vi.waitFor(async () => expect(await statusIn(sessionId)).toBe('stopped'));
+
+    h.sent = [];
+    expect(await navigate.execute({ url: 'https://shop.test/pricing' }, { signal: new AbortController().signal })).toMatchObject({ status: 'cancelled' });
+    expect(h.sent).toEqual([]);
+
+    const again = p.reopen();
+    await vi.waitFor(() => expect(again.state()?.session).toMatchObject({ sessionId, status: 'stopped', desiredPanelOpen: true }));
+    expect(again.state()!.activity.some((e) => e.kind === 'status' && e.text === 'Stopped: you closed the sidebar.')).toBe(true);
+  });
+
+  test('a close that cannot be classified pauses with sidebar_closed; nothing dispatches; Resume on reopen continues', async () => {
+    const p = await sidebar({ active: true });
+    const sessionId = await p.start('Open the pricing page');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    const navigate = h.tools.find((t) => t.name === 'navigate')!;
+
+    p.close(); // no onClosed, no tab switch: unclassified, the decided fallback pauses (spec §4.1)
+    await past(DISCONNECT_SKEW_MS + 200);
+    await vi.waitFor(async () => expect(await statusIn(sessionId)).toBe('needs_attention'));
+    expect((await store.getSession(sessionId))?.pendingAttention?.category).toBe('sidebar_closed');
+
+    h.sent = [];
+    const pending = navigate.execute({ url: 'https://shop.test/pricing' }, { signal: new AbortController().signal });
+    await past(100);
+    expect(h.sent).toEqual([]); // held at the gate while paused
+
+    const again = p.reopen();
+    await vi.waitFor(() => expect(again.state()?.session?.pendingAttention?.category).toBe('sidebar_closed'));
+    expect(await again.send({ type: 'resume', sessionId })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(again.state()?.session?.status).toBe('running'));
+    await pending;
+    expect(h.sent).toContain('Page.navigate');
+    await again.send({ type: 'stop', sessionId });
+  });
+
+  test('a close reported with no view connected (no port disconnect follows) still stops the run (regression)', async () => {
+    const p = await sidebar();
+    const sessionId = await p.start('Open the pricing page');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    p.close(); // the view went away while A was in the background: hidden, the run goes on
+    await past(DISCONNECT_SKEW_MS + 200);
+    expect(await statusIn(sessionId)).toBe('running');
+
+    // The user returns to A, opens the panel, and closes it before its page connects.
+    await fakeBrowser.tabs.update(p.tabId, { active: true });
+    p.c.onTabActivated(p.tabId, p.windowId);
+    p.c.onPanelClosed({ tabId: p.tabId, windowId: p.windowId });
+    await past(DISCONNECT_SKEW_MS + 200);
+    await vi.waitFor(async () => expect(await statusIn(sessionId)).toBe('stopped'));
+  });
+});
+
+// Spec §12.3 (regression): the session follows a replaced tab (prerender, instant pages); so must its tab-specific panel
+// configuration, or the new tab id has none and the global panel is disabled.
+test('a replaced task tab keeps a tab-specific panel under its new id', async () => {
+  const setOptions = vi.spyOn(fakeBrowser.sidePanel, 'setOptions').mockImplementation((async () => {}) as never);
+  try {
+    const p = await sidebar();
+    const sessionId = await p.start('Fill the form');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    const added = (await fakeBrowser.tabs.create({ url: URL0 })).id!;
+    p.c.onTabReplaced(added, p.tabId);
+    await vi.waitFor(() => expect(setOptions).toHaveBeenCalledWith({ tabId: added, path: `sidepanel.html?tabId=${added}`, enabled: true }));
+    await vi.waitFor(async () => expect((await store.getSession(sessionId))?.ownerTabId).toBe(added));
+  } finally {
+    setOptions.mockRestore();
+  }
+});
+
+// Spec §4 "Debugger detaches unexpectedly" / infobar Cancel, §14, A20, A49: the controller's side of a detach.
+describe('debugger detach (spec §4, A20, A49)', () => {
+  const statusIn = async (sessionId: string) => (await store.getSession(sessionId))?.status;
+  /** A detach mid-run, as the real driver reports it: the target is no longer attached. */
+  async function detachMidRun(reason: string, closeTab = false) {
+    const p = await sidebar();
+    const sessionId = await p.start('Open the pricing page');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    const navigate = h.tools.find((t) => t.name === 'navigate')!;
+    if (closeTab) {
+      // chrome.tabs.get rejects for a closed tab (the fake's own tabs.remove can't run outside its default window).
+      const get = fakeBrowser.tabs.get.bind(fakeBrowser.tabs);
+      vi.spyOn(fakeBrowser.tabs, 'get').mockImplementation(((id: number) => (id === p.tabId ? Promise.reject(new Error(`No tab with id: ${id}.`)) : get(id))) as never);
+    }
+    (h.target as { attached: boolean }).attached = false;
+    h.signal!({ type: 'detached', reason });
+    h.sent = [];
+    return { p, sessionId, navigate };
+  }
+  const later = (navigate: { execute: (i: unknown, o: { signal: AbortSignal }) => Promise<unknown> }) =>
+    navigate.execute({ url: 'https://shop.test/pricing' }, { signal: new AbortController().signal });
+
+  test("cancelling Chrome's debugging bar stops the run, and nothing more is dispatched", async () => {
+    const { p, sessionId, navigate } = await detachMidRun('canceled_by_user');
+    await vi.waitFor(async () => expect(await statusIn(sessionId)).toBe('stopped'));
+    expect(await later(navigate)).toMatchObject({ status: 'cancelled' });
+    expect(h.sent).toEqual([]);
+    await vi.waitFor(() => expect(p.activity().some((e) => e.kind === 'status' && e.text === "Stopped: you cancelled Chrome's debugging bar.")).toBe(true));
+  });
+
+  test('a lost connection with the tab still open interrupts the run with a next step', async () => {
+    const { p, sessionId, navigate } = await detachMidRun('target_closed');
+    await vi.waitFor(async () => expect(await statusIn(sessionId)).toBe('interrupted'));
+    expect(await later(navigate)).toMatchObject({ status: 'cancelled' });
+    expect(h.sent).toEqual([]);
+    await vi.waitFor(() =>
+      expect(p.activity().find((e) => e.kind === 'error')).toMatchObject({ text: 'The agent lost its connection to the tab.', action: 'Resume to continue from a fresh look at the page.' }),
+    );
+  });
+
+  test('a detach because the task tab closed stops the run', async () => {
+    const { sessionId, navigate } = await detachMidRun('target_closed', true);
+    await vi.waitFor(async () => expect(await statusIn(sessionId)).toBe('stopped'));
+    expect(await later(navigate)).toMatchObject({ status: 'cancelled' });
+    expect(h.sent).toEqual([]);
+    vi.mocked(fakeBrowser.tabs.get).mockRestore();
+  });
+
+  test('a failed attach is explained in user terms; the browser error stays in the diagnostics (regression)', async () => {
+    let fail!: (e: Error) => void;
+    h.attach = new Promise((_, reject) => (fail = reject));
+    const p = await sidebar();
+    const sessionId = await p.start('Read this page');
+    fail(new Error('Cannot access a chrome:// URL'));
+    await vi.waitFor(async () => expect(await statusIn(sessionId)).toBe('failed'));
+    await vi.waitFor(() => expect(p.activity().some((e) => e.kind === 'error')).toBe(true));
+    const err = p.activity().find((e) => e.kind === 'error') as { text: string; action?: string };
+    expect(err.text).not.toMatch(/chrome:\/\//);
+    expect(err.text).toMatch(/can.t be controlled/);
+    expect(JSON.stringify(diagSnapshot())).toContain('Cannot access a chrome:// URL');
+  });
+});
+
+// Spec §4 "User manually navigates A during execution → pause, re-observe, and reconcile with the task".
+test('a navigation the user makes on A pauses the run; continuing steers the agent to look again', async () => {
+  const p = await sidebar();
+  const sessionId = await p.start('Fill the form');
+  await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+  h.signal!({ type: 'navigated', url: 'https://shop.test/account', epoch: 2, sameDocument: false, userInitiated: true });
+  await vi.waitFor(() => expect(p.state()?.session).toMatchObject({ status: 'needs_attention', pendingAttention: { category: 'user_navigation' } }));
+  expect(h.steers).toEqual([]);
+  expect(await p.respond(sessionId, 'completed')).toMatchObject({ ok: true });
+  await vi.waitFor(() => expect(p.state()?.session?.status).toBe('running'));
+  await vi.waitFor(() => expect(h.steers).toEqual([expect.stringMatching(/^Host note: the user navigated the tab themselves/)]));
+  // The host's note is not shown as something the user wrote.
+  expect(p.activity().some((e) => e.kind === 'user' && e.text.startsWith('Host note'))).toBe(false);
+  await p.send({ type: 'stop', sessionId });
+});
+
+// Spec §3.6, §7.4 (regression): fx echoes a steer (steering_applied) the moment it queues it, and drops whatever is still
+// queued when the turn ends or is cancelled. Only the next model request carries a steer to the model; a steer that
+// none carried was lost without a word when Stop ended the turn, or when the turn ended on its own.
+describe('steering delivery (spec §3.6, A47)', () => {
+  const STEER = 'Also note the currency';
+  const notDelivered = (p: { activity: () => ActivityEntry[] }) => p.activity().some((e) => e.kind === 'status' && /not delivered/.test(e.text));
+  const userRows = (p: { activity: () => ActivityEntry[] }) => p.activity().filter((e) => e.kind === 'user' && e.text === STEER);
+
+  test('a steer no model request carried yet is shown once and reported as not delivered on Stop', async () => {
+    const p = await sidebar();
+    const sessionId = await p.start('Collect the prices');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    expect(await p.send({ type: 'message', sessionId, text: STEER })).toMatchObject({ ok: true });
+    expect(h.steers).toEqual([STEER]);
+    await p.send({ type: 'stop', sessionId });
+    await vi.waitFor(() => expect(p.state()?.session?.status).toBe('stopped'));
+    await vi.waitFor(() => expect(notDelivered(p)).toBe(true));
+    expect(userRows(p)).toMatchObject([{ steering: true }]);
+  });
+
+  test('a steer the next model request carried counts as delivered: Stop reports nothing lost', async () => {
+    const p = await sidebar();
+    const sessionId = await p.start('Collect the prices');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    expect(await p.send({ type: 'message', sessionId, text: STEER })).toMatchObject({ ok: true });
+    await h.request();
+    await p.send({ type: 'stop', sessionId });
+    await vi.waitFor(() => expect(p.state()?.session?.status).toBe('stopped'));
+    expect(notDelivered(p)).toBe(false);
+  });
+
+  test('a steer sent during the final model response reaches the model as a follow-up turn, shown once', async () => {
+    const p = await sidebar();
+    const sessionId = await p.start('Collect the prices');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    await h.request(); // the response that will end the turn is streaming
+    expect(await p.send({ type: 'message', sessionId, text: STEER })).toMatchObject({ ok: true });
+    h.end({ stopReason: 'end_turn' }); // the turn ends with no request after the steer: the model never got it
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(2));
+    expect(h.inputs[1]).toContain(STEER);
+    await vi.waitFor(() => expect(userRows(p)).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(userRows(p)).toHaveLength(1); // the follow-up is not shown as a second message
+    await p.send({ type: 'stop', sessionId });
+  });
+
+  test('a steer refused because the turn ended meanwhile is delivered once, as the follow-up', async () => {
+    let refuse!: () => void;
+    h.steerRefusal = new Promise<void>((r) => (refuse = r));
+    const p = await sidebar();
+    const sessionId = await p.start('Collect the prices');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    const sent = p.send({ type: 'message', sessionId, text: STEER });
+    await vi.waitFor(() => expect(h.steers).toEqual([STEER]));
+    h.end({ stopReason: 'end_turn' }); // the turn ends while the steer is pending: its end takes the text along
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(2));
+    expect(h.inputs[1]).toContain(STEER);
+    refuse(); // then the engine refuses the steer
+    expect(await sent).toMatchObject({ ok: true });
+    h.end({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(p.state()?.session?.status).toBe('idle'));
+    await new Promise((r) => setTimeout(r, 150));
+    expect(h.inputs).toHaveLength(2); // not sent again
+    expect(userRows(p)).toHaveLength(1);
+  });
+
+  test('a steer a model request carried is not sent again when the turn ends', async () => {
+    const p = await sidebar();
+    const sessionId = await p.start('Collect the prices');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    expect(await p.send({ type: 'message', sessionId, text: STEER })).toMatchObject({ ok: true });
+    await h.request();
+    h.end({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(p.state()?.session?.status).toBe('idle'));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(h.inputs).toHaveLength(1);
+  });
+});
+
+// Spec §6.1, §8.3 (regression): Stop, Resume, Close, and messages carry the generation the sidebar rendered, so a
+// command from a view that lags behind never applies to a newer run of the session.
+test('a Stop from a view still showing an earlier run is refused; the current run goes on', async () => {
+  const p = await sidebar();
+  const sessionId = await p.start('Collect the prices');
+  await vi.waitFor(() => expect(p.state()?.session?.status).toBe('running'));
+  const seen = p.state()!.session!.generation; // what a lagging view still shows
+  await p.send({ type: 'stop', sessionId, generation: seen });
+  await vi.waitFor(() => expect(p.state()?.session?.status).toBe('stopped'));
+  expect(await p.send({ type: 'resume', sessionId, generation: p.state()!.session!.generation })).toMatchObject({ ok: true });
+  await vi.waitFor(() => expect(h.inputs).toHaveLength(2));
+  await vi.waitFor(() => expect(p.state()?.session?.status).toBe('running'));
+
+  expect(await p.send({ type: 'stop', sessionId, generation: seen })).toMatchObject({ ok: false, error: 'The task changed; check its status.' });
+  expect(await p.send({ type: 'message', sessionId, text: 'stale steer', generation: seen })).toMatchObject({ ok: false, error: 'The task changed; check its status.' });
+  await new Promise((r) => setTimeout(r, 100));
+  expect(p.state()?.session?.status).toBe('running');
+  expect(h.steers).toEqual([]);
+  await p.send({ type: 'stop', sessionId, generation: p.state()!.session!.generation });
+  await vi.waitFor(() => expect(p.state()?.session?.status).toBe('stopped'));
+});
+
+// Spec §10.1, A46: task grants and what ends them, through the controller.
+describe('task grants (spec §10.1, A46)', () => {
+  const signal = () => new AbortController().signal;
+  const script = { mode: 'action', purpose: 'Expand every section', code: '() => 1', effects: ['ui_state'] };
+  async function granted() {
+    h.runScript = async () => ({
+      outcome: { status: 'success', summary: 'The script ran.' },
+      truncated: false,
+      frameId: 'MAIN',
+      url: URL0,
+      codeHash: 'h',
+      durationMs: 1,
+      observed: { navigated: false, network: false, dialog: false },
+    });
+    const p = await sidebar();
+    const sessionId = await p.start('Expand the sections');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    const rs = h.tools.find((t) => t.name === 'run_script')!;
+    const first = rs.execute(script, { signal: signal() });
+    await vi.waitFor(() => expect(p.state()?.session?.pendingAttention?.category).toBe('approval'));
+    await p.respond(sessionId, 'allow_task');
+    expect(await first).toMatchObject({ status: 'success' });
+    await vi.waitFor(() => expect(p.state()?.session?.grants).toHaveLength(1));
+    return { p, sessionId, rs };
+  }
+
+  test('a top-level origin change ends the grant; the next script asks again (A46)', async () => {
+    const { p, sessionId, rs } = await granted();
+    h.signal!({ type: 'navigated', url: 'https://other.test/', epoch: 2, sameDocument: false, userInitiated: false });
+    await vi.waitFor(() => expect(p.state()?.session?.grants).toEqual([]));
+    const again = rs.execute(script, { signal: signal() });
+    await vi.waitFor(() => expect(p.state()?.session?.pendingAttention?.category).toBe('approval'));
+    await p.respond(sessionId, 'reject');
+    expect(await again).toMatchObject({ status: 'rejected' });
+    await p.send({ type: 'stop', sessionId });
+  });
+
+  test('revoking from the sidebar makes the next script ask again', async () => {
+    const { p, sessionId, rs } = await granted();
+    const grantId = p.state()!.session!.grants[0]!.grantId;
+    expect(await p.send({ type: 'revoke_grant', sessionId, grantId })).toMatchObject({ ok: true });
+    const again = rs.execute(script, { signal: signal() });
+    await vi.waitFor(() => expect(p.state()?.session?.pendingAttention?.category).toBe('approval'));
+    await p.send({ type: 'stop', sessionId });
+    expect(await again).toMatchObject({ status: 'cancelled' });
+  });
+
+  test('grants end with the turn: a follow-up instruction asks again (regression)', async () => {
+    const { p, sessionId } = await granted();
+    h.end({ stopReason: 'end_turn' }); // the agent ends its turn and waits for the user
+    await vi.waitFor(() => expect(p.state()?.session?.status).toBe('idle'));
+    expect(p.state()!.session!.grants).toEqual([]);
+    expect(await p.send({ type: 'message', sessionId, text: 'Now collapse them again' })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(2));
+    const again = h.tools.find((t) => t.name === 'run_script')!.execute(script, { signal: signal() });
+    await vi.waitFor(() => expect(p.state()?.session?.pendingAttention?.category).toBe('approval'));
+    await p.send({ type: 'stop', sessionId });
+    await again;
+  });
+});
+
+// Spec §4 "rediscover tools on the new document", §9.6.3, §14 "This page offers N tools" (regression): after a document
+// change the registry was emptied and stayed empty until the agent happened to list tools.
+test("a new document's page tools are rediscovered without the agent asking", async () => {
+  const tool = (name: string, epoch: number) => ({
+    name, description: `${name} tool`, inputSchema: { type: 'object' }, origin: 'https://shop.test', frameId: 'MAIN', documentEpoch: epoch, definitionHash: `h-${name}`,
+  });
+  h.pageTools = [tool('search_products', 1)];
+  const p = await sidebar();
+  const sessionId = await p.start('Find a lamp');
+  await vi.waitFor(() => expect(p.state()?.session?.pageTools.map((t) => t.name)).toEqual(['search_products']));
+
+  h.pageTools = [tool('list_reviews', 2), tool('add_review', 2)]; // the next page registers its own tools
+  h.signal!({ type: 'navigated', url: 'https://shop.test/reviews', epoch: 2, sameDocument: false, userInitiated: false });
+  await vi.waitFor(() => expect(p.state()?.session?.pageTools.map((t) => t.name)).toEqual(['list_reviews', 'add_review']), { timeout: 3_000 });
+  expect(p.state()!.session!.webmcp.available).toBe(true);
+  await p.send({ type: 'stop', sessionId });
 });

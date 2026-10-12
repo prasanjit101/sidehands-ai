@@ -149,3 +149,39 @@ describe('createGatewayFetch signals', () => {
     expect((await gatewayFetch(GATEWAY)).status).toBe(401);
   });
 });
+
+// Spec §11.3, A21 (regression): the timeout used to stop at the response headers, so a body that went silent mid-stream
+// hung the turn until its 30-minute limit. Now the body errors after a stretch with no data; a live stream is untouched.
+describe('streamed response bodies', () => {
+  /** A body that sends `chunks` (one every `everyMs`), then either ends or goes silent. */
+  const streamed = (chunks: string[], everyMs: number, end: boolean) =>
+    new Response(
+      new ReadableStream<Uint8Array>({
+        async start(c) {
+          for (const s of chunks) {
+            await new Promise((r) => setTimeout(r, everyMs));
+            c.enqueue(new TextEncoder().encode(s));
+          }
+          if (end) c.close(); // otherwise: headers sent, then silence
+        },
+      }),
+      { headers: { 'content-type': 'text/event-stream' } },
+    );
+
+  it('errors a body that stalls mid-stream after the idle timeout', async () => {
+    stubNetwork(() => streamed(['data: 1\n\n'], 5, false));
+    const res = await createGatewayFetch({ idleMs: 60 })(GATEWAY, { method: 'POST' });
+    const reader = res.body!.getReader();
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe('data: 1\n\n');
+    const started = Date.now();
+    await expect(reader.read()).rejects.toMatchObject({ name: 'TimeoutError' });
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+
+  it('leaves a body that keeps streaming alone, however long it runs in total', async () => {
+    stubNetwork(() => streamed(Array.from({ length: 8 }, (_, i) => `data: ${i}\n\n`), 20, true));
+    const res = await createGatewayFetch({ idleMs: 60 })(GATEWAY, { method: 'POST' });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe(Array.from({ length: 8 }, (_, i) => `data: ${i}\n\n`).join(''));
+  });
+});

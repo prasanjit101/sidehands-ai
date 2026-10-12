@@ -245,7 +245,11 @@ Notes on the rules:
    - The debugger's `onDetach` with reason `canceled_by_user` (A49).
    - The extension's Stop and Close commands.
 5. **`tab_replaced → hidden` only says the user didn't close the panel.** The controller still has to
-   rebind `ownerTabId` to `addedTabId`, or interrupt if the debugger target is lost.
+   rebind `ownerTabId` to `addedTabId` (and give the new id tab-specific panel options), or interrupt if
+   the debugger target is lost.
+6. **`sidePanel.onClosed` with no view connected.** No disconnect will follow, so the controller
+   classifies as if the view's disconnect were now (it appends one to a copy of the history). With a
+   view connected it waits for that view's own disconnect.
 
 ---
 
@@ -295,7 +299,12 @@ Notes on the rules:
 - **Navigation.** On every committed main-frame navigation of the assigned tab, call
   `grantsAfterOriginChange(grants, newTopOrigin, previousTopOrigin)`. A same-document navigation
   can't change the origin.
-- **Grants end with the task.** Clear `session.grants` on `completed`, `stopped`, and `new_session`.
+- **Grants end with the task, and with the turn.** Clear `session.grants` on `completed`, `stopped`,
+  `new_session`, and when a turn settles (`idle`): the agent handed control back to the user, the next
+  instruction is approved afresh, and navigation while the debugger is detached between turns is
+  never observed (A46). Each bulk end is logged as `grant.revoke` with a reason (spec §15).
+- **Revocation takes effect before the next dispatch**, including for a call already past the grant
+  lookup: the tools layer re-checks the `grantId` after its last await before dispatch.
 - **A44: an uncertain granted script.** If a granted script shows navigation, network activity, or a
   dialog, mark the result `uncertain`, remove that grant by `grantId`, then pause.
 - **Offering "Allow this tool for this task".**
@@ -347,7 +356,9 @@ Notes on the rules:
 5. **Reconnect latency.** Measure how fast the panel reconnects after a view reload or crash (rule 8,
    A10).
 6. **`tabs.onReplaced` on Chrome 142+.** Does it still occur, given that prerender2 activates in
-   place?
+   place? Partial answer (Chromium 156, throwaway probe): `chrome.tabs.discard` keeps the tab id and fires no
+   `onReplaced`, and no replacement was observed otherwise. A speculation-rules prerender did not activate in the
+   headless harness, so prerender is still unmeasured.
 7. **The fallback decision.** Decide whether the explicit close vs hide distinction is reliable
    enough to flip `UNCLASSIFIED_PANEL_CLOSE`.
 

@@ -10,7 +10,7 @@ controller implements the `ToolContext` it runs against (`lib/tools/context.ts`)
 | Spec | Where |
 | --- | --- |
 | §7.3, §9 narrow arguments, validated independently of the model | `obj()` schemas (`additionalProperties:false`, bounded strings); `validateArgs` in `wrap()` before any fence or dispatch |
-| §8.3, §10 run fence: no dispatch while paused or after Stop | `admit()` (budget, then `ctx.gate`), and again in `journaled()` after the journal write, the last await before dispatch |
+| §8.3, §10 run fence: no dispatch while paused or after Stop | `admit()` (budget, then `ctx.gate`), and again in `journaled()` after the journal write, the last await before the module; inside the module, `held(t, signal)` on `ctx.target.dispatchOpen` right before dispatch |
 | §3.5, A33 approvals and calls apply to the document they were made for | admitted epoch checked before dispatch (`movedFrom`); `pinDocument()` for action scripts; `PAGE_CHANGED` after an approval |
 | §9.2, §11.1 journal intent before dispatch, evidence after, redacted | `journaled()`, `summarize()`, `settledAs()` |
 | §3.5, §10, A14, A17 outcomes that need the user pause the run | `askFor()` in `wrap()`: popup, leave-page guard, page-tool step, unresponsive tab (`foreground`) |
@@ -42,33 +42,44 @@ tools (§9.6.3).
 2. `validateArgs(inputSchema, input)`; on failure, `invalid_input` with no fence, journal, or dispatch.
 3. Activity row with a redacted label (`logged()`); `script` details for run_script.
 4. While `run()` executes, a listener notes any non-alert `Page.javascriptDialogOpening` on the target.
-5. A thrown error becomes an outcome (`thrown()`: detached → `error`, `PageTimeout` → `needs_attention`).
+5. A thrown error becomes an outcome (`thrown()`: detached → `error`, `PageTimeout` → `needs_attention`, anything
+   else → `error` "The tool failed unexpectedly." with the defanged message in `evidence`: the model gets it, the
+   activity log does not, spec §14).
 6. `needs_attention` → `askFor()` picks the card, then `requestAttention(..., ['completed','stop'])` is awaited:
 
    | Outcome | Card |
    | --- | --- |
    | a blocking dialog was seen | none: the controller raised `dialog` from the driver signal; the next gate waits |
    | `data.popupUrl` | `popup` |
-   | `data.reason === 'beforeunload'` (leave-page guard, nothing sent) | `manual_step` |
+   | `data.reason === 'beforeunload'` (leave-page guard, nothing sent) | `manual_step`; with `data.checked === false` it says the check could not be done and nothing was done, not that the page has a guard |
    | `data.reason === 'user_interaction'` (set by `callTool`) | `manual_step` |
    | anything else (input not acknowledged, renderer unresponsive, stuck `wait_for`) | `foreground` (A14) |
 
-7. Activity updated with a redacted summary and any `datasetId`.
+7. Activity updated with a redacted summary and any `datasetId`, and `diag('tool.outcome', {tool, status})`, so the
+   diagnostics tell `uncertain` from `success` for every tool (the engine's `tool_end` has only `isError`, spec §15).
 
 ### Effects (`admit` → `journaled`)
 
 `admit()` runs `checkBudget`, then `gate`, and returns the admitted document epoch. `journaled()` writes intent
-(`journalPrepare`), then checks `gate` **again** and the document (`moved()`). If either fails, nothing is dispatched
-and the row settles `cancelled` (outcome `cancelled` or `MOVED`, a `stale_reference` with an inspect hint). Otherwise
-it dispatches and settles with `settledAs(out)`:
+(`journalPrepare`), then checks `gate` **again**, the document (`moved()`), and that the grant the call relies on
+(`entry.grantId`) was not revoked meanwhile. If any fails, nothing is dispatched and the row settles `cancelled`
+(outcome `cancelled`, `MOVED` — a `stale_reference` with an inspect hint — or `REVOKED`, a `rejected` saying it now
+needs approval). The action-script and page-tool dispatchers check the grant once more after their leave-page check,
+their last await before the module (spec §10.1 "Revoking takes effect before the next dispatch"). Otherwise it
+dispatches and settles with `settledAs(out)`:
 
 | Outcome | Journal |
 | --- | --- |
 | `success` | `verified` |
+| `needs_attention` with `data.reason: 'beforeunload'`, or `data.reason: 'grant_revoked'` | `cancelled` |
+| any other non-success with `data.dispatched: true` (input, navigation, script, or page tool already reached the page) | `uncertain` |
 | `uncertain`, `needs_attention` (input may still arrive) | `uncertain` |
-| `needs_attention` with `data.reason: 'beforeunload'` | `cancelled` |
 | `cancelled` | `cancelled` |
-| anything else | `failed` |
+| anything else (nothing was sent) | `failed` |
+
+`failed` is only ever "nothing reached the page", because recovery may take it as safe to repeat (spec §11.1, §11.2,
+A18). `data.dispatched` comes from `lib/cdp/actions.ts` (cdp doc, "Wiring"), from the runner for an action script that
+threw, and from `callTool` for a bridge `error` (the bridge returns `error` only after the call reached the page).
 
 Retry classes: `navigate`, `navigate_history` back/forward, `hover`, `scroll`, `wait_for`, extraction, and unflagged
 page-tool calls are `safe`; `navigate_history` reload is `unsafe`; clicks, fills, keys, selects, checks, action scripts, and risky page-tool calls
@@ -92,12 +103,20 @@ but are not journaled.
      approval card shows the purpose, source, args, effects, world, frame origin, and frame id. "Allow for task" is
      offered only for isolated `ui_state`/`form_values` scripts on an http(s) origin, and it grants **that frame's origin**.
   4. After approval, `moved()` returns `PAGE_CHANGED`, and nothing is granted or run.
-  5. `journaled(moved = pin.moved)` dispatches `runScript(pin.target, …)`. `pin.target` refuses `Runtime.evaluate`
+  5. `journaled(moved = pin.moved)` dispatches. First, when the effects include `navigate` or `submit`, the leave-page
+     guard (`leaveGuard(ctx.target, signal, true, 'Action script')`, fail closed, Phase 0 P8): a hit returns its
+     `needs_attention` outcome, nothing runs, `wrap()` raises `manual_step`, and the row settles `cancelled`. Then
+     `runScript(pin.target, …)`. `pin.target` refuses `Runtime.evaluate`
      once `moved()` is true. The runner maps that refusal to `stale_reference` ("nothing was executed"), so a commit
      during the runner's own awaits (hash, queue) can't run approved code on another document.
   6. A44: under a grant, if the script was **evaluated** (`success`, `uncertain`, `error`), any observed navigation,
      network request, or dialog → outcome `uncertain`, the grant is revoked, and an `uncertain_outcome` card is awaited.
      The controller queues it behind any dialog card that is showing.
+  7. A43, spec §3.5 "after approval, observe the page again": a script that ran (`success` or `uncertain`) comes back
+     with `data.observation`, a bounded (4,000 characters) `inspect_page` delta taken by the host, unless a dialog the
+     script opened blocks the page; if the page can't be read, the hint says to call `inspect_page`. Other approvals
+     and manual steps (page tools, `request_user_input`, attention cards) still re-observe through the hint: the model
+     must call `inspect_page` before acting.
 
 ### WebMCP
 
@@ -112,21 +131,32 @@ but are not journaled.
   1. Validates the args against the page schema (Chrome doesn't; fail closed). Risk signals are recomputed on every call.
   2. A purchase, send, or delete-class tool is never covered by a grant and is never offered one (A41).
   3. An approval re-checks the epoch and the top-level origin afterwards.
-  4. Journaled; `callPageTool` re-confirms the registration before it dispatches.
-  5. Large array results become a dataset.
+  4. Journaled. A call with any risk signal first runs the leave-page guard (`leaveGuard(ctx.target, signal, false,
+     'Page tool')`, fail open, unlike a leaving click, Phase 0 P8); a hit returns its outcome and nothing is called. Then
+     `callPageTool` re-confirms the registration before it dispatches. A bridge `error` gets `data.dispatched: true`.
+  5. A result too large for the model (`data.truncated`) becomes a dataset (spec §9.6.4): an array's records, the one
+     array a wrapper like `{results: [...], total}` holds, or else the whole result as one row.
   6. The output gets `redactResult()` (secret-named keys are hidden; JWT, bearer, and `key=value` tokens are redacted;
-     long ids are kept) and is tagged untrusted on every path.
+     long ids are kept) and is tagged untrusted on every path that reached the bridge (a guard outcome is host text).
   7. If the tool needs the user, the outcome carries `data.reason: 'user_interaction'`, and `wrap()` raises `manual_step`.
 
 ## Edge cases handled
 
 - A pause or Stop that arrives during the listing, the approval, or the journal write: nothing is dispatched, and the
   row settles `cancelled`.
+- A pause that arrives later, during a module's own awaits (`resolveRef`, the leave-page checks here and in the
+  modules, the runner's setup, the `callPageTool` re-confirmation): the module's last check, `held(t, signal)` on the
+  controller's `dispatchOpen`, returns `cancelled` and nothing is sent (spec §10; fixed after the e2e journeys, tests
+  in `cdp-actions`, `script-request`, `webmcp-policy`, and `controller-attention`). `pinDocument`'s wrapper forwards
+  `dispatchOpen` to the runner.
 - A main-frame or target-frame navigation while an approval card is open: `PAGE_CHANGED`. A navigation after
   approval, inside the runner: `stale_reference`.
 - Cross-origin frames: the card, the grant check, and a new grant all use the frame's origin. An opaque or empty
   origin never gets a grant.
 - A pre-dispatch `cancelled` or `stale_reference` from the runner never trips A44.
+- A guarded page: an action script declaring `navigate`/`submit` and a consequential page tool are not dispatched; the
+  user does that step (`manual_step`), and the row settles `cancelled`. A failure after input was sent settles
+  `uncertain`, never `failed`.
 - A dialog during any tool adds no second card. The popup and dialog cards are deduped by the controller.
 - Large or deep page-tool results: depth over 32 is replaced with a marker.
 
@@ -149,7 +179,10 @@ but are not journaled.
 | `redactTokens` copies three regexes from `redactSecrets` (without its long-id rule) | Export a no-ids variant from `lib/cdp/actions.ts` |
 | A frame nested inside an OOPIF (same process as it) has no session here, so action scripts there get `not_found` | Walk every OOPIF session's frame tree |
 | Dialog detection watches `Page.javascriptDialogOpening` events, and the page-tool step uses a `data.reason` marker | Have `actions.ts` and the bridge put `data.dialog` / `data.reason` in their outcomes |
-| A pause (not Stop) during a module's own pre-dispatch awaits (`resolveRef`, a leave-guard check, `callPageTool` re-confirmation, runner prep) does not stop that dispatch; page changes there are still caught by epochs and refs | Pass the gate into the modules, or have the controller abort the tool signal on pause |
+| An action script in a frame is checked against the top page's leave-page guard, though it may only navigate its frame (an extra pause, never a missed one) | Check the target frame's own guard and predict its scope |
+| A page tool without risk signals is not guard-checked; if it navigates a guarded page, Chrome shows the prompt | Check before every page-tool call (more pauses on guarded pages) |
+| Leave-page guard only before dispatches that predictably leave the page: an action script that does not declare `navigate`/`submit` (a grant-covered `ui_state` one included), `select_option`/`set_checked` whose change handler navigates, and a button handler that sets `location` are not checked; on a guarded page Chrome then brings the tab forward. Not changed on purpose: dirty-form guards are common exactly where scripts, selects, and checkboxes fill forms, and checking every such dispatch would pause routine, authorized form work (spec §3.5). The undeclared navigation is still detected afterwards (A44: `uncertain`, grant revoked, a pause) | A "proceed here" card response that accepts the foreground for one step |
+| `page__*` calls carry no stated purpose, so the "agent's stated purpose" risk signal (spec §9.6.5) only applies to `webmcp_call`; name, description, schema, and annotations still apply to both. A purpose argument can't be added to a page's own schema without colliding with its fields | Route risky page tools through `webmcp_call` only |
 | One tool call at a time per conversation | Fine for v1; parallel calls would need per-tab input locks |
 
 ## Needs verification on real Chrome
@@ -171,10 +204,22 @@ cross-origin `PAY` frame, and an event emitter). `click`, `fill`, `navigate`, `i
 - validation before the fence; a closed gate; journal ordering, including the second gate; redaction of fill values,
   secret args, and activity tokens
 - needs_attention cards (foreground, popup, leave-page; none for a dialog)
+- leave-page guard for scripts and page tools (regression, Phase 0 P8), through the real `leaveGuard` against the fake
+  target's CDP answers: a `submit`/`navigate` script on a guarded page does not run, raises `manual_step` after its
+  approval, and settles `cancelled`; a `ui_state` script there and a `submit` script on a plain page run; a failed check
+  does not run the script and the card says "Could not check … Nothing was done."; a consequential page tool is not
+  called on a guarded page (and its outcome is not tagged untrusted), a read-only one is
+- journal after dispatch (regression, spec §11.1): `stale_reference`/`error`/`timeout` with `data.dispatched` and a
+  thrown action script settle `uncertain`, a pre-dispatch `stale_reference` stays `failed`; a page tool whose own code
+  failed settles `uncertain`, an unavailable one `failed`
 - run_script: datasets, approval, A43–A45, the cross-origin frame origin and grant, a frame that navigated after
   approval, a commit inside the runner, and no A44 without evaluation
 - WebMCP: A41, A42, A37, A38 (grant revoke), argument validation, a pause or page change during listing, result
   redaction and untrusted tagging, and the exposure limits
+- regressions seen failing first: a grant revoked during the journal write or a page tool's leave-page check
+  dispatches nothing and settles `cancelled`; an unexpected browser error stays out of the activity log; a
+  `{results: [...]}` page-tool result is saved, any other large result as one row; an approved action script returns
+  a fresh observation; `tool.outcome` is in the diagnostics
 
 ```sh
 pnpm exec vitest run tests/unit/tools.test.ts

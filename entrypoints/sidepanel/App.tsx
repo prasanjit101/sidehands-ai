@@ -104,6 +104,12 @@ export function App({ client, tabId }: { client: PanelClient; tabId: number }) {
           <Datasets datasets={state.datasets} send={send} />
         </details>
       )}
+      {state.earlier.length > 0 && (
+        <details className="section">
+          <summary>Earlier sessions ({state.earlier.length})</summary>
+          <EarlierSessions state={state} send={send} />
+        </details>
+      )}
       <details className="section">
         <summary>Settings</summary>
         {state.credential === 'set' && <KeySettings remembered={state.remembered} send={send} />}
@@ -196,7 +202,7 @@ function Header({ state, tab, send }: { state: PanelState; tab: { title?: string
               type="button"
               className="danger"
               disabled={busy || status === 'stopping'}
-              onClick={() => void run({ type: 'stop', sessionId: s.sessionId })}
+              onClick={() => void run({ type: 'stop', sessionId: s.sessionId, generation: s.generation })}
             >
               Stop
             </button>
@@ -206,7 +212,7 @@ function Header({ state, tab, send }: { state: PanelState; tab: { title?: string
               type="button"
               className="primary"
               disabled={busy || slotTaken}
-              onClick={() => void run({ type: 'resume', sessionId: s.sessionId })}
+              onClick={() => void run({ type: 'resume', sessionId: s.sessionId, generation: s.generation })}
             >
               Resume
             </button>
@@ -216,7 +222,7 @@ function Header({ state, tab, send }: { state: PanelState; tab: { title?: string
               New session
             </button>
           )}
-          <button type="button" disabled={busy} onClick={() => void run({ type: 'close', sessionId: s.sessionId })}>
+          <button type="button" disabled={busy} onClick={() => void run({ type: 'close', sessionId: s.sessionId, generation: s.generation })}>
             {isActive(status) ? 'Stop and close' : 'Close'}
           </button>
         </div>
@@ -235,7 +241,12 @@ function OtherRunning({ other, send }: { other: NonNullable<PanelState['otherRun
         A task is running in “<span className="text">{other.title || `tab ${other.tabId}`}</span>”. Only one task runs at a
         time, and it won’t move to this tab. Stop it to start or resume a task here.
       </p>
-      <button type="button" className="danger" disabled={busy} onClick={() => void run({ type: 'stop', sessionId: other.sessionId })}>
+      <button
+        type="button"
+        className="danger"
+        disabled={busy}
+        onClick={() => void run({ type: 'stop', sessionId: other.sessionId, generation: other.generation })}
+      >
         Stop that task
       </button>
       <ErrorText error={error} />
@@ -254,6 +265,10 @@ function InfobarNotice({ send }: { send: Send }) {
       </p>
       <p>
         Clicking <strong>Cancel</strong> on that bar stops the task.
+      </p>
+      <p>
+        The agent never brings the task tab to the front. A page it works on can still open a new tab or window itself,
+        which Chrome shows in front; the task then pauses until you continue it.
       </p>
       <button type="button" className="primary" disabled={busy} onClick={() => void run({ type: 'ack_infobar_notice' })}>
         Got it
@@ -276,6 +291,56 @@ function ClearHistory({ state, send }: { state: PanelState; send: Send }) {
         onConfirm={() => void run({ type: 'clear_history', tabId: state.tabId })}
       />
       {active && <p className="muted">Stop the task to clear its history.</p>}
+      {/* Spec §13: clear conversation history, checkpoints, and settings. A running task is kept. */}
+      <ConfirmButton
+        label="Clear all history and settings"
+        prompt="Delete every conversation and dataset in this browser, and reset settings? A running task is kept."
+        confirmLabel="Clear all"
+        disabled={busy}
+        onConfirm={() => void run({ type: 'clear_history', tabId: state.tabId, all: true })}
+      />
+      <ErrorText error={error} />
+    </>
+  );
+}
+
+/**
+ * Sessions no open tab shows: from before a browser restart, of a closed tab, or replaced by New session (spec §4
+ * "restore history"). Opening one here is the user's explicit choice of tab (spec §8.1); it does not resume.
+ */
+function EarlierSessions({ state, send }: { state: PanelState; send: Send }) {
+  const { run, busy, error } = useCommand(send);
+  const active = !!state.session && isActive(state.session.status);
+  return (
+    <>
+      <p className="muted">Open one in this tab to see its history and data, or to resume it from a fresh look at this tab.</p>
+      <ul className="plain">
+        {state.earlier.map((e) => (
+          <li key={e.sessionId} className="earlier">
+            <div className="text">{e.task}</div>
+            <div className="muted text">
+              {STATUS[e.status]} · {e.title || e.url || 'Tab'} · {new Date(e.updatedAt).toLocaleString()}
+            </div>
+            <div className="actions">
+              <button
+                type="button"
+                disabled={busy || active}
+                onClick={() => void run({ type: 'open_session', tabId: state.tabId, sessionId: e.sessionId })}
+              >
+                Open here
+              </button>
+              <ConfirmButton
+                label="Delete"
+                prompt="Delete this session and its data?"
+                confirmLabel="Delete"
+                disabled={busy}
+                onConfirm={() => void run({ type: 'delete_session', sessionId: e.sessionId })}
+              />
+            </div>
+          </li>
+        ))}
+      </ul>
+      {active && <p className="muted">Stop the running task to open another session here.</p>}
       <ErrorText error={error} />
     </>
   );
@@ -389,7 +454,7 @@ function Composer({ state, send, modelId }: { state: PanelState; send: Send; mod
     const r = await run(
       fresh || !s
         ? { type: 'start', tabId: state.tabId, task: t, modelId }
-        : { type: 'message', sessionId: s.sessionId, text: t },
+        : { type: 'message', sessionId: s.sessionId, generation: s.generation, text: t },
     );
     // Keep the user's words only when the worker certainly didn't act on them. After a lost reply the
     // snapshot shows what happened; restoring would make Enter replay the task as steering (A03).

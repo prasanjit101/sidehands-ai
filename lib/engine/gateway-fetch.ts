@@ -13,10 +13,15 @@ export interface GatewayRequestInfo {
   error?: string;
 }
 
+/**
+ * `timeoutMs` bounds the wait for response headers; `idleMs` bounds each silence in a Gateway response body after them
+ * (spec §11.3, A21: a stream that stalls mid-turn fails instead of hanging until the turn's time limit).
+ */
 export function createGatewayFetch(
-  opts: { timeoutMs?: number; onRequest?(info: GatewayRequestInfo): void } = {},
+  opts: { timeoutMs?: number; idleMs?: number; onRequest?(info: GatewayRequestInfo): void } = {},
 ): typeof fetch {
   const timeoutMs = opts.timeoutMs ?? LIMITS.gatewayRequestTimeoutMs;
+  const idleMs = opts.idleMs ?? LIMITS.gatewayIdleTimeoutMs;
   const report = (info: GatewayRequestInfo) => {
     try {
       opts.onRequest?.(info);
@@ -53,17 +58,49 @@ export function createGatewayFetch(
         ...(target === 'gateway' ? { redirect: 'error' as const, credentials: 'omit' as const } : {}),
       });
       report({ url: describe(raw), status: response.status, ms: ms() });
-      return response;
+      return target === 'gateway' ? idleBounded(response, idleMs, timeout) : response;
     } catch (error) {
       report({ url: describe(raw), ms: ms(), error: error instanceof Error ? error.name : 'Error' });
       throw error;
     } finally {
-      // ponytail: the timeout covers the wait for response headers only. Streaming model output may
-      // legitimately run longer; a stalled body is bounded by the run budget and Stop (spec §11.3).
+      // The headers arrived: from here only silence in the body times out (idleBounded); a long stream is fine.
       clearTimeout(timer);
     }
   };
   return gatewayFetch as typeof fetch;
+}
+
+/** The body errors after `ms` with no data, and the request is aborted (the caller's own signal still works). */
+function idleBounded(response: Response, ms: number, request: AbortController): Response {
+  if (!response.body) return response;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stream!: TransformStreamDefaultController<Uint8Array>;
+  const arm = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      const reason = new DOMException(`The Gateway response stalled for ${ms} ms`, 'TimeoutError');
+      try {
+        stream.error(reason);
+      } catch {
+        // already closed or errored
+      }
+      request.abort(reason);
+    }, ms);
+  };
+  const body = response.body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      start(c) {
+        stream = c;
+        arm();
+      },
+      transform(chunk, c) {
+        arm();
+        c.enqueue(chunk);
+      },
+      flush: () => clearTimeout(timer),
+    }),
+  );
+  return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
 }
 
 function classify(raw: string): 'gateway' | 'extension' | null {

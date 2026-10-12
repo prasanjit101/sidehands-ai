@@ -120,4 +120,18 @@ describe('buildInstructions', () => {
     expect(text).toContain('Uncertain: clicked Submit.');
     expect(text).toContain('<recovery_summary>');
   });
+
+  it('frames a follow-up after finished work as earlier work, and only a resume as an interrupted task', () => {
+    const recoverySummary = 'Verified: filled "Email". Uncertain: clicked Submit.';
+    for (const resumed of [buildInstructions({ ...base, recoverySummary }), buildInstructions({ ...base, recoverySummary, recoveryKind: 'resume' })]) {
+      expect(resumed).toContain('# Resumed task');
+      expect(resumed).toMatch(/interrupted/);
+    }
+    const followUp = buildInstructions({ ...base, recoverySummary, recoveryKind: 'follow_up' });
+    expect(followUp).toContain('# Earlier work in this session');
+    expect(followUp).not.toMatch(/interrupted|Resumed task/);
+    expect(followUp).toContain('Uncertain: clicked Submit.');
+    // Open actions can still be listed there, so the do-not-repeat rule stays.
+    expect(followUp).toMatch(/Do not repeat an action marked uncertain/);
+  });
 });

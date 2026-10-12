@@ -481,7 +481,8 @@ function fakeTarget(frames: FakeFrame[]) {
         const ctx = contexts.get(params.executionContextId)?.ctx;
         if (!ctx) throw new Error('Cannot find context with specified id');
         const fn = vm.runInContext(`(${params.functionDeclaration})`, ctx);
-        const value = await fn(...params.arguments.map((a: { value: unknown }) => a.value));
+        // Like chrome.debugger (probed on Chromium 156): a { value: null } CallArgument reaches the page as undefined.
+        const value = await fn(...params.arguments.map((a: { value: unknown }) => a.value ?? undefined));
         const json = value === undefined ? undefined : JSON.stringify(value);
         t.transfers.push(json?.length ?? 0);
         return { result: { value: json === undefined ? undefined : JSON.parse(json) } };
@@ -636,6 +637,25 @@ describe('bridge', () => {
     t.documentEpoch = 2;
     expect((await callPageTool(t, tool!, {}, new AbortController().signal)).outcome.status).toBe('unavailable');
     expect([...main.received, ...ad.received]).toEqual([]);
+  });
+
+  // Regression (spec §10): a pause (dialog, popup, sidebar close) that began while the registration was re-confirmed
+  // still called the tool.
+  it('does not call the tool when the run pauses while its registration is re-confirmed', async () => {
+    const main = frame('main', ORIGIN, [searchTool]);
+    const t = fakeTarget([main]);
+    const [tool] = (await listPageTools(t)).tools;
+    let open = true;
+    const send = t.send.bind(t);
+    Object.assign(t, {
+      dispatchOpen: () => open,
+      send: (method: string, params?: Record<string, any>) => {
+        if (method === 'Runtime.callFunctionOn' && String(params?.functionDeclaration).includes('onlyName')) open = false;
+        return send(method, params);
+      },
+    });
+    expect((await callPageTool(t, tool!, { q: 'x' }, new AbortController().signal)).outcome.status).toBe('cancelled');
+    expect(main.received).toEqual([]);
   });
 
   it('refuses a subframe tool after that frame loads a new document; a fresh listing recovers', async () => {
