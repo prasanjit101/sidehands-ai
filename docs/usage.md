@@ -1,0 +1,259 @@
+# Using Gentic Browser AI
+
+A guide for the person using the extension. For how it is built, see [implementation/README.md](implementation/README.md);
+for the full reference on install, privacy and limits, see the [README](../README.md).
+
+## What it does
+
+You open a sidebar on a tab and describe a task. The agent works on **that tab only**: it reads the page, clicks, types,
+scrolls, navigates, runs small scripts to extract data, and calls tools the page offers (WebMCP). You keep using your
+other tabs while it works. It never switches tabs, focuses windows, takes over your mouse, or uses your clipboard.
+
+There is no account and no server. You bring an API key for a model provider, and the extension talks to that provider
+directly.
+
+## Before you start
+
+| You need | Notes |
+| --- | --- |
+| Chrome or Edge **142 or later**, on desktop | The same build runs in both. |
+| An API key | Vercel AI Gateway, OpenRouter, or a Qwen Cloud Token Plan. See [Choosing a provider](#choosing-a-provider-and-model). |
+| The extension loaded | `pnpm build`, then **Load unpacked** on `.output/chrome-mv3`. See [Install](#install). |
+
+### Install
+
+```sh
+pnpm install
+pnpm build
+```
+
+1. Open `chrome://extensions` (Edge: `edge://extensions`).
+2. Turn on **Developer mode**.
+3. Click **Load unpacked** and choose `.output/chrome-mv3`.
+4. Pin **Gentic Browser AI** from the puzzle-piece menu so its button is always visible.
+
+After you rebuild, click the reload icon on the extension's card. Reloading counts as a browser restart: unfinished
+tasks become *interrupted* and a session-only key is cleared (see [Closing things](#closing-the-sidebar-the-tab-or-the-browser)).
+
+## Your first task
+
+1. **Open a normal web page** (`https://…`) in the tab you want worked on. Browser-internal pages such as `chrome://`
+   or `edge://` and extension stores are protected by the browser; extensions generally can't debug them.
+2. **Click the toolbar button.** The sidebar opens for this tab. Each tab has its own sidebar, so it never follows you to
+   a different tab.
+3. **Add a key.** Pick the **Model provider**, paste its key into **Connect to …**, and click **Save key**. The field
+   clears immediately and the sidebar never shows the key again. Tick **Remember on this device** only if you want the
+   key to survive browser restarts; it is then encrypted with a passphrase you choose.
+4. **Read "Before your first task"** and click **Got it**. It explains the browser's "started debugging this browser"
+   bar (see [below](#the-started-debugging-this-browser-bar)).
+5. **Choose a model** (see the next section).
+6. **Describe the task** and press **Enter** (**Shift+Enter** for a new line). The button reads **Start**.
+
+The activity log shows each step as the agent works. When it finishes, the sidebar says *Task completed*.
+
+### Writing good tasks
+
+Say what you want, where, and what "done" looks like. The agent sees the page through an accessibility snapshot, so
+use the words that appear on the page.
+
+- *"Find the cheapest plan on this pricing page and tell me what it includes."*
+- *"Fill in the contact form with name 'Sam Lee' and email 'sam@example.com', but don't submit it."*
+- *"Collect the title, price and rating of every product on this page into a dataset."*
+- *"Go to the Billing tab, then summarise the last three invoices."*
+
+Tips:
+
+- Give the values for forms in the task.
+- Say **"don't submit"** or **"stop before paying"** when you want to review first. Ordinary clicks and typing run
+  without asking; approval cards cover only the cases under [When the agent needs you](#when-the-agent-needs-you).
+- For long lists, ask for a **dataset** (see [Collected data](#collected-data-datasets)) rather than a summary.
+- If it goes the wrong way, send a message to **steer** it rather than starting over.
+
+## Choosing a provider and model
+
+Pick the **Model provider** at the top of the sidebar. Each provider has its own key, stored and locked separately. A
+session keeps its model, so its provider is locked while a session has a task; start a **New session** to switch.
+
+| Provider | Get a key | Models |
+| --- | --- | --- |
+| **Vercel AI Gateway** | AI Gateway section of your Vercel dashboard | Five curated models, or **Custom model ID (untested)…** (`provider/model`) |
+| **OpenRouter** | openrouter.ai → Settings → Keys (`sk-or-…`) | Every OpenRouter model that accepts **images and text** and supports **tools** (loaded when you choose OpenRouter) |
+| **Qwen Cloud Token Plan** | Your Token Plan key (`sk-sp-…`) | Qwen3.8 Max, Qwen3.8 Flash, Qwen3.7 Plus, Qwen3.6 Flash |
+
+- **Image-capable models** can take screenshots when the agent needs to see the page. **Text-only models** (GLM 5.3 and
+  any custom Gateway ID) never get screenshots and work from the page snapshot alone, which suits most forms and
+  articles but not charts, canvases or visual layouts.
+- **"Untested"** means the model hasn't yet passed a run against the real API. OpenRouter and Qwen models are untested
+  until you've tried them.
+- Pay-as-you-go Qwen keys (`sk-ws-…`) do **not** work with the Token Plan endpoint.
+- Qwen's Personal Token Plan is meant for interactive use in agent tools. Automated or batch use can get the key
+  suspended; that risk falls on your key.
+
+**Keys and safety**
+
+- Use a **dedicated key** you can revoke, with a spending limit where the provider offers one.
+- Without "Remember", the key lasts until the browser restarts or the extension is reloaded.
+- With "Remember", you enter your passphrase (**Unlock**) after each browser restart. 8–1024 characters; wrong guesses
+  slow down after the third.
+- **Settings → Lock** clears the unlocked copy; **Forget key** deletes the key entirely.
+- Never paste a key into the task box or anywhere in a chat: the task text is sent to the model.
+
+## While the task runs
+
+### The sidebar
+
+- **Header:** the tab's title, the status, and **Stop**, **Resume**, **New session**, and **Stop and close** (**Close**
+  when idle).
+- **Activity log:** every step. Script rows expand to show their mode, purpose and full source.
+- **Composer:** while the agent works it reads **Steer**, and what you type adjusts the current turn. After the task
+  finishes it reads **Send** and starts a follow-up in the same session.
+- **Toolbar badge:** `•` while a task runs, `!` when it needs you.
+
+### Using other tabs
+
+Switch away freely. The sidebar hides with the task's tab and the task keeps running. Coming back shows the same session.
+Only one task runs across the whole extension at a time; another tab's sidebar shows it and offers **Stop that task**.
+
+### When the agent needs you
+
+The task pauses and an **attention card** appears (the badge shows `!`) for:
+
+| Card | What it's for |
+| --- | --- |
+| **Action script** | Shows the purpose, full source, arguments, declared effects and world. Page-world scripts, which run in the page's own JavaScript, are highlighted. |
+| **Page tool** | A consequential tool a page offers (WebMCP), with why it needs approval. |
+| **Page dialog** | A `confirm`, `prompt` or leave-page dialog. An `alert` is accepted automatically and recorded. |
+| **Popup / new tab** | The page opened one. The browser shows it in front. |
+| **File upload** | You choose the file; the agent can't. |
+| **Uncertain outcome / manual step** | The agent couldn't confirm an action; check the page, then continue. |
+| **You navigated** | You moved the task tab yourself, so the task paused. |
+
+Buttons: **Allow once**, **Allow this tool for this task**, **Reject**, **Accept** / **Dismiss**, **I've completed this
+step**, **Stop task**.
+
+- **Allow this tool for this task** is offered only for low-risk cases: scripts that run in the isolated world and only
+  change UI state or form values, and page tools with no purchase, payment, send, delete or transfer signals.
+- Grants appear under **Allowed for this task**, each with **Revoke**. They end when the turn ends, the site changes, or
+  the task stops.
+- Read the **full source** of any script before allowing it. The model wrote it and the page is untrusted.
+
+### Stop, Resume, New session
+
+- **Stop** ends the task. Nothing more is sent, but anything already sent to the page may have taken effect.
+- **Resume** (after a stop, a failure, an interruption, or a pause) starts a **fresh run** from a fresh look at the page,
+  with a summary of earlier work. If earlier actions were never confirmed and aren't safe to repeat, a **Recovery
+  needed** card lists them first so you can check the page.
+- **New session** starts over on this tab, and is also how you change the model.
+
+### Closing the sidebar, the tab, or the browser
+
+| You… | Result |
+| --- | --- |
+| switch tabs or windows | Task continues. |
+| reload the sidebar | Task continues. |
+| click **Stop and close** | Task stops and the sidebar closes. |
+| close the sidebar with the browser's own close button | The task is held for about a second, then stops or pauses (**Paused: the sidebar was closed**). Reopen to Resume or Stop. |
+| close the task's tab or window | Task stops. |
+| close any other tab | No effect. |
+| navigate the task tab yourself | Task pauses; continuing makes the agent re-read the page. |
+| click **Cancel** on the debugging bar | Task stops. |
+| restart the browser, or reload/update the extension | Unfinished work is marked *interrupted* and never resumes by itself. |
+
+Nothing ever resumes on its own. After a restart the session is under **Earlier sessions**: **Open here**, then **Resume**.
+
+## The "started debugging this browser" bar
+
+While a task is running, Chrome and Edge show **"Gentic Browser AI" started debugging this browser** with a **Cancel**
+button. That is how the extension controls the tab (the browser's debugging interface). It attaches only to the task tab
+and only while a turn is running, so the bar comes and goes. **Cancel** stops the task.
+
+## Collected data (datasets)
+
+When the agent extracts information, rows go into a named **dataset** stored locally in the extension's own database.
+Open **Datasets** in the sidebar to:
+
+- see each dataset's row count, batch count, and **partial** if a limit was hit or the job was interrupted;
+- **Preview** it, 25 rows per page;
+- **Export JSON** or **Export CSV** (CSV is refused above 500 columns; use JSON);
+- **Delete** it.
+
+Columns come out in alphabetical order. Limits: 20,000 rows and 200 batches per dataset, 20 datasets per run. The model
+sees only a short preview, never the whole dataset.
+
+## Earlier sessions, settings, and history
+
+- **Earlier sessions** (newest 20) lists sessions no open tab is showing: after a restart, from a closed tab, or replaced
+  by New session. **Open here** attaches one to the current tab without resuming it; **Delete** removes it. They are
+  deleted automatically after 30 days untouched.
+- **Settings** holds the key state, **Lock**, **Forget key**, the privacy note, **Clear history** (this tab's sessions)
+  and **Clear all history and settings** (everything not running).
+- **Debug** shows the tab, session, run, engine, model, usage and WebMCP status. **Export diagnostics** saves a redacted
+  JSON file with no key, field values or page text. Attach it to bug reports.
+
+## Page tools (WebMCP)
+
+Some pages offer their own tools to agents. This is experimental and off by default.
+
+1. Enable `chrome://flags/#enable-webmcp-testing` (Edge: `edge://flags/#enable-webmcp-testing`) and relaunch.
+2. Open a secure (`https://` or localhost) page that offers tools.
+3. The sidebar then says **This page offers N tools**. Otherwise it says WebMCP isn't available and the agent uses the
+   page's regular controls.
+
+Chrome 142 doesn't have WebMCP; it has been verified on Chromium 156. Only tools from the top page and its same-origin
+frames are listed.
+
+## Microsoft Edge differences
+
+Everything above applies. Edge's sidebar behaves differently:
+
+- **One sidebar per window.** The first toolbar click on a second tab may show the first tab's sidebar with **This sidebar
+  belongs to another tab**. Click **Open the sidebar for this tab**, or the toolbar button again.
+- **After switching tabs**, the task tab's sidebar can stay hidden. Click the toolbar button to show it; the task keeps
+  running either way.
+- **Closing the sidebar pauses** the task rather than stopping it, because Edge doesn't report closes. Reopen it to
+  **Resume** or **Stop**, or use **Stop and close**.
+
+## What gets sent where
+
+- **To your chosen provider** (and from it to the model's maker): your task and messages, the tab's URL and title, what
+  the agent sees on the page (text and labels, with password and secret-looking field values left out), script source and
+  short result previews, page-tool names and results, and screenshots (image-capable models only).
+- **Never sent:** other tabs, full datasets, diagnostics, or your key beyond the provider's own authorization header.
+- **Stored on your device:** sessions, the activity log, an action journal (fill values are not recorded), and datasets.
+  Clear them under **Settings**.
+
+Each task's requests go only to its own provider. The extension has no backend and no analytics.
+
+## Troubleshooting
+
+| You see | Do this |
+| --- | --- |
+| **Start** is disabled; hint says *Read the note about the browser's debugging bar first* | Click **Got it** on the first-task note. |
+| *Choose a model or enter a valid model ID* | Pick a model; for a custom Gateway ID use `provider/model`. |
+| *Another task is running. Stop it to start one here.* | Use **Stop that task** (or stop it in its own tab). |
+| *The agent can't run in this browser right now* | Open **Debug** for the reason. The agent engine needs JavaScript Promise Integration (JSPI) in the service worker; without it, tasks can't start. If the worker failed to start, reload the extension. |
+| *… rejected your key* | Check you chose the matching provider and pasted the right key. Qwen needs a Token Plan key (`sk-sp-…`). |
+| *… is out of credits or quota* | Top up or switch provider/key. |
+| *… refused this request* | The model may not be in your plan, or the content was flagged. Pick another model. |
+| *Couldn't load OpenRouter's model list* | Check your connection and choose OpenRouter again. |
+| *That OpenRouter model isn't available here* | It no longer takes images or tools. Choose another or start a new session. |
+| Rate limit (429) or server errors | The turn fails after about a minute of retries. Wait and Resume. |
+| Sidebar says *Reconnecting to the extension…* | The service worker restarted. It reconnects by itself. |
+| Task is **Interrupted** | Click **Resume**. If a **Recovery needed** card appears, check the page first. |
+| The agent can't click or fill something | Pages with cross-site iframes nested more than one level, or unusual widgets, may not work. Do that step yourself and click **I've completed this step**. |
+| A file upload | You must choose the file yourself when the card appears. |
+| Something else | **Debug → Export diagnostics**, and share the file. |
+
+## Limits worth knowing
+
+- One running task at a time, on one tab. No multi-tab workflows.
+- Per-turn budget: 30 minutes, 150 model requests, 300 actions.
+- A page's own `window.open`, or a leave-page prompt the extension didn't predict, can still bring the tab to the front.
+  The task then pauses with a card.
+- Resume starts a fresh conversation with a summary; it does not restore the earlier model context.
+- OpenRouter and Qwen support is tested against scripted providers, not yet against the live APIs. Run `pnpm test:live`
+  with your own keys to check a provider, or try a small task first.
+- The native sidebar close button, the debugging bar's **Cancel**, and branded Chrome still need manual verification
+  ([acceptance-matrix.md](implementation/acceptance-matrix.md#manual-checks-before-release)).
+
+More detail: [README](../README.md) · [spec.md](../spec.md) · [implementation docs](implementation/README.md).

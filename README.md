@@ -301,6 +301,7 @@ coverage.
 
 ## Documentation
 
+- [docs/usage.md](docs/usage.md): how to use the extension, from install to troubleshooting.
 - [spec.md](spec.md): product and technical specification (the source of truth).
 - [docs/implementation/README.md](docs/implementation/README.md): index of the implementation docs, in reading order.
 - [docs/implementation/acceptance-matrix.md](docs/implementation/acceptance-matrix.md): status of acceptance criteria
