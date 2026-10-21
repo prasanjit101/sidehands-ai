@@ -11,6 +11,7 @@ import type { EngineTurnResult } from '../../lib/engine/types';
 import { SessionController } from '../../lib/session/controller';
 import { DISCONNECT_SKEW_MS } from '../../lib/session/lifecycle';
 import { store } from '../../lib/session/store';
+import { LIMITS } from '../../lib/shared/limits';
 import { diagSnapshot } from '../../lib/shared/diag';
 import type { PanelEvent, PanelState } from '../../lib/shared/protocol';
 import type { ActivityEntry } from '../../lib/shared/types';
@@ -41,6 +42,8 @@ const h = vi.hoisted(() => ({
   steerRefusal: null as null | Promise<void>,
   /** Model and provider of every conversation created. */
   configs: [] as { modelId: string; providerLabel?: string }[],
+  /** When set, the engine saves checkpoints and this produces their bytes. */
+  checkpoint: null as null | (() => Promise<Uint8Array>),
 }));
 
 vi.mock('../../lib/cdp/script', async (orig) => ({
@@ -87,7 +90,13 @@ vi.mock('../../lib/engine/fx', () => ({
   fxEngine: {
     id: 'fx',
     version: 'test',
-    capabilities: { checkpoint: false, steer: true, imageToolResults: false },
+    capabilities: {
+      get checkpoint() {
+        return h.checkpoint !== null;
+      },
+      steer: true,
+      imageToolResults: false,
+    },
     checkSupport: async () => {},
     listModels: async () => [],
     createConversation: async (o: { modelId: string; apiKey: string; providerLabel?: string; instructions: string; tools: typeof h.tools; fetch: typeof fetch }) => {
@@ -99,6 +108,7 @@ vi.mock('../../lib/engine/fx', () => ({
         o.fetch('https://ai-gateway.vercel.sh/v4/ai/language-model', { method: 'POST', headers: { authorization: `Bearer ${o.apiKey}` }, body: '{}' });
       return {
         close: async () => void h.closed++,
+        checkpoint: () => h.checkpoint!(),
         startTurn: (input: string) => {
           h.inputs.push(input);
           let end!: (r: EngineTurnResult) => void;
@@ -165,11 +175,26 @@ beforeEach(() => {
   h.closed = 0;
   h.steerRefusal = null;
   h.configs = [];
+  h.checkpoint = null;
   // Startup reconciliation lists debugger targets; nothing stale here.
   vi.spyOn(fakeBrowser.debugger, 'getTargets').mockImplementation((async () => []) as never);
   // The Gateway behind h.request(): an empty answer, no network.
   vi.spyOn(globalThis, 'fetch').mockImplementation((async () => new Response('{}')) as never);
 });
+
+/** The session's stored checkpoints, read straight from IndexedDB (the store has no reader for them). */
+function checkpointsOf(sessionId: string): Promise<unknown[]> {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open('gentic', 1);
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const req = db.transaction('checkpoints').objectStore('checkpoints').index('bySession').getAll(sessionId);
+      req.onsuccess = () => (db.close(), resolve(req.result));
+      req.onerror = () => (db.close(), reject(req.error));
+    };
+  });
+}
 
 /** A sidebar for a fresh tab, talking to a fresh controller over a fake port (messages cloned like a real port). */
 async function sidebar(opts: { active?: boolean } = {}) {
@@ -643,6 +668,100 @@ describe('datasets (spec §9.5.5, A34, A35)', () => {
     }
     expect(await store.getDataset(id)).toBeUndefined();
     await p.send({ type: 'stop', sessionId });
+  });
+
+  test('clearing history while a settled turn still marks its dataset complete does not bring it back (regression)', async () => {
+    h.runScript = extracted([{ sku: 'A' }]);
+    const p = await sidebar();
+    await p.start('Collect SKUs');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    const first = await runScriptTool().execute(extract(1), { signal: signal() });
+    const id = (first as { data: { datasetId: string } }).data.datasetId;
+
+    // The settled turn's "mark complete" is held inside its read-modify-write of the dataset while history is cleared.
+    const real = store.getDataset.bind(store);
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    let reached!: () => void;
+    const inside = new Promise<void>((r) => (reached = r));
+    let armed = true;
+    const spy = vi.spyOn(store, 'getDataset').mockImplementation(async (x) => {
+      const d = await real(x);
+      if (armed && x === id) {
+        armed = false;
+        reached();
+        await held;
+      }
+      return d;
+    });
+    try {
+      h.end({ stopReason: 'end_turn' });
+      await inside;
+      const clear = p.send({ type: 'clear_history', tabId: p.tabId });
+      await new Promise((r) => setTimeout(r, 20));
+      release();
+      expect(await clear).toMatchObject({ ok: true });
+      await new Promise((r) => setTimeout(r, 20));
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await store.getDataset(id)).toBeUndefined();
+  });
+
+  test('clearing history while a settled turn is still saving its checkpoint leaves no checkpoint behind (regression)', async () => {
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    let reached!: () => void;
+    const inside = new Promise<void>((r) => (reached = r));
+    h.checkpoint = async () => {
+      reached();
+      await held;
+      return new Uint8Array([1, 2, 3]);
+    };
+    const p = await sidebar();
+    const sessionId = await p.start('Look around');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    h.end({ stopReason: 'end_turn' });
+    await inside;
+    const clear = p.send({ type: 'clear_history', tabId: p.tabId });
+    await new Promise((r) => setTimeout(r, 20));
+    release();
+    expect(await clear).toMatchObject({ ok: true });
+    await vi.waitFor(async () => expect(await checkpointsOf(sessionId)).toEqual([]));
+  });
+
+  test('clearing history while a finished task still marks its dataset complete keeps no activity (regression)', async () => {
+    h.runScript = extracted([{ sku: 'A' }]);
+    const p = await sidebar();
+    const sessionId = await p.start('Collect SKUs');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    await runScriptTool().execute(extract(1), { signal: signal() });
+    const finish = h.tools.find((t) => t.name === 'finish')!;
+    await finish.execute({ status: 'success', summary: 'Found SKU A on the page.', evidence: 'Row A' }, { signal: signal() });
+
+    // The finished turn is held while marking its dataset complete; history is cleared meanwhile.
+    const real = store.getDataset.bind(store);
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    let reached!: () => void;
+    const inside = new Promise<void>((r) => (reached = r));
+    const spy = vi.spyOn(store, 'getDataset').mockImplementation(async (x) => {
+      reached();
+      await held;
+      return real(x);
+    });
+    try {
+      h.end({ stopReason: 'end_turn' });
+      await inside;
+      const clear = p.send({ type: 'clear_history', tabId: p.tabId });
+      await new Promise((r) => setTimeout(r, 20));
+      release();
+      expect(await clear).toMatchObject({ ok: true });
+      await new Promise((r) => setTimeout(r, 2 * LIMITS.activityFlushMs)); // past the coalesced activity write
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await store.activity(sessionId, 100)).toEqual([]);
   });
 
   test('a dataset stops taking batches at the page limit and says so', async () => {

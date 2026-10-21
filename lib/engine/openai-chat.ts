@@ -374,25 +374,31 @@ export async function* toStreamParts(chunks: AsyncIterable<unknown>): AsyncGener
   yield { type: 'finish', finishReason: { unified, raw: finish }, usage: usage(lastUsage) };
 }
 
-/** Gateway stream parts as the `text/event-stream` body fx reads. `onCancel` runs when the reader gives up. */
+/**
+ * Gateway stream parts as the `text/event-stream` body fx reads. `onCancel` runs when the reader gives up. Nothing is
+ * read ahead of fx, so the provider's idle timer runs only while fx waits for a part (gateway-fetch.ts).
+ */
 export function partsToSse(parts: AsyncIterable<Part>, onCancel?: () => unknown): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
   const it = parts[Symbol.asyncIterator]();
-  return new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      try {
-        const { value, done } = await it.next();
-        if (done) controller.close();
-        else controller.enqueue(encoder.encode(`data: ${JSON.stringify(value)}\n\n`));
-      } catch (e) {
-        controller.error(e);
-      }
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        try {
+          const { value, done } = await it.next();
+          if (done) controller.close();
+          else controller.enqueue(encoder.encode(`data: ${JSON.stringify(value)}\n\n`));
+        } catch (e) {
+          controller.error(e);
+        }
+      },
+      cancel(reason) {
+        // First stop the source (aborting the provider request); a return() would queue behind a read that is waiting
+        // on a silent provider.
+        onCancel?.();
+        it.return?.(reason)?.catch(() => {});
+      },
     },
-    cancel(reason) {
-      // First stop the source (aborting the provider request); a return() would queue behind a read that is waiting
-      // on a silent provider.
-      onCancel?.();
-      it.return?.(reason)?.catch(() => {});
-    },
-  });
+    { highWaterMark: 0 },
+  );
 }

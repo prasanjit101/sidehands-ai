@@ -216,20 +216,23 @@ export interface SidePanel {
 /**
  * The toolbar click on `tab`: setOptions + open, not awaited in between, inside a user gesture (spec §12.3;
  * lib/shared/sidebar.ts). The gesture comes from a throwaway extension page evaluated with userGesture: true,
- * because CDP cannot click the toolbar action. `tab` is activated first (harness only) and the launcher gets its
- * own window, so `tab` stays the active tab of its window as on a real click: Edge opens a tab's panel only then
- * (Chrome also opens one for a background tab).
+ * because CDP cannot click the toolbar action. `tab` is brought to the front first (harness only). On Edge the launcher
+ * gets its own window, so `tab` stays the active tab of its window as on a real click: Edge opens a tab's panel only
+ * then. Chrome also opens one for a background tab, so there the launcher is a tab (it takes the front until it
+ * closes): on Chrome for Testing 142 headless, closing a second window leaves the first one's panel and page `hidden`.
  */
 export async function clickToolbarButton(ext: ExtensionBrowser, tab: { page: Page; tabId: number }): Promise<void> {
   await tab.page.bringToFront();
-  const opened = ext.context.waitForEvent('page');
-  await ext.sw.evaluate(
-    (url) => chrome.windows.create({ url, focused: false }),
-    `chrome-extension://${ext.extensionId}/sidepanel.html?tabId=0`,
-  );
-  const launcher = await opened;
+  const launcherUrl = `chrome-extension://${ext.extensionId}/sidepanel.html?tabId=0`;
+  let launcher: Page;
+  if (ext.edge) {
+    const opened = ext.context.waitForEvent('page');
+    await ext.sw.evaluate((url) => chrome.windows.create({ url, focused: false }), launcherUrl);
+    launcher = await opened;
+  } else launcher = await ext.context.newPage();
   try {
-    await launcher.waitForLoadState();
+    if (ext.edge) await launcher.waitForLoadState();
+    else await launcher.goto(launcherUrl);
     const { result } = await (await ext.context.newCDPSession(launcher)).send('Runtime.evaluate', {
       expression: `(() => { const tabId = ${tab.tabId};
         chrome.sidePanel.setOptions({ tabId, path: 'sidepanel.html?tabId=' + tabId, enabled: true });

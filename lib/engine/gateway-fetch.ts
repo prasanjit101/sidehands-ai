@@ -15,8 +15,8 @@ export interface GatewayRequestInfo {
 }
 
 /**
- * `timeoutMs` bounds the wait for response headers; `idleMs` bounds each silence in a provider's response body after
- * them (spec §11.3, A21: a stream that stalls mid-turn fails instead of hanging until the turn's time limit). `origin`
+ * `timeoutMs` bounds the wait for response headers; `idleMs` bounds each read of a provider's response body after them
+ * (spec §11.3, A21: a stream that stalls mid-turn fails instead of hanging until the turn's time limit). `origin`
  * is the one provider origin allowed (one of PROVIDERS' origins; default: the AI Gateway).
  */
 export function createGatewayFetch(
@@ -73,35 +73,35 @@ export function createGatewayFetch(
   return gatewayFetch as typeof fetch;
 }
 
-/** The body errors after `ms` with no data, and the request is aborted (the caller's own signal still works). */
+/**
+ * The body errors when a read waits `ms` with no data, and the request is aborted (the caller's own signal still
+ * works). Only a waiting read is timed: a reader that pauses between reads never stalls the response.
+ */
 function idleBounded(response: Response, ms: number, request: AbortController): Response {
   if (!response.body) return response;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let stream!: TransformStreamDefaultController<Uint8Array>;
-  const arm = () => {
-    clearTimeout(timer);
-    timer = setTimeout(() => {
-      const reason = new DOMException(`The model response stalled for ${ms} ms`, 'TimeoutError');
-      try {
-        stream.error(reason);
-      } catch {
-        // already closed or errored
-      }
-      request.abort(reason);
-    }, ms);
-  };
-  const body = response.body.pipeThrough(
-    new TransformStream<Uint8Array, Uint8Array>({
-      start(c) {
-        stream = c;
-        arm();
+  const source = response.body.getReader();
+  const body = new ReadableStream<Uint8Array>(
+    {
+      // With no buffer (highWaterMark 0), pull runs only while the reader waits for a chunk.
+      async pull(c) {
+        const timer = setTimeout(() => {
+          const reason = new DOMException(`The model response stalled for ${ms} ms`, 'TimeoutError');
+          c.error(reason);
+          request.abort(reason);
+        }, ms);
+        try {
+          const { value, done } = await source.read();
+          if (done) c.close();
+          else c.enqueue(value);
+        } catch (e) {
+          c.error(e); // a no-op once the stall errored it
+        } finally {
+          clearTimeout(timer);
+        }
       },
-      transform(chunk, c) {
-        arm();
-        c.enqueue(chunk);
-      },
-      flush: () => clearTimeout(timer),
-    }),
+      cancel: (reason) => source.cancel(reason),
+    },
+    { highWaterMark: 0 },
   );
   return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
 }

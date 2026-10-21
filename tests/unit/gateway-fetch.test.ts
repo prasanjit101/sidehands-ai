@@ -191,6 +191,19 @@ describe('streamed response bodies', () => {
     expect(Date.now() - started).toBeLessThan(1_000);
   });
 
+  // Regression: the idle timer ran while the reader was not reading, aborting a healthy response as stalled.
+  it('never times out a reader that pauses between reads, however long the pause', async () => {
+    const chunks = Array.from({ length: 4 }, (_, i) => `data: ${i}\n\n`);
+    stubNetwork(() => streamed(chunks, 1, true));
+    const res = await createGatewayFetch({ idleMs: 60 })(GATEWAY, { method: 'POST' });
+    const reader = res.body!.getReader();
+    const first = new TextDecoder().decode((await reader.read()).value);
+    await new Promise((r) => setTimeout(r, 200)); // the reader is busy elsewhere
+    let rest = '';
+    for (let r = await reader.read(); !r.done; r = await reader.read()) rest += new TextDecoder().decode(r.value);
+    expect(first + rest).toBe(chunks.join(''));
+  });
+
   it('leaves a body that keeps streaming alone, however long it runs in total', async () => {
     stubNetwork(() => streamed(Array.from({ length: 8 }, (_, i) => `data: ${i}\n\n`), 20, true));
     const res = await createGatewayFetch({ idleMs: 60 })(GATEWAY, { method: 'POST' });

@@ -42,7 +42,7 @@ export const fxEngine: AgentEngine; // id 'fx', version '0.0.13', capabilities {
 export interface GatewayRequestInfo { url: string; status?: number; ms: number; error?: string }
 export function createGatewayFetch(opts?: {
   timeoutMs?: number;                              // default LIMITS.gatewayRequestTimeoutMs (120 s): wait for headers
-  idleMs?: number;                                 // default LIMITS.gatewayIdleTimeoutMs (60 s): longest silence in a Gateway body
+  idleMs?: number;                                 // default LIMITS.gatewayIdleTimeoutMs (60 s): longest a read of a Gateway body waits for data
   onRequest?(info: GatewayRequestInfo): void;
 }): typeof fetch;
 
@@ -193,7 +193,7 @@ names the provider in transport errors through `CreateConversationConfig.provide
 - **Gateway request options.** Requests are sent with `redirect: 'error'` and `credentials: 'omit'`. A 307/308 redirect would otherwise re-POST the key and the page-derived prompt (spec §13).
 - **Signals and timeout.** The timeout is combined with every caller signal (`init.signal` and a `Request`'s own signal) through `AbortSignal.any`.
   - The timeout covers only the wait for response headers. It is cleared when headers arrive, so long streamed answers are not cut off.
-  - After the headers, a Gateway body is piped through an idle timer (`idleBounded()`): `idleMs` without a chunk errors the body and aborts the request (spec §11.3, A21). A stream that keeps sending is never cut off, however long it runs; one that goes silent mid-turn fails instead of hanging until the turn's 30-minute limit. The caller's own signal (Stop) still ends it at once.
+  - After the headers, a Gateway body is read through an idle timer (`idleBounded()`): a read that waits `idleMs` without a chunk errors the body and aborts the request (spec §11.3, A21). A stream that keeps sending is never cut off, however long it runs; one that goes silent mid-turn fails instead of hanging until the turn's 30-minute limit. Only a waiting read is timed: the body is pulled on demand (`highWaterMark: 0`), so a reader that pauses between reads is never cut off as stalled. The caller's own signal (Stop) still ends it at once.
   - Both fire as a `TimeoutError` `DOMException`, which fx treats as a transport failure, not a user cancellation.
 - **Accounting.** Each answered request is reported once, as `onRequest({url: protocol//host/path, status, ms})`.
   - Failures report `{url, ms, error: <error name> | 'blocked_destination'}`.
@@ -321,7 +321,7 @@ pnpm exec vitest run tests/unit/{fx-engine,gateway-fetch,models,instructions}.te
   - single consumer and one turn at a time
   - `listModels`
   - diagnostics free of key, task, page content, instructions and reasoning
-- **`gateway-fetch.test.ts` (26).** Covers:
+- **`gateway-fetch.test.ts` (27).** Covers:
   - 15 rejected destination shapes, with no network I/O and no secrets in reports
   - `Request` objects
   - the Gateway request options and the extension's own assets
@@ -329,6 +329,7 @@ pnpm exec vitest run tests/unit/{fx-engine,gateway-fetch,models,instructions}.te
   - an already-aborted signal
   - the header timeout, and a body that streams past it
   - a body that stalls mid-stream errors after the idle timeout (regression, A21), and one that keeps streaming is untouched
+  - a reader that pauses between reads is never timed out (regression)
   - exact success-path accounting (no query or headers)
   - a throwing reporter
 - **`models.test.ts` (22) and `instructions.test.ts` (12).** Cover:

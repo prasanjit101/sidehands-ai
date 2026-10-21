@@ -1777,7 +1777,9 @@ test('J24 a re-defined page tool loses its grant and its page__ form; webmcp_cal
   await c.getByRole('button', { name: 'Allow once' }).click();
   await expect(statusOf(sb)).toHaveText(/Completed/, { timeout: 20_000 });
   stub!.rethrow();
-  expect(seen.map((o) => o?.status)).toEqual(['success', 'unavailable', 'success']);
+  // On failure, each outcome's summary says which check refused a call (an intermittent `unavailable` first call).
+  const outcomes = seen.map((o) => `${o?.status}: ${o?.summary}${o?.data?.error ? ` ${JSON.stringify(o.data.error)}` : ''}`);
+  expect(seen.map((o) => o?.status), outcomes.join('\n')).toEqual(['success', 'unavailable', 'success']);
   await expect(a.page.locator('#search-results')).toHaveText('DESK-3');
 });
 

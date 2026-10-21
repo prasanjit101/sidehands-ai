@@ -1,6 +1,7 @@
 // fx's Gateway calls answered by an OpenAI-compatible provider (lib/engine/route-fetch.ts): what reaches the provider,
 // what fx gets back, and how provider errors are reported (spec §7.2, §13).
 import { describe, expect, it, vi } from 'vitest';
+import { createGatewayFetch } from '../../lib/engine/gateway-fetch';
 import { createRouteFetch, providerStatus, type ProviderRoute } from '../../lib/engine/route-fetch';
 
 const GATEWAY_CHAT = 'https://ai-gateway.vercel.sh/v4/ai/language-model';
@@ -97,6 +98,42 @@ describe('createRouteFetch', () => {
     expect(settled).toBe('cancelled');
     expect(aborted).toBe(true);
     await pending.catch(() => {});
+  });
+
+  // Regression: the translated stream read ahead of fx, so the provider's idle timer ran while fx was not reading.
+  it('never times out while fx pauses between reads, through the idle-bounded provider transport', async () => {
+    const event = (e: unknown) => new TextEncoder().encode(`data: ${typeof e === 'string' ? e : JSON.stringify(e)}\n\n`);
+    vi.stubGlobal('fetch', async () => {
+      const body = new ReadableStream<Uint8Array>({
+        async start(c) {
+          c.enqueue(event({ choices: [{ delta: { content: 'a' } }] }));
+          await new Promise((r) => setTimeout(r, 150)); // silent while fx is busy elsewhere
+          c.enqueue(event({ choices: [{ delta: { content: 'b' } }] }));
+          c.enqueue(event({ choices: [{ delta: {}, finish_reason: 'stop' }] }));
+          c.enqueue(event('[DONE]'));
+          c.close();
+        },
+      });
+      return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+    });
+    try {
+      const send = createGatewayFetch({ idleMs: 60, origin: new URL(ROUTE.chatUrl).origin });
+      const reader = (await createRouteFetch(ROUTE, send)(GATEWAY_CHAT, fxInit())).body!.getReader();
+      const text: string[] = [];
+      const next = async () => {
+        const { value, done } = await reader.read();
+        if (done) return null;
+        const part = JSON.parse(new TextDecoder().decode(value).slice(6)) as { type: string; delta?: string };
+        if (part.type === 'text-delta') text.push(part.delta!);
+        return part;
+      };
+      while ((await next())?.type !== 'text-delta');
+      await new Promise((r) => setTimeout(r, 300)); // fx is not reading
+      while (await next());
+      expect(text.join('')).toBe('ab');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("reads at most 16 KiB of a provider's error body", async () => {

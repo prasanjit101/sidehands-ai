@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ConsoleMessage, Page, WebError } from '@playwright/test';
 import { dynamicCodeIn } from './dynamic-code';
-import { activeTabId, Cdp, expect, fixtureUrl, openSidebarPage, openSidePanel, openTab, record, test, WEBMCP_FEATURES, type ExtensionBrowser } from './harness';
+import { activeTabId, Cdp, expect, fixtureUrl, launchExtension, openSidebarPage, openSidePanel, openTab, record, test, WEBMCP_FEATURES, type ExtensionBrowser } from './harness';
 
 declare const chrome: typeof import('wxt/browser').browser;
 
@@ -131,11 +131,23 @@ interface P3State {
   port: { postMessage(message: unknown): void } | null;
 }
 
+/**
+ * A browser of the test's own. On Chrome for Testing 142, P3's hidden panel reads `visible` when P3 runs in a browser
+ * where J6 (a dialog on A) or J15 (a second window) ran before; alone it passes.
+ */
+const ownBrowser = test.extend<{ own: ExtensionBrowser }>({
+  own: async ({ webmcp }, use) => {
+    const own = await launchExtension({ webmcp });
+    await use(own);
+    await own.close();
+  },
+});
+
 // Phase 0 items 3 and 4 / A01, A03, A08, A26: the REAL tab-specific side panel on A, hidden by switching
 // to B. Item 3 (design-blocking, spec §17) asserts that browser control on A and SW<->panel messaging keep
 // working while hidden. Item 4 only records the signals for a hide and for a close (spec §4.1); the close is
 // sidePanel.close(), because CDP cannot press the panel's native close button.
-test('P3 control and SW<->panel messaging continue while A\'s side panel is hidden by a tab switch; P4 hide vs close signals (A01, A08, A26)', async ({ ext }) => {
+ownBrowser('P3 control and SW<->panel messaging continue while A\'s side panel is hidden by a tab switch; P4 hide vs close signals (A01, A08, A26)', async ({ own: ext }) => {
   // Edge was probed separately (2026-10-12, Edge 155): docs/implementation/edge-support.md.
   test.skip(ext.edge, 'Edge keeps a hidden panel hidden on return (issue #142) and sends no sidePanel.onOpened/onClosed');
   await ext.sw.evaluate(() => {

@@ -85,6 +85,8 @@ Other facts measured on the WASM core:
 - When fx stops reading (cancel or abort), the provider request is aborted at once, through its own `AbortController`
   merged with fx's signal. A `return()` alone would wait behind a read pending on a silent provider, such as OpenRouter
   sending only comments during hidden reasoning.
+- The translated stream reads nothing ahead of fx (`highWaterMark: 0`), so the provider's idle timer
+  (`gateway-fetch.ts`) runs only while fx waits for a part. A pause by fx between reads is never cut off as stalled.
 - A chunk carrying `error` (OpenRouter streams these with HTTP 200) ends the stream with an `error` part and no
   `finish`.
 
@@ -158,7 +160,7 @@ A user-driven sidebar agent is not named either way. The key setup states the li
 | Test | What it proves |
 | --- | --- |
 | `openai-chat.test.ts` (22) | Request mapping on the real captured fx body: tools, results, images, choices, refusals, reasoning-only turns. Stream assembly: fragmented parallel tool calls, deltas without an index, a reused index, unique fallback ids, usage after finish, reasoning in both dialects, the `reasoning_details` merge and passback, errors, truncation. SSE framing: CR line ends, `[DONE]` with the connection left open. |
-| `route-fetch.test.ts` (9) | The catalog answer; the exact request the provider gets (key forwarded, fx's headers not); error status, clipping, and the 16 KiB read limit; first-event errors; cancelling while the provider is silent aborts the request; refusals that never reach the provider; quota and context status mapping |
+| `route-fetch.test.ts` (10) | The catalog answer; the exact request the provider gets (key forwarded, fx's headers not); error status, clipping, and the 16 KiB read limit; first-event errors; cancelling while the provider is silent aborts the request; a pause by fx between reads never times out (regression); refusals that never reach the provider; quota and context status mapping |
 | `fx-engine.test.ts` › "through a provider route" (2) | The real WASM core runs a tool turn on a fake OpenRouter: the screenshot arrives as `image_url`, and nothing but OpenRouter is contacted. A Qwen quota error surfaces as 402 named for Qwen, without the key. |
 | `gateway-fetch.test.ts` | An OpenRouter or Qwen transport reaches only its own origin: not the Gateway, not the other provider, not lookalikes |
 | `vault.test.ts` | Keys per provider are independent across restarts, Forget, and backoff; the Gateway's storage names are unchanged |

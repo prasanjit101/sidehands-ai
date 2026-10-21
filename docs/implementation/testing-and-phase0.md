@@ -118,7 +118,7 @@ Every call is `sw.evaluate(...)` calling `chrome.debugger.*`, the product's tran
 
 ### Real side panel (`openSidePanel`)
 
-1. Open a throwaway extension tab. In it, `Runtime.evaluate` with `userGesture: true` calls `chrome.sidePanel.setOptions({ tabId, path: 'sidepanel.html?tabId=N', enabled: true })` and then `chrome.sidePanel.open({ tabId })`, not awaited in between. These are the calls `entrypoints/background.ts` makes on an action click. CDP cannot click the toolbar action, so the evaluated gesture stands in for it.
+1. Open a throwaway extension tab (on Edge, a window of its own: [edge-support.md](edge-support.md) E3). In it, `Runtime.evaluate` with `userGesture: true` calls `chrome.sidePanel.setOptions({ tabId, path: 'sidepanel.html?tabId=N', enabled: true })` and then `chrome.sidePanel.open({ tabId })`, not awaited in between. These are the calls `entrypoints/background.ts` makes on an action click. CDP cannot click the toolbar action, so the evaluated gesture stands in for it.
 2. Close the launcher and bring `tab` to the front (harness only).
 3. Find the panel target (`type: 'page'`, exact URL) with `Target.getTargets` on a browser CDP session, then `Target.attachToTarget({ flatten: false })`. `evaluate` sends `Runtime.evaluate` through `Target.sendMessageToTarget` and matches replies by id from `Target.receivedMessageFromTarget`. The panel is not a tab, so Playwright never exposes it as a `Page`.
 

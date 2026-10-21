@@ -254,7 +254,11 @@ Datasets: `appendRows()` refuses a 21st dataset in a run (`datasetsPerRun`), sto
 `datasetBatchesMax` (the batch is not added and the dataset becomes partial), caps rows at `datasetRowsMax`, and marks
 the dataset `incomplete` until the turn that added to it ends cleanly (`closeDatasets()` in `settle`/`complete`). Stop,
 a failure, or worker loss leave it set, and the sidebar shows "partial" (spec §9.5.5). `dataset_delete` runs on the
-run's dataset chain, after any batch being added, so the batch cannot write the deleted dataset back. A CSV export of
+run's dataset chain, after any batch being added, so the batch cannot write the deleted dataset back. Deleting a
+session (Clear history, Delete, Clear all) likewise waits for its run's dataset chain, so a just-settled turn's
+`closeDatasets()` cannot write a dataset back as an orphan. A checkpoint saved, or an activity row noted, after the
+session was deleted is dropped as well (`checkpoint()` clears again; `flushActivity()` skips unknown sessions). A CSV
+export of
 a dataset with more than 500 columns is refused (JSON keeps every field) instead of silently dropping columns.
 
 ## Edge cases handled
@@ -343,7 +347,8 @@ pnpm exec vitest run tests/unit/controller-boundary.test.ts tests/unit/controlle
 - `controller-attention.test.ts` also covers, as regressions seen failing first: the recovery card holding the first
   turn of a Resume with an unsafe unfinished action; earlier-lifetime sessions listed, opened here, resumed explicitly,
   deleted, cleared with Clear all, and pruned after the retention period; a CSV wider than CSV allows refused; a
-  dataset deleted while a batch is being added staying deleted; the page limit; `incomplete` after Stop but not after
+  dataset deleted while a batch is being added staying deleted; history cleared while a settled turn still marks its
+  dataset complete leaving no dataset behind, and no checkpoint or `result` activity row either; the page limit; `incomplete` after Stop but not after
   a clean turn end; a panel close with no view connected stopping the run; a replaced tab keeping panel options; a
   failed attach in user terms; a Stop from a lagging view refused;
   grants ending with the turn; page tools rediscovered after navigation; a session displaced by Open and reopened

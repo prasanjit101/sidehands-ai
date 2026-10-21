@@ -52,7 +52,9 @@ kept as `phase0` annotations in `.output/e2e-results/report.json`, and failure a
 - **`openSidebarPage(ext, tabId)`** opens `sidepanel.html?tabId=N` as an ordinary tab.
 - **`openSidePanel(ext, tab)`** opens the *real* tab-specific side panel the way the action click does
   (`setOptions` + `open`, not awaited in between). The user gesture comes from a throwaway extension tab
-  evaluated with `userGesture: true`, because CDP cannot click the toolbar action. The panel is not a tab, so
+  evaluated with `userGesture: true`, because CDP cannot click the toolbar action. On Edge the launcher gets a window
+  of its own instead (Edge opens only the active tab's panel); on Chrome for Testing 142 headless, closing such a
+  second window leaves the first window's page and panel `hidden`, so Chrome keeps the tab. The panel is not a tab, so
   Playwright never exposes it as a `Page`. The returned handle's `evaluate` uses a harness-side, non-flat
   `Target.attachToTarget` session (`evaluate`, `detach`, `url`).
 - **`Cdp.attach(sw, tabId)`** runs raw `chrome.debugger` inside the extension service worker, the product's
@@ -63,6 +65,9 @@ kept as `phase0` annotations in `.output/e2e-results/report.json`, and failure a
   closures). Use `chrome.*` there; `browser` is a bundler import, not a global.
 - The service worker stays alive across idle periods while the harness is attached (checked with 45 s idle).
   Testing service-worker termination therefore needs an explicit stop.
+- **P3 runs in a browser of its own** (`ownBrowser` in `phase0.spec.ts`). On Chrome for Testing 142 headless, a
+  window operation by an earlier test in the same browser (J6's `bringToFront` during a dialog, J15's second window)
+  left the hidden panel reading `visible`.
 - **Process hygiene.** `close()` sends SIGTERM, escalates to SIGKILL after 5 s, then deletes the temporary
   profile. A synchronous `process.on('exit')` hook kills Chromium and removes the profile if the worker exits
   first, for example after a fixture timeout. A worker killed with SIGKILL runs no hook, so its Chromium and
@@ -235,7 +240,12 @@ work on it unchanged.
 | J6 (also) | A15 | While A waits for an answer, the action badge on B shows `!` (global badge), and clears when the run ends. |
 | J2 (also) | A35 §14 | Delete removes the dataset from the sidebar and from IndexedDB; an extraction's activity row expands to its mode and source. |
 
-Latest (2026-10-13, after OpenRouter and Qwen): Chromium 156, both projects: 53 passed, 5 skipped. Edge 155: 50 passed,
+Latest (2026-10-21, Phase 1 leftovers): Chromium 156, both projects: 53 passed, 5 skipped. Chrome for Testing
+142.0.7444.175, `default`: 48 passed, 5 skipped, P3 included (see the harness notes on P3 and `openSidePanel`). Edge
+155.0.4283.62: J10, J14e, J15 and J26 pass. J24 passed 30 of 30 repeats of the `webmcp-flag` journeys; on failure it
+now prints each outcome's summary, which names the check that refused the call.
+
+Before that (2026-10-13, after OpenRouter and Qwen): Chromium 156, both projects: 53 passed, 5 skipped. Edge 155: 50 passed,
 8 skipped (the same skips as below; J27, J28 and J28b run on both).
 
 After Edge support (2026-10-12): Chromium 156, both projects: 50 passed, 5 skipped (the four `@webmcp`

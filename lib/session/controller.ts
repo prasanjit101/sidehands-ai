@@ -812,9 +812,12 @@ export class SessionController {
 
   /** Deletes a session that is not running, with its activity, journal, datasets, and checkpoint (spec §9.5.5, §13). */
   private async forget(s: SessionRecord): Promise<void> {
+    const run = this.runs.get(s.sessionId);
     this.dropRun(s);
     this.sessions.delete(s.sessionId);
     for (const [id, e] of this.pendingActivity) if (e.sessionId === s.sessionId) this.pendingActivity.delete(id);
+    // A settled turn may still be marking its datasets complete; clearing first would let it write one back.
+    await run?.datasetChain;
     await store.clearSessionData(s.sessionId);
   }
 
@@ -1317,6 +1320,8 @@ export class SessionController {
       const bytes = await c.checkpoint();
       const id = crypto.randomUUID();
       await store.putCheckpoint({ id, sessionId: s.sessionId, engineId: engine.id, engineVersion: engine.version, bytes, createdAt: Date.now() });
+      // History was cleared while this was saved: remove it again, as the user asked (spec §13).
+      if (this.sessions.get(s.sessionId) !== s) return void (await store.clearSessionData(s.sessionId));
       s.lastCheckpointId = id;
       void this.save(s);
     } catch (e) {
@@ -2046,7 +2051,8 @@ export class SessionController {
     clearTimeout(this.activityTimer);
     this.activityTimer = undefined;
     if (!this.pendingActivity.size) return;
-    const entries = [...this.pendingActivity.values()];
+    // A turn that ended while its history was cleared may still note its result: keep none of it (spec §13).
+    const entries = [...this.pendingActivity.values()].filter((e) => this.sessions.has(e.sessionId));
     this.pendingActivity.clear();
     const byTab = new Map<number, ActivityEntry[]>();
     for (const e of entries) {
