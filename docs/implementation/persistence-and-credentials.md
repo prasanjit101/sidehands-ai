@@ -148,6 +148,7 @@ queue is shared.
 | Worker memory | none | Cache of the session copy. `undefined` = not loaded; `null` = known absent. |
 | `storage.session` | `gatewayKey` | The session copy (plaintext). Trusted contexts only. Cleared by a browser restart. |
 | `storage.local` | `gatewayKeyEncrypted` | `{ v: 1, ciphertext, salt, iv, iterations }`, base64 (A48) |
+| `storage.local` | `gatewayKeyPasskey` | Optional: `{ v: 1, credentialId, ciphertext, iv }` under the authenticator's PRF output (§4.7) |
 | `storage.local` | `gatewayKeyUnlockFailures` | `{ count, lastAt }`, backoff state, no secret |
 
 Before writing a secret to an area, the vault calls `setAccessLevel({ accessLevel:
@@ -174,6 +175,13 @@ no content scripts.
   UTF-8.
 - The `iterations` parameter of `encryptSecret` exists for tests. Production callers use the
   default.
+- Passkey unlock (spec §13.1) adds a second blob for the same key, encrypted with the WebAuthn PRF
+  output instead of a passphrase. The PRF output is 32 uniform bytes, so it is imported directly as
+  a non-extractable AES-GCM-256 key: no salt, no iteration count, nothing to stretch. The PRF salt is
+  a fixed constant in the sidebar, so one enrolled credential yields one stable output per
+  authenticator. `parsePasskey` is its single validity check (`v === 1`, a credential ID of
+  1–2048 characters, a 12-byte IV, a ciphertext longer than the GCM tag), and a blob that fails it
+  reads as absent. The PRF output itself is never stored.
 
 ### 4.8 Vault operations
 
@@ -186,7 +194,11 @@ blob passes `parseSecret`, and `'not_set'` if not.
 | `setKey(key, { passphrase })` | Same key rules, plus a passphrase of 8–1024 characters (not trimmed). Writes the blob, clears the counter, and sets the session copy. Validation runs before any write. |
 | `unlock(p)` | No valid blob → `{ ok: false, retryAfterMs: 0 }`, and the counter is untouched. Inside the backoff window → `{ ok: false, retryAfterMs: remaining }` without deriving a key. Wrong passphrase → counter + 1, returns that failure's wait. Success → clears the counter, sets the session copy, returns `{ ok: true }`. |
 | `lock()` | Clears the session copy (memory and `storage.session`) |
-| `forget()` | Clears the session copy, the blob, and the counter |
+| `setKey(key, { passphrase, passkey })` | As above, plus a passkey blob encrypted under the enrollment's PRF output. Without `passkey` any older passkey blob is deleted: it encrypted the key that just went away. |
+| `enrollPasskey({ credentialId, prf })` | Adds a passkey blob to a key that is remembered **and** unlocked. The sidebar creates the credential and computes the PRF output; the worker never touches WebAuthn. |
+| `unlockWithPasskey(prf)` | Same shape and same backoff counter as `unlock`. It reads the passkey blob, decrypts, and sets the session copy. |
+| `forgetPasskey()` | Removes the passkey blob only; the passphrase blob still unlocks the key. |
+| `forget()` | Clears the session copy, both blobs, and the counter |
 | `getKey()` | The session copy, or `null` |
 
 Backoff: failures 1–3 are free. After failure n ≥ 4 the wait is `min(1 s × 2^(n−4), 5 min)`. The
@@ -287,6 +299,9 @@ production value.
 - Round trip with a fresh salt and IV each time; NFC normalization.
 - The same generic error for a wrong passphrase, tampering, bad base64, an `iterations` value out
   of range, and a null blob.
+- Passkey unlock: `tests/unit/vault.test.ts` › "passkey unlock" (its own credential unlocks and another does not, a
+  passkey needs a remembered and unlocked key, removing it leaves the passphrase, and failed passkeys feed the shared
+  backoff); `tests/unit/passkey.test.ts` stubs `navigator.credentials` and asserts the PRF request and its handling.
 - A48/A19: `storage.local` holds exactly `{v, ciphertext, salt, iv, iterations}` with at least
   600,000 iterations and no key or passphrase text. After a browser restart the state is `'locked'`
   until the right passphrase is entered.

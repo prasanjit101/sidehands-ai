@@ -149,7 +149,7 @@ vi.mock('../../lib/engine/fx', () => ({
 
 vi.mock('../../lib/credentials/vault', () => ({
   // A distinct key per provider, so a test can tell which one a request carried.
-  keyVault: (p: string) => ({ getKey: async () => (p === 'gateway' ? 'vck_test' : `key-${p}`), state: async () => 'set', remembered: async () => false }),
+  keyVault: (p: string) => ({ getKey: async () => (p === 'gateway' ? 'vck_test' : `key-${p}`), state: async () => 'set', remembered: async () => false, passkey: async () => null }),
 }));
 vi.mock('../../lib/webmcp/bridge', async (orig) => ({
   ...(await orig<typeof import('../../lib/webmcp/bridge')>()),

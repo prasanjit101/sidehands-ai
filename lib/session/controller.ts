@@ -35,6 +35,7 @@ import type {
   Grant,
   ModelOption,
   PageToolRecord,
+  PasskeyInput,
   SessionRecord,
   ToolOutcome,
   ProviderId,
@@ -57,6 +58,10 @@ const ID_MAX = 128;
 const TEXT_MAX = 20_000;
 const SECRET_MAX = 8_192;
 const PASSPHRASE_MAX = 1_024;
+/** A WebAuthn credential ID and a 32-byte PRF output, base64: short, and refused in any other shape (spec §13.1). */
+const CREDENTIAL_ID_MAX = 2_048;
+const PRF_MAX = 128;
+const isB64 = (v: unknown, max: number): v is string => isStr(v, max) && /^[A-Za-z0-9+/_-]+={0,2}$/.test(v);
 const RESPONSES = new Set<unknown>([
   'allow_once', 'allow_task', 'reject', 'provide_info', 'completed', 'dialog_accept', 'dialog_dismiss', 'resume', 'stop',
 ] satisfies AttentionResponseKind[]);
@@ -66,6 +71,14 @@ const isText = (v: unknown): v is string => isStr(v, TEXT_MAX) && v.trim() !== '
 const isInt = (v: unknown, min = 0): v is number => Number.isSafeInteger(v) && (v as number) >= min;
 const PROVIDER_IDS: readonly ProviderId[] = ['gateway', 'openrouter', 'opencode', 'opencode-go'];
 const isProvider = (v: unknown): v is ProviderId => PROVIDER_IDS.includes(v as ProviderId);
+
+/** A passkey enrollment from the sidebar: a public handle and the one PRF output it produced. */
+function passkeyInput(x: unknown): PasskeyInput | null {
+  const r = x !== null && typeof x === 'object' ? (x as Record<string, unknown>) : null;
+  return r && isB64(r.credentialId, CREDENTIAL_ID_MAX) && isB64(r.prf, PRF_MAX)
+    ? { credentialId: r.credentialId, prf: r.prf }
+    : null;
+}
 
 /**
  * The tab a panel Port may act for, or null. Only our own sidebar page qualifies, and the tab in the
@@ -137,14 +150,22 @@ function buildCommand(m: Record<string, unknown>, id: string): PanelCommand | nu
       if (!isProvider(m.provider) || !isStr(m.key, SECRET_MAX)) return null;
       if (m.remember == null) return { id, type: 'credential_set', provider: m.provider, key: m.key };
       const r = m.remember as Record<string, unknown> | null;
-      return r !== null && typeof r === 'object' && isStr(r.passphrase, PASSPHRASE_MAX)
-        ? { id, type: 'credential_set', provider: m.provider, key: m.key, remember: { passphrase: r.passphrase } }
-        : null;
+      if (r === null || typeof r !== 'object' || !isStr(r.passphrase, PASSPHRASE_MAX)) return null;
+      const pk = r.passkey == null ? undefined : passkeyInput(r.passkey);
+      if (r.passkey != null && !pk) return null;
+      return { id, type: 'credential_set', provider: m.provider, key: m.key, remember: { passphrase: r.passphrase, ...(pk && { passkey: pk }) } };
     }
+    case 'credential_passkey_set': {
+      const pk = passkeyInput(m.passkey);
+      return isProvider(m.provider) && pk ? { id, type: 'credential_passkey_set', provider: m.provider, passkey: pk } : null;
+    }
+    case 'credential_passkey_unlock':
+      return isProvider(m.provider) && isB64(m.prf, PRF_MAX) ? { id, type: 'credential_passkey_unlock', provider: m.provider, prf: m.prf } : null;
     case 'credential_unlock':
       return isProvider(m.provider) && isStr(m.passphrase, PASSPHRASE_MAX) ? { id, type: 'credential_unlock', provider: m.provider, passphrase: m.passphrase } : null;
     case 'credential_lock':
     case 'credential_forget':
+    case 'credential_passkey_forget':
     case 'list_models':
       return isProvider(m.provider) ? { id, type: m.type, provider: m.provider } : null;
     case 'ack_infobar_notice':
@@ -579,6 +600,17 @@ export class SessionController {
         this.markAll();
         return r.ok ? { unlocked: true, retryAfterMs: 0 } : { unlocked: false, retryAfterMs: r.retryAfterMs };
       }
+      case 'credential_passkey_unlock': {
+        const r = await keyVault(cmd.provider).unlockWithPasskey(cmd.prf);
+        this.markAll();
+        return r.ok ? { unlocked: true, retryAfterMs: 0 } : { unlocked: false, retryAfterMs: r.retryAfterMs };
+      }
+      case 'credential_passkey_set':
+        await keyVault(cmd.provider).enrollPasskey(cmd.passkey);
+        return this.markAll();
+      case 'credential_passkey_forget':
+        await keyVault(cmd.provider).forgetPasskey();
+        return this.markAll();
       case 'credential_lock':
         await keyVault(cmd.provider).lock();
         return this.markAll();
@@ -2137,7 +2169,12 @@ export class SessionController {
     await this.flushActivity();
     const s = this.current(tabId);
     const [credentialList, p, activity, datasets, unreachable] = await Promise.all([
-      Promise.all(PROVIDER_IDS.map(async (id) => [id, { state: await keyVault(id).state(), remembered: await keyVault(id).remembered() }] as const)),
+      Promise.all(
+        PROVIDER_IDS.map(
+          async (id) =>
+            [id, { state: await keyVault(id).state(), remembered: await keyVault(id).remembered(), passkey: await keyVault(id).passkey() }] as const,
+        ),
+      ),
       prefs.get(),
       s ? store.activity(s.sessionId, LIMITS.activityInState) : [],
       s ? store.datasetsFor(s.sessionId) : [],

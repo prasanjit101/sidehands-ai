@@ -259,3 +259,70 @@ test('a wrong passphrase for one provider does not count against another', async
   for (let i = 0; i < 5; i++) await mod.keyVault('openrouter').unlock('wrong passphrase');
   expect(await mod.keyVault('opencode-go').unlock(PASS)).toEqual({ ok: true });
 });
+
+describe('passkey unlock (spec §13.1)', () => {
+  // A WebAuthn PRF output is 32 uniform bytes; the vault uses them as the AES-GCM-256 key directly.
+  const prf = (n: number) => btoa(String.fromCharCode(...new Uint8Array(32).fill(n)));
+  const SELF = { credentialId: btoa('self'), prf: prf(1) };
+
+  test('unlocks a remembered key with its own passkey, and a different credential never does', async () => {
+    await mod.vault.setKey(KEY, { passphrase: PASS, passkey: SELF });
+    mod = await restartBrowser();
+    expect(await mod.vault.state()).toBe('locked');
+    expect(await mod.vault.passkey()).toBe(SELF.credentialId);
+    // Neither blob carries the key, the passphrase, or the PRF output (spec A48).
+    const local = await everythingIn('local');
+    expect(local).toContain('gatewayKeyPasskey');
+    for (const secret of [KEY, PASS, SELF.prf]) expect(local).not.toContain(secret);
+
+    expect(await mod.vault.unlockWithPasskey(prf(2))).toMatchObject({ ok: false });
+    expect(await mod.vault.unlockWithPasskey(SELF.prf)).toEqual({ ok: true });
+    expect(await mod.vault.getKey()).toBe(KEY);
+  });
+
+  test('a passkey is only ever added to a remembered, unlocked key', async () => {
+    await mod.vault.setKey(KEY); // session only: nothing to protect with a passkey
+    await expect(mod.vault.enrollPasskey(SELF)).rejects.toThrow(/Remember/);
+    await mod.vault.setKey(KEY, { passphrase: PASS });
+    await mod.vault.lock();
+    await expect(mod.vault.enrollPasskey(SELF)).rejects.toThrow(/Unlock/);
+    // The sidebar shows this button only for an unlocked key; the worker refuses anything else.
+    expect(await mod.vault.passkey()).toBeNull();
+  });
+
+  test('the passphrase stays the way back in when the passkey is removed or lost', async () => {
+    await mod.vault.setKey(KEY, { passphrase: PASS, passkey: SELF });
+    await mod.vault.forgetPasskey();
+    mod = await restartBrowser();
+    expect(await mod.vault.passkey()).toBeNull();
+    expect(await mod.vault.unlock(SELF.prf)).toMatchObject({ ok: false }); // a PRF is not a passphrase
+    expect(await mod.vault.unlock(PASS)).toEqual({ ok: true });
+
+    // A new key replaces the old passkey blob: it encrypted the key that just went away.
+    await mod.vault.unlockWithPasskey(SELF.prf);
+    expect(await mod.vault.getKey()).toBe(KEY);
+    await mod.vault.setKey(KEY, { passphrase: PASS });
+    expect(await mod.vault.passkey()).toBeNull();
+    await mod.vault.forget();
+    expect(await everythingIn('local')).not.toContain('gatewayKeyPasskey');
+  });
+
+  test('failed passkeys feed the same backoff counter as failed passphrases', async () => {
+    await mod.vault.setKey(KEY, { passphrase: PASS, passkey: SELF });
+    mod = await restartBrowser();
+    for (let i = 0; i < 3; i++) expect(await mod.vault.unlockWithPasskey(prf(9))).toEqual({ ok: false, retryAfterMs: 0 });
+    // The fourth failure starts the window: the next attempt is refused without trying the authenticator.
+    expect(await mod.vault.unlockWithPasskey(prf(9))).toMatchObject({ ok: false, retryAfterMs: 1_000 });
+    expect(await mod.vault.unlockWithPasskey(SELF.prf)).toMatchObject({ ok: false });
+    expect(await mod.vault.getKey()).toBeNull();
+  });
+
+  test('a wrong-shaped passkey blob or PRF output is treated as absent', async () => {
+    await mod.vault.setKey(KEY, { passphrase: PASS, passkey: SELF });
+    await fakeBrowser.storage.local.set({ gatewayKeyPasskey: { v: 1, credentialId: 'x', ciphertext: 'AAAA', iv: 'AAAA' } });
+    mod = await restartBrowser();
+    expect(await mod.vault.passkey()).toBeNull();
+    expect(await mod.vault.state()).toBe('locked'); // the passphrase blob is still there
+    expect(await mod.vault.unlock(PASS)).toEqual({ ok: true });
+  });
+});

@@ -927,7 +927,12 @@ Extensions have no access to the operating system keychain, and `chrome.storage.
 - A wrong passphrase gives a generic error. After repeated failures, add increasing delays.
 - Settings offer Lock (clear the session copy) and Forget (delete the ciphertext too).
 - Limits to state plainly in the UI: this protects a copied profile or disk, not malware running as the user while the key is unlocked. Recommend a dedicated, revocable Gateway key with a spending limit where the Gateway account supports one.
-- Phase 2 may add passkey unlock (WebAuthn PRF) once it is proven from an extension page; the passphrase remains the fallback.
+- Optional passkey unlock (WebAuthn PRF), in addition to the passphrase. While the key is unlocked, the sidebar may
+  enroll a passkey and store the key a second time, encrypted under that authenticator's 32-byte PRF output
+  (AES-GCM-256; the output is already uniform, so nothing is stretched). Unlocking then needs only a Touch ID,
+  Windows Hello, or security-key confirmation. The PRF output is never stored, the passkey blob is deleted whenever the
+  key is replaced or forgotten, and the passphrase remains the fallback, so a lost or deleted passkey costs one
+  re-enrollment, never the key. WebAuthn runs in the sidebar document, never in the service worker.
 - Each model provider's key is stored and locked independently under these rules, with its own passphrase blob and unlock backoff.
 
 ## 14. UI requirements
@@ -1124,7 +1129,7 @@ Deliver a compatibility record and explicit unsupported cases. If fx fails in th
 | Popups and native dialogs | Verify non-interruption behavior and bound supported workflows. |
 | fx API evolution | Pin a version and isolate it behind the engine adapter. |
 | Checkpoint compatibility | Test restoration and model switching with the selected package/model combinations. |
-| Credentials across browser restart | Session-only by default; opt-in passphrase-encrypted storage (§13.1). Passkey unlock needs proof from an extension page. |
+| Credentials across browser restart | Session-only by default; opt-in passphrase-encrypted storage (§13.1). Passkey unlock runs in the sidebar, since WebAuthn needs a document and a user gesture; whether an authenticator exposes the PRF extension is detected at enrollment, and the passphrase stays the fallback. |
 | Site coverage | Establish measured supported workflows; do not promise universal website automation. |
 | Script execution limits | Prove side-effect rejection, execution deadlines, cleanup, and background-tab responsiveness; do not rely on a promise timeout alone. |
 | Broader script capabilities | Action mode and page-world access are specified (§9.5.3). Unapproved side-effecting scripts and long-running asynchronous jobs remain out of scope. |

@@ -261,9 +261,21 @@ export type CredentialState = 'not_set' | 'locked' | 'set';
  */
 export type ProviderId = 'gateway' | 'openrouter' | 'opencode' | 'opencode-go';
 
+/**
+ * A passkey enrollment as the sidebar produced it (spec §13.1): the public credential handle, the PRF salt this device
+ * evaluates, and that salt's PRF output. All three are base64. The PRF output is a one-time secret on its way to the
+ * vault; the other two are public handles the sidebar may show again.
+ */
+export interface PasskeyInput {
+  credentialId: string;
+  prf: string;
+}
+
 export interface ProviderCredential {
   state: CredentialState;
   remembered: boolean;
+  /** The enrolled passkey's credential ID, or null: this is the only extra input an unlock assertion needs. */
+  passkey: string | null;
 }
 
 export interface ModelOption {

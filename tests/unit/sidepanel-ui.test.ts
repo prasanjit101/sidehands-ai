@@ -167,10 +167,10 @@ function panelState(patch: Partial<PanelState> = {}): PanelState {
     datasets: [],
     earlier: [],
     credentials: {
-      gateway: { state: 'set', remembered: false },
-      openrouter: { state: 'not_set', remembered: false },
-      opencode: { state: 'not_set', remembered: false },
-      'opencode-go': { state: 'not_set', remembered: false },
+      gateway: { state: 'set', remembered: false, passkey: null },
+      openrouter: { state: 'not_set', remembered: false, passkey: null },
+      opencode: { state: 'not_set', remembered: false, passkey: null },
+      'opencode-go': { state: 'not_set', remembered: false, passkey: null },
     },
     models: [],
     lastModelId: null,
@@ -225,14 +225,14 @@ describe('App', () => {
   // Review findings (regressions): the shown model must be the one sent, and a session's provider is its model's.
   it('a remembered OpenRouter model that is no longer offered is not sent: the shown, offered model is', () => {
     const vision = { id: 'openrouter:acme/vision', label: 'Acme Vision', image: true, tested: false, provider: 'openrouter' as const };
-    const credentials = { ...panelState().credentials, openrouter: { state: 'set' as const, remembered: false } };
+    const credentials = { ...panelState().credentials, openrouter: { state: 'set' as const, remembered: false, passkey: null } };
     const html = renderApp(panelState({ session: null, credentials, models: [vision], lastModelId: 'openrouter:gone/model' }));
     expect(html).toMatch(/<option value="openrouter:acme\/vision" selected="">/);
     expect(html).not.toContain('gone/model');
   });
 
   it("a session's provider is its model's: the picker shows it, locked, and its key state decides the composer", () => {
-    const credentials = { ...panelState().credentials, 'opencode-go': { state: 'set' as const, remembered: false } };
+    const credentials = { ...panelState().credentials, 'opencode-go': { state: 'set' as const, remembered: false, passkey: null } };
     const html = renderApp(panelState({ session: session({ modelId: 'opencode-go:kimi-k3', status: 'completed' }), credentials, lastModelId: 'anthropic/claude-sonnet-5.5' }));
     expect(html).toMatch(/<select id="provider" disabled="">/);
     expect(html).toMatch(/<option value="opencode-go" selected="">/);

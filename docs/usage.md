@@ -95,6 +95,11 @@ session keeps its model, so its provider is locked while a session has a task; s
 - Without "Remember", the key lasts until the browser restarts or the extension is reloaded.
 - With "Remember", you enter your passphrase (**Unlock**) after each browser restart. 8–1024 characters; wrong guesses
   slow down after the third.
+- **Passkey instead of typing it.** With Remember on, leave *Also unlock with a passkey* ticked to enroll Touch ID,
+  Windows Hello, or a security key. After a restart, **Unlock with passkey** is one confirmation. The passphrase still
+  works, so a lost or deleted passkey costs a re-enrollment, not the key. Settings has **Remove passkey**; replacing or
+  forgetting the key removes it too. A passkey belongs to this extension's ID, so a fresh install (including from the
+  Web Store) enrolls again.
 - **Settings → Lock** clears the unlocked copy; **Forget key** deletes the key entirely.
 - Never paste a key into the task box or anywhere in a chat: the task text is sent to the model.
 

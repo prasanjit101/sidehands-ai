@@ -7,6 +7,7 @@ import type {
   AttentionResponseKind,
   DatasetSummary,
   ModelOption,
+  PasskeyInput,
   ProviderCredential,
   ProviderId,
   SessionRecord,
@@ -38,7 +39,11 @@ export type PanelCommandBody =
     }
   | { type: 'revoke_grant'; sessionId: string; grantId: string }
   /** Credentials are per model provider (spec §13.1): each has its own key, passphrase, and lock state. */
-  | { type: 'credential_set'; provider: ProviderId; key: string; remember?: { passphrase: string } }
+  | { type: 'credential_set'; provider: ProviderId; key: string; remember?: { passphrase: string; passkey?: PasskeyInput } }
+  /** Add a passkey unlock to a key that is remembered and currently unlocked (spec §13.1). */
+  | { type: 'credential_passkey_set'; provider: ProviderId; passkey: PasskeyInput }
+  | { type: 'credential_passkey_unlock'; provider: ProviderId; prf: string }
+  | { type: 'credential_passkey_forget'; provider: ProviderId }
   | { type: 'credential_unlock'; provider: ProviderId; passphrase: string }
   | { type: 'credential_lock'; provider: ProviderId }
   | { type: 'credential_forget'; provider: ProviderId }

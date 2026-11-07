@@ -178,7 +178,7 @@ function Sidebar({ client, tabId }: { client: PanelClient; tabId: number }) {
         />
       )}
       {credential.state === 'not_set' && <KeySetup key={provider} provider={provider} send={send} />}
-      {credential.state === 'locked' && <Unlock key={provider} provider={provider} send={send} />}
+      {credential.state === 'locked' && <Unlock key={provider} provider={provider} credential={credential} send={send} />}
 
       {s && <PageTools session={s} />}
       {s && <Grants session={s} send={send} />}
