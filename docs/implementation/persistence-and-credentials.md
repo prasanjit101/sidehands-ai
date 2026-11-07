@@ -13,7 +13,7 @@
   and checkpoints go in IndexedDB. Prefs go in `chrome.storage.local`. The browser-lifetime id goes
   in `chrome.storage.session`.
 - `vault.ts` holds the Gateway key. By default it keeps a session-only copy. With the opt-in
-  "remember on this device", it also stores the key encrypted under a passphrase.
+  "remember on this device", it also stores the key encrypted under a passkey's WebAuthn PRF output.
 
 Both modules assume the worker can be killed between any two awaits (§6.5). In-memory state is
 only a cache, and storage is the source of truth. Neither module uses CDP.
@@ -56,14 +56,15 @@ export const prefs: { get(): Promise<Prefs>; set(patch: Partial<Prefs>): Promise
 export async function getBrowserSessionId(): Promise<string>;
 
 // lib/credentials/vault.ts
-export interface EncryptedSecret { v: 1; ciphertext: string; salt: string; iv: string; iterations: number } // base64 fields
-export async function encryptSecret(secret: string, passphrase: string, iterations?: number): Promise<EncryptedSecret>;
-export async function decryptSecret(blob: EncryptedSecret, passphrase: string): Promise<string>;
+export interface PasskeySecret { v: 1; credentialId: string; ciphertext: string; iv: string } // base64 fields
+export async function encryptWithPasskey(secret: string, e: PasskeyInput): Promise<PasskeySecret>;
+export async function decryptWithPasskey(blob: PasskeySecret, prf: string): Promise<string>;
 export const vault: {
   state(): Promise<CredentialState>;              // 'set' | 'locked' | 'not_set'
-  remembered(): Promise<boolean>;
-  setKey(key: string, remember?: { passphrase: string }): Promise<void>;
-  unlock(passphrase: string): Promise<{ ok: true } | { ok: false; retryAfterMs: number }>;
+  remembered(): Promise<boolean>;                 // a passkey blob exists
+  passkey(): Promise<string | null>;              // the credential ID an assertion names
+  setKey(key: string, passkey?: PasskeyInput): Promise<void>;
+  unlockWithPasskey(prf: string): Promise<boolean>;
   lock(): Promise<void>;
   forget(): Promise<void>;
   getKey(): Promise<string | null>;               // worker only; never send to the sidebar
@@ -140,16 +141,14 @@ has not shipped. Any change from here on must bump the version and migrate in `o
 One vault per model provider, `keyVault(provider)` (spec §13.1, [providers.md](providers.md)); `vault` is
 `keyVault('gateway')`. The names below are the Gateway's, kept from before other providers existed, so existing keys
 keep working. The other providers' are the same with `openrouter`/`opencode`/`opencode-go` in place of `gateway`
-(`openrouterKey`, `opencodeKeyEncrypted`, …). Each has its own session copy, ciphertext, and unlock backoff; the mutation
-queue is shared.
+(`openrouterKey`, `opencodeKeyPasskey`, …). Each has its own session copy and passkey blob; the mutation queue is
+shared.
 
 | Location | Key | Content |
 | --- | --- | --- |
 | Worker memory | none | Cache of the session copy. `undefined` = not loaded; `null` = known absent. |
 | `storage.session` | `gatewayKey` | The session copy (plaintext). Trusted contexts only. Cleared by a browser restart. |
-| `storage.local` | `gatewayKeyEncrypted` | `{ v: 1, ciphertext, salt, iv, iterations }`, base64 (A48) |
-| `storage.local` | `gatewayKeyPasskey` | Optional: `{ v: 1, credentialId, ciphertext, iv }` under the authenticator's PRF output (§4.7) |
-| `storage.local` | `gatewayKeyUnlockFailures` | `{ count, lastAt }`, backoff state, no secret |
+| `storage.local` | `gatewayKeyPasskey` | `{ v: 1, credentialId, ciphertext, iv }`, encrypted under the authenticator's PRF output (A48) |
 
 Before writing a secret to an area, the vault calls `setAccessLevel({ accessLevel:
 'TRUSTED_CONTEXTS' })` on that area. The call is wrapped in try/catch because the test fakes don't
@@ -158,59 +157,46 @@ no content scripts.
 
 ### 4.7 Crypto
 
-- PBKDF2-SHA-256 runs over the NFC-normalized passphrase with a random 16-byte salt and
-  `LIMITS.pbkdf2Iterations` (600,000) iterations. It derives a non-extractable AES-GCM-256 key, and
-  each encryption uses a random 12-byte IV. NFC normalization makes composed and decomposed accents
-  derive the same key.
-- `parseSecret` is the single validity check. A blob is accepted only if all of the following hold:
-  - `v === 1`
-  - the three fields are strings that decode as base64
-  - `salt` is at least 16 bytes, `iv` is exactly 12 bytes, and `ciphertext` is longer than the
-    16-byte GCM tag
-  - `iterations` is an integer from 1 to 10,000,000
-- `decryptSecret` uses `parseSecret` for blob checks. `readCipher` uses it to decide whether a key
-  is remembered.
+- The remembered key is encrypted with WebCrypto AES-GCM-256 under the authenticator's 32-byte
+  WebAuthn PRF output. That output is already uniform, so it is imported directly as a
+  non-extractable key: no salt, no iteration count, nothing to stretch. Each encryption uses a
+  random 12-byte IV.
+- The PRF salt is a fixed constant in the sidebar (`gentic-browser-ai/prf-v1`), so one enrolled
+  credential yields one stable output per authenticator, and every provider's blob can share it
+  safely because each has its own IV.
+- WebAuthn runs in the sidebar, never in the worker: a service worker has no document and no user
+  gesture to offer. The worker receives the PRF output for the one call that needs it and never
+  stores it.
+- `parsePasskey` is the single validity check (`v === 1`, a credential ID of 1–2048 characters, a
+  12-byte IV, a ciphertext longer than the 16-byte GCM tag, both base64). A blob that fails it reads
+  as absent instead of failing every unlock, so the user can set a new key.
+- `prfKey` refuses anything that is not exactly 32 bytes.
 - Every decryption failure throws the same `Error('Could not unlock the saved key.')`, with no
-  cause. That covers a wrong passphrase, a tampered or malformed blob, and plaintext that isn't
+  cause. That covers a foreign passkey, a tampered or malformed blob, and plaintext that isn't
   UTF-8.
-- The `iterations` parameter of `encryptSecret` exists for tests. Production callers use the
-  default.
-- Passkey unlock (spec §13.1) adds a second blob for the same key, encrypted with the WebAuthn PRF
-  output instead of a passphrase. The PRF output is 32 uniform bytes, so it is imported directly as
-  a non-extractable AES-GCM-256 key: no salt, no iteration count, nothing to stretch. The PRF salt is
-  a fixed constant in the sidebar, so one enrolled credential yields one stable output per
-  authenticator. `parsePasskey` is its single validity check (`v === 1`, a credential ID of
-  1–2048 characters, a 12-byte IV, a ciphertext longer than the GCM tag), and a blob that fails it
-  reads as absent. The PRF output itself is never stored.
 
 ### 4.8 Vault operations
 
 `state()` returns `'set'` if a session copy exists. Otherwise it returns `'locked'` if a stored
-blob passes `parseSecret`, and `'not_set'` if not.
+blob passes `parsePasskey`, and `'not_set'` if not.
 
 | Operation | Effect |
 | --- | --- |
-| `setKey(key)` | Trims the key and requires printable ASCII `0x21–0x7E` (no whitespace or control characters), 1–4096 characters. It becomes the session copy. Any remembered blob and the failure counter are deleted, because the user chose a session-only key. |
-| `setKey(key, { passphrase })` | Same key rules, plus a passphrase of 8–1024 characters (not trimmed). Writes the blob, clears the counter, and sets the session copy. Validation runs before any write. |
-| `unlock(p)` | No valid blob → `{ ok: false, retryAfterMs: 0 }`, and the counter is untouched. Inside the backoff window → `{ ok: false, retryAfterMs: remaining }` without deriving a key. Wrong passphrase → counter + 1, returns that failure's wait. Success → clears the counter, sets the session copy, returns `{ ok: true }`. |
+| `setKey(key)` | Trims the key and requires printable ASCII `0x21–0x7E` (no whitespace or control characters), 1–4096 characters. It becomes the session copy and any remembered blob is deleted, because the user chose a session-only key. |
+| `setKey(key, { credentialId, prf })` | Same key rules, plus a blob encrypted under the enrollment's PRF output. Validation runs before any write. Replacing the key replaces the blob: it encrypted the key that just went away. |
+| `unlockWithPasskey(prf)` | No valid blob → `false`, nothing changes. A PRF output that does not decrypt the blob → `false`, nothing changes. Success → sets the session copy, returns `true`. |
 | `lock()` | Clears the session copy (memory and `storage.session`) |
-| `setKey(key, { passphrase, passkey })` | As above, plus a passkey blob encrypted under the enrollment's PRF output. Without `passkey` any older passkey blob is deleted: it encrypted the key that just went away. |
-| `enrollPasskey({ credentialId, prf })` | Adds a passkey blob to a key that is remembered **and** unlocked. The sidebar creates the credential and computes the PRF output; the worker never touches WebAuthn. |
-| `unlockWithPasskey(prf)` | Same shape and same backoff counter as `unlock`. It reads the passkey blob, decrypts, and sets the session copy. |
-| `forgetPasskey()` | Removes the passkey blob only; the passphrase blob still unlocks the key. |
-| `forget()` | Clears the session copy, both blobs, and the counter |
+| `forget()` | Clears the session copy and the remembered blob |
 | `getKey()` | The session copy, or `null` |
 
-Backoff: failures 1–3 are free. After failure n ≥ 4 the wait is `min(1 s × 2^(n−4), 5 min)`. The
-counter lives in `storage.local`, so worker and browser restarts don't reset it. If `lastAt` is in
-the future because the clock was set backwards, the window restarts at the current time instead of
-locking the user out until the clock catches up.
+There is no backoff: the only secret is 32 bytes inside the authenticator, so there is nothing to
+guess. A guard fails closed instead: an unopenable blob reads as absent, and losing the passkey
+costs a Forget and a new key, not a lockout.
 
-`setKey`, `unlock`, `lock` and `forget` run one at a time through a promise queue. Parallel
-unlocks therefore can't all pass the gate before the counter increments, and a Lock or Forget
-issued during a slow unlock applies after it instead of being undone by it. `getKey` and `state`
-skip the queue. Writers update the memory cache before they touch storage, so a cold read that
-races a write can't bring back a stale key.
+`setKey`, `unlockWithPasskey`, `lock` and `forget` run one at a time through a promise queue, so a
+Lock or Forget issued during a slow unlock applies after it instead of being undone by it. `getKey`
+and `state` skip the queue. Writers update the memory cache before they touch storage, so a cold
+read that races a write can't bring back a stale key.
 
 ## 5. Edge cases handled
 
@@ -223,26 +209,23 @@ races a write can't bring back a stale key.
   can close without notice; a failed open is retried on the next call instead of being cached.
 - Prefs: corrupt stored value; concurrent patches.
 - Vault:
-  - A blob that no passphrase could open (bad base64, wrong lengths, wrong types, `iterations`
-    out of range) is treated as absent. The state is `'not_set'`, `unlock` doesn't count
-    failures, and the user can set a new key. Before this fix such a blob read as `'locked'`, and
-    every attempt grew the backoff toward 5 minutes.
-  - Corrupt failure-counter data counts as zero.
-  - A backwards clock change can't extend the lockout.
+  - A blob no authenticator could open (bad base64, wrong lengths, wrong types) is treated as
+    absent. The state is `'not_set'` and the user can set a new key.
+  - A PRF output that is not exactly 32 bytes, or a cancelled WebAuthn prompt, never unlocks
+    anything and never writes a session copy.
   - A key surrounded by whitespace or newlines (common when pasted) is trimmed.
-- Validation errors never echo the key or the passphrase.
+- Validation errors never echo the key or the PRF output.
 
 ## 6. Security and invariants
 
 - Plaintext is never written to `storage.local`. The test serializes the whole area after a
-  remember and checks that neither the key, a fragment of it, nor the passphrase appears (A48).
+  remember and checks that neither the key nor the PRF output appears (A48).
 - `getKey()` is for the worker's Gateway transport only. Never put the key in `PanelState`,
   activity, diagnostics, exports or error text (§13, A25). The sidebar is technically a trusted
   context that could read `storage.session`. The "never back to the sidebar" rule (§13.1) is kept
   by the sidebar not reading that area and the worker not sending the key.
-- Backoff only guards the UI. Anyone who can read the profile can copy the blob and guess offline,
-  and anyone who can write `storage.local` can reset the counter. This is the limitation §13.1
-  says to state in the UI: the scheme protects a copied disk, not malware running as the user.
+- The blob is not offline-guessable: its key is 32 bytes held by the authenticator. What it defends
+  against is a copied profile or disk, not malware running as the user while the key is unlocked.
 - `store.ts` never stores credentials. Records come from the controller and must already be
   redacted (no secrets in `argsSummary`, activity text, etc.).
 
@@ -256,15 +239,16 @@ races a write can't bring back a stale key.
 | Durability is Chrome's default (relaxed). A record survives a worker or browser crash but not an OS crash or power loss. | Pass `{ durability: 'strict' }` for journal writes. |
 | No `unlimitedStorage` permission. IndexedDB is best-effort and counts against origin quota, and a quota failure rejects the write. | Add `unlimitedStorage` or call `navigator.storage.persist()` if datasets grow. |
 | The store has no retention policy of its own. "Clear history" is `clearSessionData`; the controller prunes at startup (`LIMITS.historyRetentionMs`, controller doc "Earlier sessions, retention, clearing"). | — |
-| A blob with valid structure whose bytes were altered still reads as `'locked'` and counts failures. AES-GCM can't tell tampering apart from a wrong passphrase. The user recovers with Forget or by setting a new key. | Inherent to the design. |
+| A blob with valid structure whose bytes were altered still reads as `'locked'`. AES-GCM can't tell tampering apart from a foreign passkey. The user recovers with Forget and a new key. | Inherent to the design. |
+| "Remember" needs an authenticator that exposes the WebAuthn PRF extension. Where it is missing, the key is session-only and re-entered after each browser restart. | A second factor (OS keychain via native messaging) would be a new permission and a new process. |
 | `getBrowserSessionId` must be called from the worker only. Two contexts calling it for the first time at once could mint different ids. | Not needed while only the worker calls it. |
 
 ## 8. To verify on real Chrome (Phase 0 and integration)
 
 - `storage.local.setAccessLevel` and `storage.session.setAccessLevel` in the target Chrome (142+).
   If `local` throws, the call is silently skipped. Record this in the compatibility record.
-- PBKDF2 at 600,000 iterations in the service worker: measure the unlock latency (about 120 ms in
-  Node) and confirm the worker isn't killed partway through.
+- Passkey enrollment and unlock from the real side panel: Touch ID (macOS), Windows Hello
+  (Windows), and a Linux authenticator. Record which ones report `prf.enabled` at creation.
 - `storage.session` is cleared on a browser restart (A19: a remembered key reads as `'locked'`).
   Also note that an extension reload or update clears it too.
 - IndexedDB `close` and `versionchange` handling when site data is cleared from
@@ -293,28 +277,21 @@ is `vi.resetModules()` followed by a re-import. A "browser restart" also clears 
 - Prefs: defaults, concurrent patches, corrupt value.
 - Browser-session id: stable across worker restarts, new after a browser restart.
 
-`vault.test.ts` mocks `LIMITS.pbkdf2Iterations` to 1,000. The A48 test switches back to the
-production value.
+`vault.test.ts`:
 
-- Round trip with a fresh salt and IV each time; NFC normalization.
-- The same generic error for a wrong passphrase, tampering, bad base64, an `iterations` value out
-  of range, and a null blob.
-- Passkey unlock: `tests/unit/vault.test.ts` › "passkey unlock" (its own credential unlocks and another does not, a
-  passkey needs a remembered and unlocked key, removing it leaves the passphrase, and failed passkeys feed the shared
-  backoff); `tests/unit/passkey.test.ts` stubs `navigator.credentials` and asserts the PRF request and its handling.
-- A48/A19: `storage.local` holds exactly `{v, ciphertext, salt, iv, iterations}` with at least
-  600,000 iterations and no key or passphrase text. After a browser restart the state is `'locked'`
-  until the right passphrase is entered.
+- A remembered key stays locked across a browser restart until its own passkey unlocks it; a
+  different 32-byte output never does.
+- A48/A19: `storage.local` holds exactly `{v, credentialId, ciphertext, iv}` and neither the key
+  nor the PRF output.
+- A malformed blob reads as `'not_set'`, and a PRF output that is not 32 bytes unlocks nothing.
 - A session-only key survives a worker restart but not a browser restart, and never touches
-  `storage.local`.
-- Backoff: three free failures, then 1 s and 2 s waits. Attempts inside the window never call
-  `deriveKey`, which the test spies on. The counter survives a worker restart, parallel attempts
-  can't bypass the gate, a success resets the counter, and a backwards clock is handled.
-- Regression: a blob with non-base64 ciphertext, a tag-only ciphertext, an 8-byte IV, a 4-byte
-  salt, or a non-string salt reads as `'not_set'`. Five unlocks all return `retryAfterMs: 0` and
-  write no failure counter.
-- Lock and Forget transitions; a session-only key replaces a remembered one; invalid keys and
-  short passphrases are rejected and nothing is stored.
+  `storage.local`; each provider keeps its own; the Gateway keeps its original storage names.
+- Lock keeps the remembered copy; Forget removes it; a new key without an enrollment clears it;
+  invalid keys are rejected and nothing is stored.
+
+`passkey.test.ts` stubs `navigator.credentials` and asserts what the sidebar asks the browser for
+(PRF evaluation, the enrolled credential, a fresh challenge) and what it does with the answer
+(enrollment, unlock, a cancelled prompt, an authenticator without PRF, no WebAuthn at all).
 
 Both regression tests failed before their fixes: the store test returned `['next', 't']`, and the
 vault test got `'locked'` where it expected `'not_set'`.

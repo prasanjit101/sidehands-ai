@@ -35,6 +35,9 @@ test.each([
   'new this.constructor(x)',
   'setTimeout(() => {}, 0)',
   'setTimeout(fn, 0)',
+  // WebAuthn's PRF option is an object key named eval, not a call (a false positive that failed P12).
+  'extensions:{prf:{eval:{first:salt}}}',
+  'prf: { eval: { first } }',
 ])('does not flag %s', (code) => {
   expect(DYNAMIC_CODE.test(code)).toBe(false);
 });

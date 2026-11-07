@@ -43,7 +43,7 @@ tasks become *interrupted* and a session-only key is cleared (see [Closing thing
    a different tab.
 3. **Add a key.** Pick the **Model provider**, paste its key into **Connect to …**, and click **Save key**. The field
    clears immediately and the sidebar never shows the key again. Tick **Remember on this device** only if you want the
-   key to survive browser restarts; it is then encrypted with a passphrase you choose.
+   key to survive browser restarts; it is then locked with a passkey (Touch ID, Windows Hello, or a security key).
 4. **Read "Before your first task"** and click **Got it**. It explains the browser's "started debugging this browser"
    bar (see [below](#the-started-debugging-this-browser-bar)).
 5. **Choose a model** (see the next section).
@@ -93,13 +93,13 @@ session keeps its model, so its provider is locked while a session has a task; s
 
 - Use a **dedicated key** you can revoke, with a spending limit where the provider offers one.
 - Without "Remember", the key lasts until the browser restarts or the extension is reloaded.
-- With "Remember", you enter your passphrase (**Unlock**) after each browser restart. 8–1024 characters; wrong guesses
-  slow down after the third.
-- **Passkey instead of typing it.** With Remember on, leave *Also unlock with a passkey* ticked to enroll Touch ID,
-  Windows Hello, or a security key. After a restart, **Unlock with passkey** is one confirmation. The passphrase still
-  works, so a lost or deleted passkey costs a re-enrollment, not the key. Settings has **Remove passkey**; replacing or
-  forgetting the key removes it too. A passkey belongs to this extension's ID, so a fresh install (including from the
-  Web Store) enrolls again.
+- With "Remember", you confirm your passkey (**Unlock with passkey**) after each browser restart. Nothing is typed.
+- Saving with Remember creates a passkey for this extension. A lost or deleted passkey cannot be recovered: **Forget key**,
+  then paste a fresh key. Replacing or forgetting the key removes the old passkey.
+- "Remember" needs an authenticator that supports the WebAuthn PRF extension: Touch ID and Windows Hello on macOS and
+  Windows, and Linux authenticators that implement it. Where it is missing, the checkbox is not offered and the key lasts
+  until you close the browser.
+- A passkey belongs to this extension's ID, so a fresh install, including from the Web Store, enrolls again.
 - **Settings → Lock** clears the unlocked copy; **Forget key** deletes the key entirely.
 - Never paste a key into the task box or anywhere in a chat: the task text is sent to the model.
 

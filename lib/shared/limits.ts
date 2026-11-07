@@ -40,9 +40,6 @@ export const LIMITS = {
   webmcpCallDeadlineMs: 30_000,
   webmcpResultMaxBytes: 64 * 1024,
 
-  // Credentials (spec §13.1)
-  pbkdf2Iterations: 600_000,
-
   // Retention (spec §9.5.5, §11.3 storage growth, §13): sessions that are not running and untouched this long are
   // deleted at startup, unless they are the current session of an open tab in this browser lifetime.
   historyRetentionMs: 30 * 24 * 60 * 60_000,

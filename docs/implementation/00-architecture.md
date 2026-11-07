@@ -32,7 +32,7 @@ lib/
   session/grants.ts             grant coverage rules (spec §10.1, §9.5.3, §9.6.5)
   session/controller.ts         session coordinator: runs, fencing, attention, journal, recovery
   tools/index.ts                HostToolSpec definitions + validation + fence + journaling (spec §9)
-  credentials/vault.ts          session key + passphrase-encrypted remember (spec §13.1)
+  credentials/vault.ts          session key + passkey-encrypted remember (spec §13.1)
 tests/
   unit/                         vitest (tricky deterministic logic only)
   e2e/                          Playwright, unpacked build + fixture pages (spec §16)
@@ -209,13 +209,13 @@ export function grantsAfterOriginChange(grants: Grant[], newOrigin: string, prev
 
 ### lib/credentials/vault.ts
 ```ts
-export async function encryptSecret(secret: string, passphrase: string, iterations?: number): Promise<EncryptedSecret>;
-export async function decryptSecret(blob: EncryptedSecret, passphrase: string): Promise<string>;   // throws generic Error on failure
-export interface EncryptedSecret { v: 1; ciphertext: string; salt: string; iv: string; iterations: number }   // base64 fields
+export async function encryptWithPasskey(secret: string, e: PasskeyInput): Promise<PasskeySecret>;
+export async function decryptWithPasskey(blob: PasskeySecret, prf: string): Promise<string>;   // throws generic Error on failure
+export interface PasskeySecret { v: 1; credentialId: string; ciphertext: string; iv: string }   // base64 fields
 export const vault: {
-  state(): Promise<CredentialState>; remembered(): Promise<boolean>;
-  setKey(key: string, remember?: { passphrase: string }): Promise<void>;
-  unlock(passphrase: string): Promise<{ ok: true } | { ok: false; retryAfterMs: number }>;
+  state(): Promise<CredentialState>; remembered(): Promise<boolean>; passkey(): Promise<string | null>;
+  setKey(key: string, passkey?: PasskeyInput): Promise<void>;
+  unlockWithPasskey(prf: string): Promise<boolean>;
   lock(): Promise<void>; forget(): Promise<void>;
   getKey(): Promise<string | null>;   // service worker only
 };

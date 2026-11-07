@@ -55,12 +55,12 @@ describe('passkey unlock in the sidebar', () => {
     expect(opts.extensions.prf.eval.first).toBeInstanceOf(Uint8Array);
   });
 
-  test('a cancelled assertion returns null, so the passphrase form stays available', async () => {
+  test('a cancelled assertion returns null, so nothing is unlocked', async () => {
     stubWebAuthn({ get: vi.fn(async () => Promise.reject(new DOMException('cancelled', 'NotAllowedError'))) });
     expect(await passkeyPrf(credIdB64)).toBeNull();
   });
 
-  test('without WebAuthn the passphrase is the only way in', async () => {
+  test('without WebAuthn the key can only be session-only', async () => {
     vi.stubGlobal('window', {});
     expect(passkeySupported()).toBe(false);
     expect(await createPasskey('Gateway key')).toBeNull();

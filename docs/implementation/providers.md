@@ -143,7 +143,7 @@ Other facts measured on the WASM core:
 
 ## Keys and network (spec §13, §13.1)
 
-- One key per provider (`keyVault(provider)`), each session-only by default or passphrase-encrypted, with its own
+- One key per provider (`keyVault(provider)`), each session-only by default or passkey-encrypted, with its own
   unlock backoff. The Gateway keeps its original storage names (`gatewayKey`, `gatewayKeyEncrypted`,
   `gatewayKeyUnlockFailures`), so existing users keep their key. The others are `openrouterKey…`, `opencodeKey…`, and
   `opencode-goKey…`.

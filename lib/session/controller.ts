@@ -57,7 +57,6 @@ const engine: AgentEngine = fxEngine;
 const ID_MAX = 128;
 const TEXT_MAX = 20_000;
 const SECRET_MAX = 8_192;
-const PASSPHRASE_MAX = 1_024;
 /** A WebAuthn credential ID and a 32-byte PRF output, base64: short, and refused in any other shape (spec §13.1). */
 const CREDENTIAL_ID_MAX = 2_048;
 const PRF_MAX = 128;
@@ -148,24 +147,14 @@ function buildCommand(m: Record<string, unknown>, id: string): PanelCommand | nu
       return sessionId && isStr(m.grantId, ID_MAX) ? { id, type: 'revoke_grant', sessionId, grantId: m.grantId } : null;
     case 'credential_set': {
       if (!isProvider(m.provider) || !isStr(m.key, SECRET_MAX)) return null;
-      if (m.remember == null) return { id, type: 'credential_set', provider: m.provider, key: m.key };
-      const r = m.remember as Record<string, unknown> | null;
-      if (r === null || typeof r !== 'object' || !isStr(r.passphrase, PASSPHRASE_MAX)) return null;
-      const pk = r.passkey == null ? undefined : passkeyInput(r.passkey);
-      if (r.passkey != null && !pk) return null;
-      return { id, type: 'credential_set', provider: m.provider, key: m.key, remember: { passphrase: r.passphrase, ...(pk && { passkey: pk }) } };
-    }
-    case 'credential_passkey_set': {
+      if (m.passkey == null) return { id, type: 'credential_set', provider: m.provider, key: m.key };
       const pk = passkeyInput(m.passkey);
-      return isProvider(m.provider) && pk ? { id, type: 'credential_passkey_set', provider: m.provider, passkey: pk } : null;
+      return pk ? { id, type: 'credential_set', provider: m.provider, key: m.key, passkey: pk } : null;
     }
-    case 'credential_passkey_unlock':
-      return isProvider(m.provider) && isB64(m.prf, PRF_MAX) ? { id, type: 'credential_passkey_unlock', provider: m.provider, prf: m.prf } : null;
     case 'credential_unlock':
-      return isProvider(m.provider) && isStr(m.passphrase, PASSPHRASE_MAX) ? { id, type: 'credential_unlock', provider: m.provider, passphrase: m.passphrase } : null;
+      return isProvider(m.provider) && isB64(m.prf, PRF_MAX) ? { id, type: 'credential_unlock', provider: m.provider, prf: m.prf } : null;
     case 'credential_lock':
     case 'credential_forget':
-    case 'credential_passkey_forget':
     case 'list_models':
       return isProvider(m.provider) ? { id, type: m.type, provider: m.provider } : null;
     case 'ack_infobar_notice':
@@ -593,24 +582,13 @@ export class SessionController {
       case 'revoke_grant':
         return this.revoke(this.own(tabId, cmd.sessionId), cmd.grantId, 'user');
       case 'credential_set':
-        await keyVault(cmd.provider).setKey(cmd.key, cmd.remember);
+        await keyVault(cmd.provider).setKey(cmd.key, cmd.passkey);
         return this.markAll();
       case 'credential_unlock': {
-        const r = await keyVault(cmd.provider).unlock(cmd.passphrase);
+        const unlocked = await keyVault(cmd.provider).unlockWithPasskey(cmd.prf);
         this.markAll();
-        return r.ok ? { unlocked: true, retryAfterMs: 0 } : { unlocked: false, retryAfterMs: r.retryAfterMs };
+        return { unlocked };
       }
-      case 'credential_passkey_unlock': {
-        const r = await keyVault(cmd.provider).unlockWithPasskey(cmd.prf);
-        this.markAll();
-        return r.ok ? { unlocked: true, retryAfterMs: 0 } : { unlocked: false, retryAfterMs: r.retryAfterMs };
-      }
-      case 'credential_passkey_set':
-        await keyVault(cmd.provider).enrollPasskey(cmd.passkey);
-        return this.markAll();
-      case 'credential_passkey_forget':
-        await keyVault(cmd.provider).forgetPasskey();
-        return this.markAll();
       case 'credential_lock':
         await keyVault(cmd.provider).lock();
         return this.markAll();

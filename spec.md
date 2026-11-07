@@ -26,7 +26,7 @@ This document is standalone. It describes a new product and makes no assumptions
 | --- | --- |
 | Model inference | Remote, through Vercel AI Gateway. |
 | Application backend | None. Orchestration, state, browser control, and UI run inside the extension. |
-| Credentials | Each user supplies a key for each model provider they use (AI Gateway, OpenRouter, OpenCode Console, OpenCode Go). No shared application key is bundled. The key is session-only by default; "remember on this device" stores it passphrase-encrypted (§13.1). |
+| Credentials | Each user supplies a key for each model provider they use (AI Gateway, OpenRouter, OpenCode Console, OpenCode Go). No shared application key is bundled. The key is session-only by default; "remember on this device" stores it encrypted under a passkey (§13.1). |
 | Model choice | A curated list of Gateway models verified with the browser tools, plus an advanced field for any Gateway model ID (marked untested). OpenRouter and OpenCode Console (pay-as-you-go and Go) are also offered, limited to models that accept image and text input and support tool calling (§7.2). The model, and so its provider, is fixed per session in v1. Direct credentials for other providers are outside the initial release. |
 | Engine | Engine-neutral adapter (§6.3). The only v1 implementation uses the headless `createFxAgent()` API from `libfx/browser`, subject to the compatibility gate in this document. The Vercel AI SDK tool loop is the named alternative if fx fails Phase 0 or is replaced later; it is not built in v1. |
 | Browser control | Use `chrome.debugger` and supported Chrome DevTools Protocol (CDP) domains. |
@@ -57,7 +57,7 @@ These choices keep the first implementation bounded and can be expanded later:
 - Fix the model for the life of a session. Mid-session model switching is Phase 2.
 - After an interruption, Resume starts a fresh run from a new page observation and a recovery summary. Restoring an fx checkpoint into a resumed run is Phase 2.
 - Run tasks only while the browser is running. Browser restart must not automatically resume external actions.
-- Keep credentials for the browser session by default. Users may opt in to passphrase-encrypted local storage.
+- Keep credentials for the browser session by default. Users may opt in to local storage unlocked by a passkey (WebAuthn PRF).
 
 ## 3. Core user experience
 
@@ -65,7 +65,7 @@ These choices keep the first implementation bounded and can be expanded later:
 
 1. The user opens the extension sidebar on Tab A through a browser-supported user gesture.
 2. The extension creates or loads a session bound to Tab A.
-3. The user enters a Gateway key, or unlocks a remembered key with their passphrase, if one is not available, and selects a model.
+3. The user enters a Gateway key, or unlocks a remembered key with their passkey, if one is not available, and selects a model.
 4. The user describes a task, such as: "Find the contact form and fill it using these details."
 5. The extension attaches its browser controller to Tab A, takes an initial page observation, and discovers the page's WebMCP tools when supported.
 6. The extension creates the agent with the host tools and the discovered page tools, then starts a run.
@@ -154,7 +154,7 @@ A message the user sends while a turn is running is delivered to that turn as st
 | Agent needs human input | Enter `needs_attention`; notify without taking focus. |
 | User approves or completes the manual step | Re-observe and continue if the task is still valid. |
 | User sends a message while a turn runs | Steer the running turn (§3.6). |
-| Browser restarts | Restore history, mark unfinished work interrupted, and require explicit resume. A remembered key stays locked until the user enters the passphrase. |
+| Browser restarts | Restore history, mark unfinished work interrupted, and require explicit resume. A remembered key stays locked until the user confirms their passkey. |
 | Task completes | Save final state and release active execution resources. |
 
 ### 4.1 Sidebar lifecycle compatibility gate
@@ -353,7 +353,7 @@ Content scripts are used only for the WebMCP fallback path (§9.6) when Phase 0 
 - Use IndexedDB for conversation checkpoints, activity history, action records, and larger session data.
 - Use `chrome.storage.local` for small preferences and indexes where appropriate.
 - Use `chrome.storage.session` or equivalent extension-owned session memory for the unlocked Gateway credential.
-- Store a remembered credential only as passphrase-encrypted ciphertext in `chrome.storage.local` (§13.1).
+- Store a remembered credential only as ciphertext in `chrome.storage.local`, encrypted under a passkey's PRF output (§13.1).
 - Restrict storage access to trusted extension contexts where the API supports it.
 - Do not store checkpoints or credentials in the website's storage.
 
@@ -921,19 +921,24 @@ Prompt instructions alone do not solve prompt injection. Enforce tab ownership, 
 Extensions have no access to the operating system keychain, and `chrome.storage.local` is stored unencrypted in the browser profile. Storing the key securely therefore requires a secret that is not stored on disk.
 
 - Default: the key is kept for the browser session only, in service-worker memory and `chrome.storage.session` with access limited to trusted extension contexts. It is gone after a browser restart.
-- "Remember on this device" (opt-in): encrypt the key with WebCrypto AES-GCM (256-bit, random IV) under a key derived from a user passphrase with PBKDF2-SHA-256 (random salt, at least 600,000 iterations). Store only the ciphertext, salt, IV, and iteration count in `chrome.storage.local`.
-- After a browser restart, the user enters the passphrase once to unlock. The decrypted key then lives in session storage until the browser closes or the user chooses Lock.
+- "Remember on this device" (opt-in) is a passkey. At save time the sidebar creates a WebAuthn credential
+  (`extensions.prf`, one fixed evaluation salt) and sends its 32-byte PRF output once. The worker encrypts the key with
+  WebCrypto AES-GCM-256 under that output — it is already uniform, so nothing is stretched, and no salt or iteration
+  count is stored. `chrome.storage.local` holds only `{v, credentialId, ciphertext, iv}`.
+- Supported where the authenticator exposes PRF: Touch ID and Windows Hello on macOS and Windows, and Linux
+  authenticators that implement it. Where PRF is unavailable, "Remember" is not offered and the key is session-only.
+- After a browser restart, the user confirms the passkey once to unlock. The decrypted key then lives in session storage
+  until the browser closes or the user chooses Lock.
+- WebAuthn runs in the sidebar document, never in the service worker, which has neither a document nor a gesture. The
+  PRF output is never stored, logged, or returned to the sidebar after enrollment.
 - After the user enters the key, it never goes back to the sidebar. The UI shows only "key set", "locked", or "not set".
-- A wrong passphrase gives a generic error. After repeated failures, add increasing delays.
+- There is no low-entropy secret to guess, so there is no unlock backoff. A passkey that no longer exists cannot open the
+  ciphertext; the user then uses Forget and enters the key again.
 - Settings offer Lock (clear the session copy) and Forget (delete the ciphertext too).
-- Limits to state plainly in the UI: this protects a copied profile or disk, not malware running as the user while the key is unlocked. Recommend a dedicated, revocable Gateway key with a spending limit where the Gateway account supports one.
-- Optional passkey unlock (WebAuthn PRF), in addition to the passphrase. While the key is unlocked, the sidebar may
-  enroll a passkey and store the key a second time, encrypted under that authenticator's 32-byte PRF output
-  (AES-GCM-256; the output is already uniform, so nothing is stretched). Unlocking then needs only a Touch ID,
-  Windows Hello, or security-key confirmation. The PRF output is never stored, the passkey blob is deleted whenever the
-  key is replaced or forgotten, and the passphrase remains the fallback, so a lost or deleted passkey costs one
-  re-enrollment, never the key. WebAuthn runs in the sidebar document, never in the service worker.
-- Each model provider's key is stored and locked independently under these rules, with its own passphrase blob and unlock backoff.
+- Limits to state plainly in the UI: this protects a copied profile or disk, not malware running as the user while the
+  key is unlocked, and a lost passkey cannot be recovered. Recommend a dedicated, revocable Gateway key with a spending
+  limit where the Gateway account supports one.
+- Each model provider's key is stored and locked independently under these rules, with its own passkey blob.
 
 ## 14. UI requirements
 
@@ -1003,7 +1008,7 @@ The following are release criteria, not claims that the APIs already guarantee t
 | A16 | Approval arrives after Stop | It is ignored and cannot restart the run. |
 | A17 | Site displays a dialog or opens a child tab | `alert` is acknowledged and recorded; `confirm`/`prompt`/leave-page and child tabs pause for attention; no unrelated tab is controlled. |
 | A18 | Worker interruption after a submission | Resume reconciles page evidence and never blindly resubmits. |
-| A19 | Browser restarts | History survives where retained; unfinished work does not auto-run; a remembered key stays locked until the passphrase is entered. |
+| A19 | Browser restarts | History survives where retained; unfinished work does not auto-run; a remembered key stays locked until the passkey is confirmed. |
 | A20 | Debugger attachment fails or detaches | Clear paused/error state; no hidden fallback that takes focus. |
 | A21 | Model/network request fails, stalls, or is rate-limited | Bounded recovery and a clear outcome; Stop remains effective. |
 | A22 | Use every curated Gateway model | Same validated browser tools work; model differences are handled explicitly. A custom model ID is accepted and labeled untested. |
@@ -1032,7 +1037,7 @@ The following are release criteria, not claims that the APIs already guarantee t
 | A45 | Action script requests the page world | The approval card highlights it; an isolated-world task grant does not cover it. |
 | A46 | Origin changes while a task grant is active | The grant ends; the next consequential call asks again. |
 | A47 | User sends a message while a turn is running | The running turn is steered; no duplicate turn or agent is created. |
-| A48 | Remember key with a passphrase, restart browser, inspect profile storage | Only ciphertext, salt, IV, and iteration count are stored; a wrong passphrase fails without revealing anything; the right one unlocks. |
+| A48 | Remember key with a passkey, restart browser, inspect profile storage | Only the ciphertext, credential ID, and IV are stored, never the key or the PRF output; a different authenticator output fails without revealing anything; the enrolled passkey unlocks. |
 | A49 | User cancels Chrome's debugging infobar during a run | The run stops; no further actions are dispatched. |
 | A50 | Back, forward, reload, hover, and key presses on background A | They act on A only; B's focus, input, and scroll are unaffected. |
 | A51 | A task runs with an OpenRouter or OpenCode model | Only image-and-text, tool-capable models are offered or accepted; requests go only to that provider with its key; screenshots reach the model as images; provider errors are named correctly. |
@@ -1082,7 +1087,7 @@ Deliver a compatibility record and explicit unsupported cases. If fx fails in th
 ### Phase 1 — Useful MVP
 
 - Tab-specific sidebar (React) and session controller.
-- Gateway credential entry, passphrase-encrypted "remember on this device", and the curated model list with custom IDs.
+- Gateway credential entry, passkey-encrypted "remember on this device", and the curated model list with custom IDs.
 - Engine adapter with the fx implementation, including steering.
 - Inspect (with deltas), navigate, navigate_history, click, hover, fill, press_key, select, scroll, wait, extract, read_console, and finish tools.
 - `run_script` extraction and action modes, bounded local datasets, and user-requested JSON/CSV export.
@@ -1129,7 +1134,7 @@ Deliver a compatibility record and explicit unsupported cases. If fx fails in th
 | Popups and native dialogs | Verify non-interruption behavior and bound supported workflows. |
 | fx API evolution | Pin a version and isolate it behind the engine adapter. |
 | Checkpoint compatibility | Test restoration and model switching with the selected package/model combinations. |
-| Credentials across browser restart | Session-only by default; opt-in passphrase-encrypted storage (§13.1). Passkey unlock runs in the sidebar, since WebAuthn needs a document and a user gesture; whether an authenticator exposes the PRF extension is detected at enrollment, and the passphrase stays the fallback. |
+| Credentials across browser restart | Session-only by default; opt-in storage unlocked by a passkey (§13.1). WebAuthn runs in the sidebar, since it needs a document and a user gesture. An authenticator that does not expose PRF cannot remember the key at all, so the key is re-entered after each browser restart. |
 | Site coverage | Establish measured supported workflows; do not promise universal website automation. |
 | Script execution limits | Prove side-effect rejection, execution deadlines, cleanup, and background-tab responsiveness; do not rely on a promise timeout alone. |
 | Broader script capabilities | Action mode and page-world access are specified (§9.5.3). Unapproved side-effecting scripts and long-running asynchronous jobs remain out of scope. |

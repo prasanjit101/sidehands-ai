@@ -849,10 +849,9 @@ test('J8 without the WebMCP flag: no page tools, no errors, DOM tools complete t
   await expect(sb.getByText(/^Next:/)).toHaveCount(0);
 });
 
-// J9 — A48, A25: a remembered key is stored only as ciphertext and never appears in storage, logs, or diagnostics.
-test('J9 a remembered key is stored only encrypted and never appears in storage, journal, or diagnostics (A48 A25)', async ({ ext }) => {
+// J9 — A48, A25: the key never lands in storage, journal, or diagnostics, and Remember needs a passkey.
+test('J9 a key never appears in storage, journal, or diagnostics; Remember needs a passkey (A48 A25)', async ({ ext }) => {
   const SECRET = 'vck_e2e_REMEMBERED_SECRET_7f3a9c2e1b5d0a44';
-  const PASS = 'correct horse battery staple';
   const a = await tab(ext, 'form.html');
   const sb = track(await sidebarFor(ext, a.tabId));
   const keyField = sb.getByLabel('Gateway API key');
@@ -864,9 +863,24 @@ test('J9 a remembered key is stored only encrypted and never appears in storage,
     await sb.getByRole('button', { name: 'Forget', exact: true }).click();
   }
   await keyField.fill(SECRET);
+
+  // Remembering is a passkey now, and this browser has no authenticator to create one. Stub the WebAuthn call so the
+  // outcome is deterministic; what matters is that a failed enrollment says so and saves nothing (spec §13.1).
+  await sb.evaluate(() => {
+    Object.defineProperty(navigator.credentials, 'create', {
+      value: () => Promise.reject(new DOMException('cancelled', 'NotAllowedError')),
+    });
+  });
   await sb.getByLabel('Remember on this device').check();
-  await sb.getByLabel('Passphrase', { exact: true }).fill(PASS);
-  await sb.getByLabel('Confirm passphrase').fill(PASS);
+  await sb.getByRole('button', { name: 'Save key' }).click();
+  await expect(sb.getByText(/didn’t create a passkey/)).toBeVisible({ timeout: 20_000 });
+  const remembered = (await ext.sw.evaluate(() => chrome.storage.local.get(null))) as Record<string, unknown>;
+  expect(remembered.gatewayKeyPasskey).toBeUndefined();
+  expect(remembered.gatewayKeyEncrypted).toBeUndefined();
+  await expect(keyField).toHaveValue(SECRET); // nothing was sent, so nothing is lost
+
+  // Session-only instead: the key lives in storage.session for this browser session (A48).
+  await sb.getByLabel('Remember on this device').uncheck();
   await sb.getByRole('button', { name: 'Save key' }).click();
   await expect(sb.locator('#msg')).toBeVisible({ timeout: 15_000 });
   expect(await keyField.count()).toBe(0); // the field is gone; the sidebar never shows the key again
@@ -883,17 +897,16 @@ test('J9 a remembered key is stored only encrypted and never appears in storage,
   await startTask(sb, 'Fill in my name.');
   await expect(statusOf(sb)).toHaveText(/Completed/, { timeout: 20_000 });
   stub!.rethrow();
-  expect(stub!.requests.every((r) => r.bearer)).toBe(true); // the remembered key authorized every request
+  expect(stub!.requests.every((r) => r.bearer)).toBe(true); // the key authorized every request
   expect(stub!.requests.some((r) => r.raw.includes(SECRET))).toBe(false); // never in a prompt (spec §13)
 
-  // chrome.storage.local: only {v, ciphertext, salt, iv, iterations} for the key (A48).
-  const local = (await ext.sw.evaluate(() => chrome.storage.local.get(null))) as { gatewayKeyEncrypted?: Record<string, unknown> };
-  expect(Object.keys(local.gatewayKeyEncrypted ?? {}).sort()).toEqual(['ciphertext', 'iterations', 'iv', 'salt', 'v']);
-  expect(local.gatewayKeyEncrypted?.iterations).toBeGreaterThanOrEqual(600_000);
+  // chrome.storage.local: no key material at all, since this key was not remembered (A48).
+  const local = (await ext.sw.evaluate(() => chrome.storage.local.get(null))) as Record<string, unknown>;
+  expect(local.gatewayKeyPasskey).toBeUndefined();
+  expect(local.gatewayKeyEncrypted).toBeUndefined();
   expect(JSON.stringify(local)).not.toContain(SECRET);
-  expect(JSON.stringify(local)).not.toContain(PASS);
 
-  // IndexedDB: no store holds the key or the passphrase, checkpoint bytes included (A25).
+  // IndexedDB: no store holds the key, checkpoint bytes included (A25).
   const leaks = await ext.sw.evaluate(
     (needles) =>
       new Promise<string[]>((resolve, reject) => {
@@ -925,31 +938,21 @@ test('J9 a remembered key is stored only encrypted and never appears in storage,
           };
         };
       }),
-    [SECRET, PASS],
+    [SECRET],
   );
   expect(leaks).toEqual([]);
 
-  // Diagnostics export (A25): redacted, no key, no passphrase, no field value.
+  // Diagnostics export (A25): redacted, no key, no field value.
   const diag = (await diagnosticsSince(sb, 0)).text;
   expect(diag).toContain('"diagnostics"');
-  for (const n of [SECRET, PASS, 'Key Holder']) expect(diag).not.toContain(n);
+  for (const n of [SECRET, 'Key Holder']) expect(diag).not.toContain(n);
 
-  // A48: Lock; a wrong passphrase fails without revealing anything; the right one unlocks.
+  // Leave no key behind for the other journeys.
   await openSection(sb, 'Settings');
-  await sb.getByRole('button', { name: 'Lock', exact: true }).click();
-  await expect(sb.getByRole('heading', { name: 'Unlock your Gateway key' })).toBeVisible();
-  await sb.getByLabel('Passphrase').fill('not the passphrase');
-  await sb.getByRole('button', { name: 'Unlock', exact: true }).click();
-  await expect(sb.getByText('That passphrase didn’t unlock the key.')).toBeVisible();
-  await sb.getByLabel('Passphrase').fill(PASS);
-  await sb.getByRole('button', { name: 'Unlock', exact: true }).click();
-  await expect(sb.getByText('(remembered on this device, encrypted)')).toBeVisible({ timeout: 15_000 });
-
-  // Leave no remembered key behind for the other journeys.
   await sb.getByRole('button', { name: 'Forget key' }).click();
   await sb.getByRole('button', { name: 'Forget', exact: true }).click();
   await expect(keyField).toBeVisible();
-  expect((await ext.sw.evaluate(() => chrome.storage.local.get('gatewayKeyEncrypted'))).gatewayKeyEncrypted).toBeUndefined();
+  expect(await ext.sw.evaluate(() => chrome.storage.session.get('gatewayKey'))).toEqual({});
 });
 
 // J10 — A10, A03: the sidebar view reloads (real side panel) or closes and reopens; the run carries on, singular.
