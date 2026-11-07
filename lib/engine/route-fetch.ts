@@ -1,7 +1,7 @@
 // fx calls the AI Gateway: POST /v4/ai/language-model for each model request and GET /coding-agent/v1/models for the
 // catalog that tells it a model's limits and whether tool-result images may be sent (lib/agent/models.ts). For an
-// OpenRouter or Qwen session, this fetch answers both itself: model requests are translated to the provider's chat
-// completions endpoint (lib/engine/openai-chat.ts), and the catalog lists the session's model as image- and
+// OpenRouter or OpenCode session, this fetch answers both itself: model requests are translated to the provider's
+// chat completions endpoint (lib/engine/openai-chat.ts), and the catalog lists the session's model as image- and
 // tool-capable. `send` must be the destination-restricted transport for that provider's origin only (spec §7.2, §13).
 
 import { GATEWAY_ORIGIN } from '../shared/limits';
@@ -20,6 +20,11 @@ export interface ProviderRoute {
   dialect: Dialect;
   /** Extra request headers (never the key: that comes from fx's own Authorization header). */
   extraHeaders?: Record<string, string>;
+  /**
+   * Providers that route a conversation by a client-supplied session id (OpenCode's `x-opencode-session`): fx's own
+   * `x-session-id` is forwarded under this name, so a conversation keeps one id across its requests.
+   */
+  sessionHeader?: string;
 }
 
 const MAX_ERROR_BODY = 16 * 1024;
@@ -30,8 +35,8 @@ function errorResponse(status: number, message: string): Response {
 }
 
 /**
- * The status fx should see. A quota that ran out is a credit problem (402), not a rate limit to retry (Qwen sends 429
- * `insufficient_quota`); an over-long prompt is 413, which lets fx compact and retry (spec §7.2).
+ * The status fx should see. A quota that ran out is a credit problem (402), not a rate limit to retry (some providers
+ * send 429 `insufficient_quota`); an over-long prompt is 413, which lets fx compact and retry (spec §7.2).
  */
 export function providerStatus(status: number, error: { code?: unknown; type?: unknown; message?: unknown } | undefined): number {
   const code = `${String(error?.code ?? '')} ${String(error?.type ?? '')}`;
@@ -105,13 +110,21 @@ export function createRouteFetch(route: ProviderRoute, send: typeof fetch): type
       if (e instanceof UnsupportedRequest) return errorResponse(400, e.message);
       throw e;
     }
-    const auth = new Headers(init?.headers).get('authorization');
+    const incoming = new Headers(init?.headers);
+    const auth = incoming.get('authorization');
     if (!auth) return errorResponse(401, 'No API key.');
+    const session = route.sessionHeader ? incoming.get('x-session-id') : null;
     // Aborted by fx's own signal, or when fx stops reading the translated stream (see below).
     const upstream = new AbortController();
     const response = await send(route.chatUrl, {
       method: 'POST',
-      headers: { ...route.extraHeaders, authorization: auth, 'content-type': 'application/json', accept: 'text/event-stream' },
+      headers: {
+        ...route.extraHeaders,
+        ...(route.sessionHeader && session ? { [route.sessionHeader]: session } : {}),
+        authorization: auth,
+        'content-type': 'application/json',
+        accept: 'text/event-stream',
+      },
       body: JSON.stringify(body),
       signal: init?.signal ? AbortSignal.any([init.signal, upstream.signal]) : upstream.signal,
     });

@@ -139,8 +139,8 @@ has not shipped. Any change from here on must bump the version and migrate in `o
 
 One vault per model provider, `keyVault(provider)` (spec §13.1, [providers.md](providers.md)); `vault` is
 `keyVault('gateway')`. The names below are the Gateway's, kept from before other providers existed, so existing keys
-keep working. OpenRouter's and Qwen's are the same with `openrouter`/`qwen` in place of `gateway`
-(`openrouterKey`, `qwenKeyEncrypted`, …). Each has its own session copy, ciphertext, and unlock backoff; the mutation
+keep working. The other providers' are the same with `openrouter`/`opencode`/`opencode-go` in place of `gateway`
+(`openrouterKey`, `opencodeKeyEncrypted`, …). Each has its own session copy, ciphertext, and unlock backoff; the mutation
 queue is shared.
 
 | Location | Key | Content |

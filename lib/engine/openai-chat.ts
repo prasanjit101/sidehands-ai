@@ -1,5 +1,5 @@
 // fx speaks only the AI Gateway wire format: a POST of AI SDK language-model (spec v4) call options, answered with
-// `data: <stream part>` server-sent events. OpenRouter and Qwen speak OpenAI chat completions. These pure functions
+// `data: <stream part>` server-sent events. OpenRouter and OpenCode speak OpenAI chat completions. These pure functions
 // translate one into the other, both ways (spec §7.2). Wire format measured from libfx 0.0.13; see
 // docs/implementation/providers.md.
 
@@ -81,10 +81,10 @@ function toolOutput(output: unknown): { text: string; images: string[] } {
 
 /**
  * Provider dialect. OpenRouter: earlier reasoning goes back as `reasoning_details` (Claude and Gemini need their
- * signatures across tool calls), and usage is always streamed. Qwen: earlier reasoning goes back as `reasoning_content`
- * (its preserve_thinking default), and usage must be asked for.
+ * signatures across tool calls), and usage is always streamed. OpenCode: earlier reasoning goes back as
+ * `reasoning_content` (the field its chat completions models declare), and usage must be asked for.
  */
-export type Dialect = 'openrouter' | 'qwen';
+export type Dialect = 'openrouter' | 'opencode';
 
 /** Reasoning-details formats whose text entries are refused upstream without their signature. */
 const SIGNED_FORMATS = new Set(['anthropic-claude-v1', 'google-gemini-v1']);
@@ -133,7 +133,7 @@ function messages(prompt: unknown, dialect: Dialect): ChatMessage[] {
           // null only beside tool calls: an assistant message with neither content nor tool calls is invalid.
           content: text || (calls.length ? null : ''),
           ...(calls.length ? { tool_calls: calls } : {}),
-          ...(dialect === 'qwen' && thought ? { reasoning_content: thought } : {}),
+          ...(dialect !== 'openrouter' && thought ? { reasoning_content: thought } : {}),
           ...(details.length ? { reasoning_details: details, ...(thought ? { reasoning: thought } : {}) } : {}),
         });
         break;
@@ -170,8 +170,8 @@ export function toChatRequest(call: unknown, model: string, dialect: Dialect): C
   const c = (call ?? {}) as Record<string, unknown>;
   const tools = arr(c.tools).filter((t) => t.type === 'function');
   const body: ChatRequest = { model, messages: messages(c.prompt, dialect), stream: true };
-  // OpenRouter always streams usage and calls stream_options deprecated; Qwen streams it only when asked.
-  if (dialect === 'qwen') body.stream_options = { include_usage: true };
+  // OpenRouter always streams usage and calls stream_options deprecated; OpenCode streams it only when asked.
+  if (dialect !== 'openrouter') body.stream_options = { include_usage: true };
   if (tools.length) {
     body.tools = tools.map((t) => ({ type: 'function', function: { name: str(t.name), description: str(t.description), parameters: t.inputSchema ?? { type: 'object' } } }));
     body.tool_choice = toolChoice(c.toolChoice);
@@ -322,8 +322,8 @@ export async function* toStreamParts(chunks: AsyncIterable<unknown>): AsyncGener
     const choice = c.choices?.[0];
     if (!choice) continue;
     const delta = choice.delta ?? {};
-    // OpenRouter: `reasoning_details` (structured, with signatures) and its plain-text copy `reasoning`; Qwen
-    // (DashScope): `reasoning_content`. With details present, their text is the reasoning, as in OpenRouter's provider.
+    // OpenRouter: `reasoning_details` (structured, with signatures) and its plain-text copy `reasoning`; OpenCode:
+    // `reasoning_content`. With details present, their text is the reasoning, as in OpenRouter's provider.
     const structured = arr(delta.reasoning_details);
     const thought = structured.length
       ? structured.map((d) => (d.type === 'reasoning.text' ? str(d.text) : d.type === 'reasoning.summary' ? str(d.summary) : '')).join('')

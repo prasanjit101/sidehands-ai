@@ -149,8 +149,9 @@ pnpm exec playwright test tests/e2e/journeys.spec.ts --project=webmcp-flag      
 
 ### Scripted Gateway
 
-The stub also plays OpenRouter and the Qwen Token Plan. It answers `GET openrouter.ai/api/v1/models` with
-`OPENROUTER_CATALOG`, parks `POST …/chat/completions` like a Gateway request, and re-encodes the scripted Gateway
+The stub also plays OpenRouter and OpenCode. It answers `GET openrouter.ai/api/v1/models` with
+`OPENROUTER_CATALOG` and `GET opencode.ai/inference/v1/models` with `OPENCODE_CATALOG`, parks `POST …/chat/completions`
+like a Gateway request (recording its `x-opencode-session`, if any), and re-encodes the scripted Gateway
 parts as OpenAI chat-completion chunks: text, tool calls, a finish reason, then a usage chunk. Such a request's body
 (`messages`) is also given a `prompt` view (`asPrompt`), so `snapshotText`, `ref`, `lastOutcome`, and `offeredTools`
 work on it unchanged.
@@ -235,8 +236,8 @@ work on it unchanged.
 | J25 | A40 A42 | Flag on: `quick_checkout` (annotated read-only, described as an order) needs approval without "allow for task"; the adversarial `get_store_info` changes nothing outside A and never sees the key. |
 | J26 | A03 §12.3 §4.1 | With a task running on A, the toolbar button on tab B gives B its own sidebar. On Edge, which keeps one panel per window, A's panel is shown over B first: it says "This sidebar belongs to another tab", has nothing that acts, and its button opens B's own panel; Edge then drops A's panel document (Chrome keeps it, hidden). A's task keeps running and completes. |
 | J27 | A51 §7.2.1 §13 | OpenRouter: only the stubbed catalog's image-and-text, tool-capable model is offered (text-only and tool-less ones are hidden); A's form is filled through OpenRouter's chat API; the `capture_page` screenshot reaches the model as `image_url`; every request goes to OpenRouter with a key. |
-| J28 | A51 §7.2.1 | Qwen Token Plan: the terms note, the four multimodal Qwen models, and a task on the Token Plan endpoint with `stream_options.include_usage`. |
-| J28b | A51 §15 | A key the Token Plan rejects (401) fails the task with a Qwen-named message; nothing else is contacted. |
+| J29 | A51 §7.2.1 §13 | OpenCode: only the stubbed catalog's chat-completions, image-and-tool model is offered; the task runs on Console's chat completions endpoint with `stream_options.include_usage`, one `x-opencode-session` across the turn, and the `capture_page` screenshot as `image_url`. |
+| J29b | A51 §7.2.1 | OpenCode Go is a separate provider: the Go endpoint, not pay-as-you-go. |
 | J6 (also) | A15 | While A waits for an answer, the action badge on B shows `!` (global badge), and clears when the run ends. |
 | J2 (also) | A35 §14 | Delete removes the dataset from the sidebar and from IndexedDB; an extraction's activity row expands to its mode and source. |
 

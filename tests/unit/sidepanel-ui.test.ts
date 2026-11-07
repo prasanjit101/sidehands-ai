@@ -169,7 +169,8 @@ function panelState(patch: Partial<PanelState> = {}): PanelState {
     credentials: {
       gateway: { state: 'set', remembered: false },
       openrouter: { state: 'not_set', remembered: false },
-      qwen: { state: 'not_set', remembered: false },
+      opencode: { state: 'not_set', remembered: false },
+      'opencode-go': { state: 'not_set', remembered: false },
     },
     models: [],
     lastModelId: null,
@@ -231,11 +232,11 @@ describe('App', () => {
   });
 
   it("a session's provider is its model's: the picker shows it, locked, and its key state decides the composer", () => {
-    const credentials = { ...panelState().credentials, qwen: { state: 'set' as const, remembered: false } };
-    const html = renderApp(panelState({ session: session({ modelId: 'qwen:qwen3.8-max', status: 'completed' }), credentials, lastModelId: 'anthropic/claude-sonnet-5.5' }));
+    const credentials = { ...panelState().credentials, 'opencode-go': { state: 'set' as const, remembered: false } };
+    const html = renderApp(panelState({ session: session({ modelId: 'opencode-go:kimi-k3', status: 'completed' }), credentials, lastModelId: 'anthropic/claude-sonnet-5.5' }));
     expect(html).toMatch(/<select id="provider" disabled="">/);
-    expect(html).toMatch(/<option value="qwen" selected="">/);
-    expect(html).toContain('id="msg"'); // the follow-up composer, with the Qwen key set
+    expect(html).toMatch(/<option value="opencode-go" selected="">/);
+    expect(html).toContain('id="msg"'); // the follow-up composer, with the OpenCode Go key set
     expect(html).not.toContain('Connect to Vercel AI Gateway');
   });
 

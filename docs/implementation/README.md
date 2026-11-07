@@ -21,7 +21,7 @@ modules, the UI, and testing.
 | 12 | [testing-and-phase0.md](testing-and-phase0.md) | Playwright harness, fixture site, and the Phase 0 platform probes (P1–P12) |
 | 13 | [acceptance-matrix.md](acceptance-matrix.md) | Status of A01–A50 with test evidence, the Phase 0 compatibility summary, and the manual checks before release |
 | 14 | [edge-support.md](edge-support.md) | Microsoft Edge: what runs unchanged, the measured sidebar differences (no close events, one panel per window), the "belongs to another tab" notice, Edge test runs, and manual checks |
-| 15 | [providers.md](providers.md) | OpenRouter and the Qwen Cloud Token Plan: why and how fx's Gateway calls are translated to chat completions, which models are offered (image + text in, tools), keys and network isolation per provider, error mapping, tests, and what needs a real key |
+| 15 | [providers.md](providers.md) | OpenRouter and OpenCode Console: why and how fx's Gateway calls are translated to chat completions, which models are offered (image + text in, tools), keys and network isolation per provider, error mapping, tests, and what needs a real key |
 
 Outside this folder:
 

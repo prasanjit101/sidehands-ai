@@ -51,7 +51,7 @@ describe('parseCommand', () => {
       { type: 'revoke_grant', sessionId: 's', grantId: 'g' },
       { type: 'credential_set', provider: 'gateway', key: 'vck_123' },
       { type: 'credential_set', provider: 'openrouter', key: 'sk-or-123', remember: { passphrase: 'correct horse' } },
-      { type: 'credential_unlock', provider: 'qwen', passphrase: 'correct horse' },
+      { type: 'credential_unlock', provider: 'opencode-go', passphrase: 'correct horse' },
       { type: 'credential_lock', provider: 'gateway' },
       { type: 'credential_forget', provider: 'openrouter' },
       { type: 'list_models', provider: 'openrouter' },

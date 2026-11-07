@@ -105,7 +105,11 @@ vi.mock('../../lib/engine/fx', () => ({
       h.tools = o.tools;
       // A model request of this conversation, sent the way fx sends one: a POST through the transport it was given.
       h.request = () =>
-        o.fetch('https://ai-gateway.vercel.sh/v4/ai/language-model', { method: 'POST', headers: { authorization: `Bearer ${o.apiKey}` }, body: '{}' });
+        o.fetch('https://ai-gateway.vercel.sh/v4/ai/language-model', {
+          method: 'POST',
+          headers: { authorization: `Bearer ${o.apiKey}`, 'x-session-id': 'ses-test' },
+          body: '{}',
+        });
       return {
         close: async () => void h.closed++,
         checkpoint: () => h.checkpoint!(),
@@ -1151,11 +1155,41 @@ describe('model providers (spec §7.2, §13)', () => {
       { id: 'acme/text', name: 'Acme Text', architecture: { input_modalities: ['text'], output_modalities: ['text'] }, supported_parameters: ['tools'] },
     ],
   };
+  const OPENCODE_CATALOG = {
+    data: [
+      {
+        id: 'acme-vision',
+        name: 'Acme Vision',
+        modalities: { input: ['text', 'image/png'], output: ['text'] },
+        capabilities: { tools: { supported: true } },
+        limit: { context: 200_000, output: 64_000 },
+        api: { 'chat-completions': { base_url: 'https://opencode.ai/inference/openai/v1' } },
+        cost: { text: { output: { price: 3 } } },
+      },
+      {
+        id: 'acme-text',
+        name: 'Acme Text',
+        modalities: { input: ['text'], output: ['text'] },
+        capabilities: { tools: { supported: true } },
+        api: { 'chat-completions': {} },
+        cost: { text: { output: { price: 3 } } },
+      },
+    ],
+  };
   const network = () => {
     const fetchSpy = vi.mocked(globalThis.fetch);
-    fetchSpy.mockImplementation((async (input: RequestInfo | URL) =>
-      String(input).startsWith('https://openrouter.ai/api/v1/models') ? Response.json(OPENROUTER_CATALOG) : new Response('{}')) as never);
-    return () => fetchSpy.mock.calls.map(([u, init]) => ({ url: String(u), auth: new Headers((init as RequestInit | undefined)?.headers).get('authorization') }));
+    fetchSpy.mockImplementation(((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith('https://openrouter.ai/api/v1/models')) return Response.json(OPENROUTER_CATALOG);
+      if (url.startsWith('https://opencode.ai/inference/v1/models')) return Response.json(OPENCODE_CATALOG);
+      return new Response('{}');
+    }) as never);
+    return () =>
+      fetchSpy.mock.calls.map(([u, init]) => ({
+        url: String(u),
+        auth: new Headers((init as RequestInit | undefined)?.headers).get('authorization'),
+        session: new Headers((init as RequestInit | undefined)?.headers).get('x-opencode-session'),
+      }));
   };
 
   test('an OpenRouter model must take images and text and call tools; its list comes from openrouter.ai alone', async () => {
@@ -1175,7 +1209,9 @@ describe('model providers (spec §7.2, §13)', () => {
     // The conversation's transport: fx's Gateway model request goes to OpenRouter's chat API with the OpenRouter key.
     await h.request();
     const sent = calls();
-    expect(sent.filter((c) => c.url === 'https://openrouter.ai/api/v1/chat/completions')).toEqual([{ url: 'https://openrouter.ai/api/v1/chat/completions', auth: 'Bearer key-openrouter' }]);
+    expect(sent.filter((c) => c.url === 'https://openrouter.ai/api/v1/chat/completions')).toEqual([
+      { url: 'https://openrouter.ai/api/v1/chat/completions', auth: 'Bearer key-openrouter', session: null },
+    ]);
     expect(sent.every((c) => c.url.startsWith('https://openrouter.ai/'))).toBe(true); // never the Gateway
   });
 
@@ -1187,13 +1223,48 @@ describe('model providers (spec §7.2, §13)', () => {
     expect(h.inputs).toHaveLength(0);
   });
 
-  test('a Qwen model must be one of the listed multimodal Token Plan models', async () => {
+  test('an OpenCode model must be listed and multimodal; requests go to Console with the session id', async () => {
     const calls = network();
     const p = await sidebar();
-    expect(await p.send({ type: 'start', tabId: p.tabId, task: 'Look', modelId: 'qwen:qwen3.7-max' })).toMatchObject({ ok: false, error: 'Choose one of the listed Qwen models.' });
-    expect(await p.send({ type: 'start', tabId: p.tabId, task: 'Look', modelId: 'qwen:qwen3.8-max' })).toMatchObject({ ok: true });
-    await vi.waitFor(() => expect(h.configs.at(-1)).toEqual({ modelId: 'qwen:qwen3.8-max', providerLabel: 'Qwen Cloud Token Plan' }));
+    expect(await p.send({ type: 'start', tabId: p.tabId, task: 'Look', modelId: 'opencode:acme-text' })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('only models that accept images and text, support tools, and speak chat completions'),
+    });
+    expect(h.inputs).toHaveLength(0);
+
+    // The catalog is public and comes from opencode.ai alone.
+    const listed = await p.send({ type: 'list_models', provider: 'opencode' });
+    expect((listed as { data: { models: { id: string; maxOutput?: number }[] } }).data.models).toEqual([
+      expect.objectContaining({ id: 'opencode:acme-vision', maxOutput: 32_768 }),
+    ]);
+    await vi.waitFor(() => expect(p.state()?.models.map((m) => m.id)).toContain('opencode:acme-vision'));
+
+    expect(await p.send({ type: 'start', tabId: p.tabId, task: 'Look at this page', modelId: 'opencode:acme-vision' })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    expect(h.configs.at(-1)).toEqual({ modelId: 'opencode:acme-vision', providerLabel: 'OpenCode Console' });
     await h.request();
-    expect(calls()).toEqual([{ url: 'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1/chat/completions', auth: 'Bearer key-qwen' }]);
+    expect(calls().filter((c) => c.url.includes('/chat/completions'))).toEqual([
+      { url: 'https://opencode.ai/inference/openai/v1/chat/completions', auth: 'Bearer key-opencode', session: 'ses-test' },
+    ]);
+    expect(calls().every((c) => c.url.startsWith('https://opencode.ai/'))).toBe(true); // never the Gateway
+  });
+
+  test('OpenCode Go is its own provider: the Go endpoint, the Go key, the same catalog', async () => {
+    const calls = network();
+    const p = await sidebar();
+    expect(await p.send({ type: 'start', tabId: p.tabId, task: 'Look', modelId: 'opencode-go:acme-vision' })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(h.configs.at(-1)).toEqual({ modelId: 'opencode-go:acme-vision', providerLabel: 'OpenCode Go' }));
+    await h.request();
+    expect(calls().filter((c) => c.url.includes('/chat/completions'))).toEqual([
+      { url: 'https://opencode.ai/inference/go/openai/v1/chat/completions', auth: 'Bearer key-opencode-go', session: 'ses-test' },
+    ]);
+  });
+
+  test("when OpenCode's model list can't be loaded, the start says so instead of blaming the model (regression)", async () => {
+    vi.mocked(globalThis.fetch).mockImplementation((async () => new Response('down', { status: 503 })) as never);
+    const p = await sidebar();
+    const r = await p.send({ type: 'start', tabId: p.tabId, task: 'Look', modelId: 'opencode:acme-vision' });
+    expect(r).toMatchObject({ ok: false, error: 'Couldn’t load OpenCode Console’s model list. Check your connection, then try again.' });
+    expect(h.inputs).toHaveLength(0);
   });
 });

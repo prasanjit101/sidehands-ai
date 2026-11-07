@@ -22,11 +22,11 @@ export default defineConfig({
     minimum_chrome_version: '142',
     permissions: ['sidePanel', 'debugger', 'storage', 'tabs'],
     // The model providers (spec §7.2, §13); lib/engine/gateway-fetch.ts limits each conversation to its own one.
-    host_permissions: ['https://ai-gateway.vercel.sh/*', 'https://openrouter.ai/*', 'https://token-plan.maas.qwencloudapi.com/*'],
+    host_permissions: ['https://ai-gateway.vercel.sh/*', 'https://openrouter.ai/*', 'https://opencode.ai/*'],
     action: { default_title: 'Open agent sidebar' },
     content_security_policy: {
       extension_pages:
-        "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'; connect-src 'self' https://ai-gateway.vercel.sh https://openrouter.ai https://token-plan.maas.qwencloudapi.com;",
+        "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'; connect-src 'self' https://ai-gateway.vercel.sh https://openrouter.ai https://opencode.ai;",
     },
   },
 });

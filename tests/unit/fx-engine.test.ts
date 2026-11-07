@@ -415,7 +415,7 @@ describe.skipIf(!jspi)('fxEngine with the libfx wasm core', () => {
   });
 });
 
-// spec §7.2: an OpenRouter or Qwen session runs the same fx core, with its Gateway calls answered by the provider's
+// spec §7.2: an OpenRouter or OpenCode session runs the same fx core, with its Gateway calls answered by the provider's
 // chat completions API (lib/engine/route-fetch.ts). Only the provider's origin is ever contacted.
 describe.skipIf(!jspi)('fxEngine through a provider route', () => {
   const OR_KEY = 'sk-or-v1-ROUTE-SECRET-0123456789';
@@ -475,22 +475,22 @@ describe.skipIf(!jspi)('fxEngine through a provider route', () => {
     vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
       const url = input instanceof Request ? input.url : String(input);
       if (url === browser.runtime.getURL('/fx-core.wasm' as '/')) return new Response(wasmBytes);
-      return Response.json({ error: { code: 'insufficient_quota', message: 'Your token-plan quota has been exhausted.' } }, { status: 429 });
+      return Response.json({ error: { code: 'insufficient_quota', message: 'Your balance is exhausted.' } }, { status: 429 });
     });
     const { conversation } = await converse([], {
-      modelId: 'qwen:qwen3.8-max',
-      apiKey: 'sk-sp-QWEN-SECRET-0123456789',
-      providerLabel: 'Qwen Cloud Token Plan',
+      modelId: 'opencode:kimi-k3',
+      apiKey: 'oc_sk_CONSOLE-SECRET-0123456789',
+      providerLabel: 'OpenCode Console',
       fetch: createRouteFetch(
-        { label: 'Qwen Cloud Token Plan', chatUrl: 'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1/chat/completions', model: 'qwen3.8-max', catalogId: 'qwen:qwen3.8-max', dialect: 'qwen' },
-        createGatewayFetch({ origin: 'https://token-plan.maas.qwencloudapi.com' }),
+        { label: 'OpenCode Console', chatUrl: 'https://opencode.ai/inference/openai/v1/chat/completions', model: 'kimi-k3', catalogId: 'opencode:kimi-k3', dialect: 'opencode' },
+        createGatewayFetch({ origin: 'https://opencode.ai' }),
       ),
     });
     const turn = conversation.startTurn('Hi', new AbortController().signal);
     await drain(turn).catch(() => {});
     const error = await turn.result.then(() => null, (e: Error & { status?: number }) => e);
     expect(error).toMatchObject({ name: 'GatewayHttpError', status: 402 });
-    expect(error!.message).toBe('Qwen Cloud Token Plan reports insufficient credits (HTTP 402).');
-    expect(error!.message).not.toContain('QWEN-SECRET');
+    expect(error!.message).toBe('OpenCode Console reports insufficient credits (HTTP 402).');
+    expect(error!.message).not.toContain('CONSOLE-SECRET');
   });
 });

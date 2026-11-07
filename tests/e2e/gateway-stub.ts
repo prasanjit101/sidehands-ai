@@ -13,9 +13,9 @@
 // `text/event-stream` lines `data: <AI SDK stream part>\n\n`, or a JSON error body with an HTTP status;
 // GET /coding-agent/v1/models answered with `{ object: 'list', data: catalog }`.
 //
-// OpenRouter and Qwen sessions (spec §7.2) reach their providers instead: the same override answers
-// POST <provider>/…/chat/completions, re-encoding the scripted parts as OpenAI chat-completion chunks, and
-// GET openrouter.ai/api/v1/models with OPENROUTER_CATALOG. A request in OpenAI shape gets a `prompt` view
+// OpenRouter and OpenCode sessions (spec §7.2) reach their providers instead: the same override answers
+// POST <provider>/…/chat/completions, re-encoding the scripted parts as OpenAI chat-completion chunks, and the
+// catalog GET with OPENROUTER_CATALOG or OPENCODE_CATALOG. A request in OpenAI shape gets a `prompt` view
 // (asPrompt) so the helpers below read it the same way.
 
 import type { Worker } from '@playwright/test';
@@ -34,6 +34,8 @@ export interface ModelRequest {
   raw: string;
   /** Whether the request carried `authorization: Bearer <something>`; the value never leaves the worker. */
   bearer: boolean;
+  /** `x-opencode-session` when the request carried one (OpenCode routes a conversation by it). */
+  session: string | null;
 }
 
 /** OpenRouter's catalog for the e2e build: one supported model, plus a text-only and a tool-less one it must hide. */
@@ -41,6 +43,23 @@ export const OPENROUTER_CATALOG = [
   { id: 'acme/vision-agent', name: 'Acme Vision Agent', context_length: 128_000, architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] }, supported_parameters: ['tools', 'tool_choice'], top_provider: { max_completion_tokens: 16_000 } },
   { id: 'acme/text-only', name: 'Acme Text Only', context_length: 128_000, architecture: { input_modalities: ['text'], output_modalities: ['text'] }, supported_parameters: ['tools'] },
   { id: 'acme/vision-no-tools', name: 'Acme Vision No Tools', context_length: 128_000, architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] }, supported_parameters: ['temperature'] },
+];
+
+/** OpenCode Console's catalog for the e2e build: one supported model, plus a text-only and a translated one it must hide. */
+const opencodeEntry = (id: string, name: string, extra: Record<string, unknown> = {}) => ({
+  id,
+  name,
+  modalities: { input: ['text', 'image/png'], output: ['text'] },
+  capabilities: { tools: { supported: true } },
+  limit: { context: 128_000, output: 64_000 },
+  api: { 'chat-completions': { base_url: 'https://opencode.ai/inference/openai/v1' } },
+  cost: { text: { output: { price: 3 } } },
+  ...extra,
+});
+export const OPENCODE_CATALOG = [
+  opencodeEntry('acme-vision-agent', 'Acme Vision Agent'),
+  opencodeEntry('acme-text-only', 'Acme Text Only', { modalities: { input: ['text'], output: ['text'] } }),
+  opencodeEntry('acme-messages-only', 'Acme Messages Only', { api: { messages: { base_url: 'https://opencode.ai/inference/anthropic/v1' } } }),
 ];
 
 type ChatMessage = { role: string; content: unknown; tool_call_id?: string; tool_calls?: { id: string; function: { name: string; arguments: string } }[] };
@@ -150,29 +169,30 @@ export interface SwRequestLog {
 }
 
 /** Runs inside the extension service worker (self-contained: no closures over this module). */
-function installInWorker([catalog, openRouterCatalog]: [unknown[], unknown[]]): void {
+function installInWorker([catalog, openRouterCatalog, openCodeCatalog]: [unknown[], unknown[], unknown[]]): void {
   type Waiter = { resolve(r: Response): void; reject(e: unknown): void };
   interface State {
     orig: typeof fetch;
     seq: number;
-    queue: { id: number; url: string; raw: string; bearer: boolean }[];
+    queue: { id: number; url: string; raw: string; bearer: boolean; session: string | null }[];
     waiters: Map<number, Waiter & { openai: boolean }>;
     log: { id: number; aborted: boolean; answered: boolean }[];
     catalog: unknown[];
     openRouterCatalog: unknown[];
+    openCodeCatalog: unknown[];
     ignoreAbort: boolean;
   }
   const g = globalThis as unknown as { __gw?: State; __gwAnswer?: (id: number, reply: unknown) => boolean };
   if (g.__gw) {
     // Re-install: a fresh script, nothing parked from an earlier test.
     for (const w of g.__gw.waiters.values()) w.reject(new DOMException('stub reset', 'AbortError'));
-    Object.assign(g.__gw, { seq: 0, queue: [], waiters: new Map(), log: [], catalog, openRouterCatalog, ignoreAbort: false });
+    Object.assign(g.__gw, { seq: 0, queue: [], waiters: new Map(), log: [], catalog, openRouterCatalog, openCodeCatalog, ignoreAbort: false });
     return;
   }
-  const st: State = { orig: globalThis.fetch.bind(globalThis), seq: 0, queue: [], waiters: new Map(), log: [], catalog, openRouterCatalog, ignoreAbort: false };
+  const st: State = { orig: globalThis.fetch.bind(globalThis), seq: 0, queue: [], waiters: new Map(), log: [], catalog, openRouterCatalog, openCodeCatalog, ignoreAbort: false };
   g.__gw = st;
   const GATEWAY = 'https://ai-gateway.vercel.sh/';
-  const PROVIDERS = ['https://openrouter.ai/', 'https://token-plan.maas.qwencloudapi.com/'];
+  const PROVIDERS = ['https://openrouter.ai/', 'https://opencode.ai/'];
   const FINISH: Record<string, string> = { stop: 'stop', 'tool-calls': 'tool_calls', length: 'length', 'content-filter': 'content_filter' };
 
   /** Scripted Gateway parts as OpenAI chat-completion chunks (the providers' wire format). */
@@ -217,6 +237,7 @@ function installInWorker([catalog, openRouterCatalog]: [unknown[], unknown[]]): 
     const method = String(init.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
     if (method === 'GET') {
       if (openai && new URL(url).pathname === '/api/v1/models') return Response.json({ data: st.openRouterCatalog });
+      if (openai && new URL(url).pathname === '/inference/v1/models') return Response.json({ data: st.openCodeCatalog });
       if (!openai && /\/models$/.test(new URL(url).pathname)) return Response.json({ object: 'list', data: st.catalog });
       return Response.json({ error: { message: 'not found' } }, { status: 404 });
     }
@@ -231,7 +252,7 @@ function installInWorker([catalog, openRouterCatalog]: [unknown[], unknown[]]): 
     const id = ++st.seq;
     const entry = { id, aborted: false, answered: false };
     st.log.push(entry);
-    st.queue.push({ id, url, raw, bearer: /^Bearer \S+$/.test(headers.get('authorization') ?? '') });
+    st.queue.push({ id, url, raw, bearer: /^Bearer \S+$/.test(headers.get('authorization') ?? ''), session: headers.get('x-opencode-session') });
     const signal = init.signal ?? (input instanceof Request ? input.signal : undefined);
     return new Promise<Response>((resolve, reject) => {
       st.waiters.set(id, { resolve, reject, openai });
@@ -266,7 +287,7 @@ export class GatewayStub {
   }
 
   static async install(sw: Worker, catalog: unknown[] = DEFAULT_CATALOG): Promise<GatewayStub> {
-    await sw.evaluate(installInWorker, [catalog, OPENROUTER_CATALOG] as [unknown[], unknown[]]);
+    await sw.evaluate(installInWorker, [catalog, OPENROUTER_CATALOG, OPENCODE_CATALOG] as [unknown[], unknown[], unknown[]]);
     return new GatewayStub(sw);
   }
 
@@ -304,7 +325,7 @@ export class GatewayStub {
   /** Point at a restarted worker and install the override there (the old worker's state is gone). */
   async rebind(sw: Worker, catalog: unknown[] = DEFAULT_CATALOG): Promise<void> {
     this.sw = sw;
-    await sw.evaluate(installInWorker, [catalog, OPENROUTER_CATALOG] as [unknown[], unknown[]]);
+    await sw.evaluate(installInWorker, [catalog, OPENROUTER_CATALOG, OPENCODE_CATALOG] as [unknown[], unknown[], unknown[]]);
   }
 
   async dispose(): Promise<void> {
@@ -315,7 +336,7 @@ export class GatewayStub {
   private async poll(): Promise<void> {
     while (!this.stopped) {
       const fresh = await this.sw
-        .evaluate(() => (globalThis as any).__gw?.queue.splice(0) as { id: number; url: string; raw: string; bearer: boolean }[] | undefined)
+        .evaluate(() => (globalThis as any).__gw?.queue.splice(0) as { id: number; url: string; raw: string; bearer: boolean; session: string | null }[] | undefined)
         .catch(() => undefined); // worker restarting: rebind() picks up the new one
       for (const r of fresh ?? []) {
         let body: ModelRequest['body'];
@@ -325,7 +346,7 @@ export class GatewayStub {
         } catch {
           body = { prompt: [] };
         }
-        const req: ModelRequest = { seq: this.requests.length + 1, url: r.url, body, raw: r.raw, bearer: r.bearer };
+        const req: ModelRequest = { seq: this.requests.length + 1, url: r.url, body, raw: r.raw, bearer: r.bearer, session: r.session };
         this.requests.push(req);
         const step = this.steps.shift() ?? done();
         const sw = this.sw;

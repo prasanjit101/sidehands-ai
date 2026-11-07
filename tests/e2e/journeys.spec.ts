@@ -1890,7 +1890,7 @@ test('J26 the toolbar button on tab B gives B its own sidebar while A\'s task ru
 // --- Model providers (spec §7.2, §13) ----------------------------------------------------------------------------------
 
 /** Choose `provider` in A's sidebar and connect it with a dummy key (only the stub ever sees it). */
-async function connectProvider(sb: Page, provider: 'openrouter' | 'qwen', keyLabel: string, key: string): Promise<void> {
+async function connectProvider(sb: Page, provider: 'openrouter' | 'opencode' | 'opencode-go', keyLabel: string, key: string): Promise<void> {
   await sb.locator('#provider').selectOption(provider);
   await sb.getByLabel(keyLabel).fill(key);
   await sb.getByRole('button', { name: 'Save key' }).click();
@@ -1909,7 +1909,8 @@ async function resetProvider(ext: ExtensionBrowser, sb: Page, tabId: number, pro
 }
 
 const OPENROUTER_CHAT = 'https://openrouter.ai/api/v1/chat/completions';
-const QWEN_CHAT = 'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1/chat/completions';
+const OPENCODE_CHAT = 'https://opencode.ai/inference/openai/v1/chat/completions';
+const OPENCODE_GO_CHAT = 'https://opencode.ai/inference/go/openai/v1/chat/completions';
 
 // J27 — spec §7.2, §13: an OpenRouter session. Only models that take images and text and call tools are offered; the task
 // runs on A through OpenRouter's chat completions API with the OpenRouter key; the screenshot reaches the model as an
@@ -1943,21 +1944,46 @@ test('J27 an OpenRouter session offers only image- and tool-capable models and w
   }
 });
 
-// J28 — spec §7.2: a Qwen Token Plan session offers the listed multimodal Qwen models, warns about the plan's terms, and
-// runs on the Token Plan endpoint, asking for usage in the stream.
-test('J28 a Qwen Token Plan session offers the multimodal Qwen models and runs through the Token Plan endpoint', async ({ ext }) => {
+// J29 — spec §7.2, §13: an OpenCode Console session. Only models that take images and text, call tools, and speak chat
+// completions natively are offered; the task runs through Console's chat completions API with the Console key, carrying
+// the per-conversation session header, and the screenshot reaches the model as an image.
+test('J29 an OpenCode session offers only its chat-completions models and runs through Console alone', async ({ ext }) => {
   const a = await tab(ext, 'form.html');
   const sb = track(await sidebarFor(ext, a.tabId));
   try {
-    await sb.locator('#provider').selectOption('qwen');
-    await expect(sb.getByText('Qwen’s Token Plan is for interactive use in agent and coding tools.', { exact: false })).toBeVisible();
-    await connectProvider(sb, 'qwen', 'Token Plan API key', 'sk-sp-e2e-dummy-0123456789');
-    expect(await sb.locator('#model option').allTextContents()).toEqual([
-      'Qwen3.8 Max (untested)',
-      'Qwen3.8 Flash (untested)',
-      'Qwen3.7 Plus (untested)',
-      'Qwen3.6 Flash (untested)',
-    ]);
+    await connectProvider(sb, 'opencode', 'OpenCode Console API key', 'oc_sk_e2e_dummy_0123456789');
+    await expect.poll(() => sb.locator('#model option').allTextContents()).toEqual(['Acme Vision Agent (untested)']);
+
+    stub!.script(
+      callTool('inspect_page', { mode: 'interactive' }),
+      () => callTool('capture_page', {}),
+      () => callTool('finish', { status: 'success', summary: 'Read the form.', evidence: 'The form has Name, Email and Message fields.' }),
+      done('The form has three fields.'),
+    );
+    await startTask(sb, 'What fields does this form have?');
+    await expect(statusOf(sb)).toHaveText(/Completed/, { timeout: 45_000 });
+
+    expect(stub!.requests.length).toBeGreaterThanOrEqual(3);
+    expect(stub!.requests.every((r) => r.url === OPENCODE_CHAT && r.bearer)).toBe(true);
+    // Console routes a conversation by this id (Go requires it); every request of the turn carries the same one.
+    const sessions = new Set(stub!.requests.map((r) => r.session));
+    expect(sessions.size).toBe(1);
+    expect([...sessions][0]).toMatch(/\S/);
+    expect(JSON.parse(stub!.requests[0]!.raw)).toMatchObject({ model: 'acme-vision-agent', stream: true, stream_options: { include_usage: true } });
+    expect(offeredTools(stub!.requests[0]!)).toContain('capture_page');
+    expect(stub!.requests.some((r) => /"image_url":\{"url":"data:image\/(png|jpeg);base64,/.test(r.raw))).toBe(true);
+  } finally {
+    await resetProvider(ext, sb, a.tabId, 'opencode');
+  }
+});
+
+// J29b — spec §7.2: OpenCode Go is its own provider: the Go endpoint and the Go key, with the same catalog.
+test('J29b an OpenCode Go session uses the Go endpoint, not pay-as-you-go', async ({ ext }) => {
+  const a = await tab(ext, 'form.html');
+  const sb = track(await sidebarFor(ext, a.tabId));
+  try {
+    await connectProvider(sb, 'opencode-go', 'OpenCode Go API key', 'oc_sk_e2e_go_0123456789');
+    await expect.poll(() => sb.locator('#model option').allTextContents()).toEqual(['Acme Vision Agent (untested)']);
 
     stub!.script(
       callTool('inspect_page', { mode: 'interactive' }),
@@ -1966,26 +1992,8 @@ test('J28 a Qwen Token Plan session offers the multimodal Qwen models and runs t
     );
     await startTask(sb, 'What fields does this form have?');
     await expect(statusOf(sb)).toHaveText(/Completed/, { timeout: 45_000 });
-    expect(stub!.requests.every((r) => r.url === QWEN_CHAT && r.bearer)).toBe(true);
-    expect(JSON.parse(stub!.requests[0]!.raw)).toMatchObject({ model: 'qwen3.8-max', stream: true, stream_options: { include_usage: true } });
+    expect(stub!.requests.every((r) => r.url === OPENCODE_GO_CHAT && r.bearer && r.session)).toBe(true);
   } finally {
-    await resetProvider(ext, sb, a.tabId, 'qwen');
-  }
-});
-
-// J28b — spec §7.2, §15: a provider's refusal is reported in that provider's terms, and nothing is retried against
-// another destination.
-test('J28b a key the Token Plan rejects fails the task with a Qwen message, contacting nothing else', async ({ ext }) => {
-  const a = await tab(ext, 'form.html');
-  const sb = track(await sidebarFor(ext, a.tabId));
-  try {
-    await connectProvider(sb, 'qwen', 'Token Plan API key', 'sk-sp-e2e-revoked-0123456789');
-    stub!.script(401);
-    await startTask(sb, 'Read the page.');
-    await expect(statusOf(sb)).toHaveText(/Failed/, { timeout: 45_000 });
-    await expect(sb.getByText('Qwen Cloud Token Plan rejected your key.').first()).toBeVisible();
-    expect(stub!.requests.map((r) => r.url)).toEqual([QWEN_CHAT]);
-  } finally {
-    await resetProvider(ext, sb, a.tabId, 'qwen');
+    await resetProvider(ext, sb, a.tabId, 'opencode-go');
   }
 });

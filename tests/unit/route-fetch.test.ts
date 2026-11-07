@@ -62,6 +62,26 @@ describe('createRouteFetch', () => {
     expect((await partsOf(r)).map((x) => x.type)).toEqual(['stream-start', 'text-start', 'text-delta', 'text-end', 'finish']);
   });
 
+  it("forwards fx's session id under the provider's own header, and only for routes that ask for one", async () => {
+    const p = provider(() => sse([{ choices: [{ delta: {}, finish_reason: 'stop' }] }, '[DONE]']));
+    const opencode: ProviderRoute = {
+      label: 'OpenCode Go',
+      chatUrl: 'https://opencode.ai/inference/go/openai/v1/chat/completions',
+      model: 'kimi-k3',
+      catalogId: 'opencode-go:kimi-k3',
+      dialect: 'opencode',
+      sessionHeader: 'x-opencode-session',
+    };
+    const send = createRouteFetch(opencode, p.send);
+    await (await send(GATEWAY_CHAT, fxInit())).text();
+    expect(p.calls[0]!.init.headers).toEqual({ 'x-opencode-session': 'S', authorization: 'Bearer sk-or-SECRET', 'content-type': 'application/json', accept: 'text/event-stream' });
+    expect(p.calls[0]!.body).toMatchObject({ stream_options: { include_usage: true } }); // the OpenCode dialect
+
+    // Without fx's own header there is nothing to forward, and the request still goes out.
+    await (await send(GATEWAY_CHAT, { ...fxInit(), headers: { authorization: 'Bearer k' } })).text();
+    expect(p.calls[1]!.init.headers).not.toHaveProperty('x-opencode-session');
+  });
+
   it('reports a provider error as its HTTP status with a clipped message, never the request', async () => {
     const p = provider(() => Response.json({ error: { code: 402, message: 'Insufficient credits. '.repeat(40) } }, { status: 402 }));
     const r = await createRouteFetch(ROUTE, p.send)(GATEWAY_CHAT, fxInit());
@@ -169,7 +189,7 @@ describe('createRouteFetch', () => {
 
 describe('providerStatus', () => {
   it('treats an exhausted quota as out of credits and an over-long prompt as too large', () => {
-    expect(providerStatus(429, { code: 'insufficient_quota', message: 'Your token-plan quota has been exhausted.' })).toBe(402);
+    expect(providerStatus(429, { code: 'insufficient_quota', message: 'Your balance is exhausted.' })).toBe(402);
     expect(providerStatus(429, { message: 'Requests rate limit exceeded' })).toBe(429);
     expect(providerStatus(400, { message: "This model's maximum context length is 262144 tokens" })).toBe(413);
     expect(providerStatus(400, { message: 'Range of input length should be [1, 991808]' })).toBe(413);

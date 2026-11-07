@@ -21,8 +21,8 @@ const FX_CALL = {
 
 describe('toChatRequest', () => {
   it('maps messages, tool calls, tool results, images, tools and limits', () => {
-    const r = toChatRequest(FX_CALL, 'qwen3.8-max', 'qwen');
-    expect(r).toMatchObject({ model: 'qwen3.8-max', stream: true, stream_options: { include_usage: true }, max_tokens: 8192, tool_choice: 'auto' });
+    const r = toChatRequest(FX_CALL, 'kimi-k3', 'opencode');
+    expect(r).toMatchObject({ model: 'kimi-k3', stream: true, stream_options: { include_usage: true }, max_tokens: 8192, tool_choice: 'auto' });
     expect(r.messages).toEqual([
       { role: 'system', content: 'INSTR' },
       { role: 'user', content: 'hello' },
@@ -70,11 +70,11 @@ describe('toChatRequest', () => {
     expect(toChatRequest({ prompt: [], tools: [] }, 'm', 'openrouter')).not.toHaveProperty('tools');
   });
 
-  it('asks Qwen for usage and sends its earlier reasoning back as reasoning_content; OpenRouter gets neither', () => {
+  it('asks OpenCode for usage and sends its earlier reasoning back as reasoning_content; OpenRouter gets neither', () => {
     const call = { prompt: [{ role: 'assistant', content: [{ type: 'reasoning', text: 'I think' }, { type: 'text', text: 'Done.' }] }] };
-    const qwen = toChatRequest(call, 'm', 'qwen');
-    expect(qwen.stream_options).toEqual({ include_usage: true });
-    expect(qwen.messages).toEqual([{ role: 'assistant', content: 'Done.', reasoning_content: 'I think' }]);
+    const oc = toChatRequest(call, 'm', 'opencode');
+    expect(oc.stream_options).toEqual({ include_usage: true });
+    expect(oc.messages).toEqual([{ role: 'assistant', content: 'Done.', reasoning_content: 'I think' }]);
     const or = toChatRequest(call, 'm', 'openrouter');
     expect(or).not.toHaveProperty('stream_options'); // deprecated on OpenRouter; usage always streams
     expect(or.messages).toEqual([{ role: 'assistant', content: 'Done.' }]);
@@ -99,7 +99,7 @@ describe('toChatRequest', () => {
     expect(toChatRequest(call, 'm', 'openrouter').messages).toEqual([
       { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 't', arguments: '{}' } }], reasoning_details: [signed, enc], reasoning: 'plan' },
     ]);
-    expect(toChatRequest(call, 'm', 'qwen').messages[0]).not.toHaveProperty('reasoning_details');
+    expect(toChatRequest(call, 'm', 'opencode').messages[0]).not.toHaveProperty('reasoning_details');
   });
 
   it('an assistant turn with only reasoning sends empty content, not null without tool calls (invalid for strict providers)', () => {
@@ -109,13 +109,13 @@ describe('toChatRequest', () => {
 
   it('refuses non-image files and unknown roles instead of sending something else', () => {
     const pdf = { prompt: [{ role: 'user', content: [{ type: 'file', mediaType: 'application/pdf', data: { type: 'data', data: 'AAAA' } }] }] };
-    expect(() => toChatRequest(pdf, 'm', 'qwen')).toThrow(UnsupportedRequest);
+    expect(() => toChatRequest(pdf, 'm', 'opencode')).toThrow(UnsupportedRequest);
     const svg = { prompt: [{ role: 'user', content: [{ type: 'file', mediaType: 'image/svg+xml', data: { type: 'data', data: 'AAAA' } }] }] };
-    expect(() => toChatRequest(svg, 'm', 'qwen')).toThrow(UnsupportedRequest);
+    expect(() => toChatRequest(svg, 'm', 'opencode')).toThrow(UnsupportedRequest);
     // A file URL that is not https or data: (e.g. a page-supplied http or javascript: URL) is never forwarded.
     const http = { prompt: [{ role: 'user', content: [{ type: 'file', mediaType: 'image/png', data: { type: 'url', url: 'http://evil.test/x.png' } }] }] };
-    expect(() => toChatRequest(http, 'm', 'qwen')).toThrow(UnsupportedRequest);
-    expect(() => toChatRequest({ prompt: [{ role: 'developer', content: 'x' }] }, 'm', 'qwen')).toThrow(UnsupportedRequest);
+    expect(() => toChatRequest(http, 'm', 'opencode')).toThrow(UnsupportedRequest);
+    expect(() => toChatRequest({ prompt: [{ role: 'developer', content: 'x' }] }, 'm', 'opencode')).toThrow(UnsupportedRequest);
   });
 });
 
@@ -206,7 +206,7 @@ describe('toStreamParts', () => {
     expect(new Set(ids).size).toBe(2);
   });
 
-  it('streams reasoning (OpenRouter `reasoning`, Qwen `reasoning_content`) as reasoning parts', async () => {
+  it('streams reasoning (OpenRouter `reasoning`, OpenCode `reasoning_content`) as reasoning parts', async () => {
     const out = await parts([delta({ reasoning_content: 'think' }), delta({ reasoning: 'ing' }), delta({ content: 'ok' }), delta({}, 'stop')]);
     expect(out.map((p) => p.type)).toEqual(['stream-start', 'reasoning-start', 'reasoning-delta', 'reasoning-delta', 'reasoning-end', 'text-start', 'text-delta', 'text-end', 'finish']);
   });

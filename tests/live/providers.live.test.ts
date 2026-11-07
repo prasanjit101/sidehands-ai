@@ -1,11 +1,12 @@
-// Live check of the OpenRouter and Qwen routes (spec §7.2.1, A51): the real libfx core, our translation, and the real
-// provider API. Opt-in and never part of `pnpm test`: run `pnpm test:live` with OPENROUTER_API_KEY and/or
-// QWEN_TOKEN_PLAN_KEY exported (and optionally OPENROUTER_MODEL, QWEN_MODEL). Each run makes a few small, paid requests.
-// Keys stay in this process: they are sent only as the Authorization header to their own provider.
+// Live check of the OpenRouter and OpenCode routes (spec §7.2.1, A51): the real libfx core, our translation, and the
+// real provider API. Opt-in and never part of `pnpm test`: run `pnpm test:live` with OPENROUTER_API_KEY and/or
+// OPENCODE_API_KEY exported (and optionally OPENROUTER_MODEL, OPENCODE_MODEL, and OPENCODE_GO=1 for the Go endpoint).
+// Each run makes a few small, paid requests. Keys stay in this process: they are sent only as the Authorization header
+// to their own provider.
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CHAT_URLS, OPENROUTER_MODELS_URL, openRouterModels, PROVIDERS, QWEN_MODELS } from '../../lib/agent/models';
+import { CHAT_URLS, OPENCODE_MODELS_URL, opencodeModels, OPENROUTER_MODELS_URL, openRouterModels, PROVIDERS } from '../../lib/agent/models';
 import { fxEngine } from '../../lib/engine/fx';
 import { createGatewayFetch } from '../../lib/engine/gateway-fetch';
 import { createRouteFetch } from '../../lib/engine/route-fetch';
@@ -14,7 +15,7 @@ import type { ToolOutcome } from '../../lib/shared/types';
 
 const wasm = await readFile(resolve('node_modules/libfx/fx-core.wasm'));
 const realFetch = globalThis.fetch;
-// A 64x64 PNG: top half red, bottom half blue (Qwen needs sides over 10 px).
+// A 64x64 PNG: top half red, bottom half blue.
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAe0lEQVR4nO3RsQnAAAzEQO+/dDJEiuOJwL3+8D130+cXBBg/vyDA+PkFAcbPLwgwfn5BgPHzCwKMn18QYPz8ggDj5xcEGD+/IMD4+QVfAXpAP9D5ADofQOcD6HwAnQ+g8wF0PoDOB9D5ADofQOcD6HwAnQ+g8wF0/veAF7js8OKpNfm9AAAAAElFTkSuQmCC';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -26,7 +27,7 @@ function network() {
   );
 }
 
-async function run(provider: 'openrouter' | 'qwen', key: string, model: string) {
+async function run(provider: 'openrouter' | 'opencode' | 'opencode-go', key: string, model: string) {
   network();
   const calls: string[] = [];
   const tools: HostToolSpec[] = [
@@ -50,7 +51,7 @@ async function run(provider: 'openrouter' | 'qwen', key: string, model: string) 
     tools,
     providerLabel: PROVIDERS[provider].label,
     fetch: createRouteFetch(
-      { label: PROVIDERS[provider].label, chatUrl: CHAT_URLS[provider], model, catalogId: `${provider}:${model}`, maxOutput: 4_096, dialect: provider },
+      { label: PROVIDERS[provider].label, chatUrl: CHAT_URLS[provider], model, catalogId: `${provider}:${model}`, maxOutput: 4_096, dialect: provider === 'openrouter' ? 'openrouter' : 'opencode' },
       createGatewayFetch({ origin: PROVIDERS[provider].origin }),
     ),
   });
@@ -75,9 +76,17 @@ async function defaultOpenRouterModel(): Promise<string> {
   return ids.find((id) => /gemini.*flash/i.test(id) && !id.endsWith(':free')) ?? ids[0]!;
 }
 
+/** A supported OpenCode model from Console's live catalog: the first one listed, unless OPENCODE_MODEL says otherwise. */
+async function defaultOpencodeModel(provider: 'opencode' | 'opencode-go'): Promise<string> {
+  const response = await realFetch(OPENCODE_MODELS_URL);
+  const models = opencodeModels(await response.json(), provider);
+  return process.env.OPENCODE_MODEL ?? models[0]!.id.slice(`${provider}:`.length);
+}
+
 describe('live providers', () => {
   const or = process.env.OPENROUTER_API_KEY;
-  const qwen = process.env.QWEN_TOKEN_PLAN_KEY;
+  const oc = process.env.OPENCODE_API_KEY;
+  const ocProvider = process.env.OPENCODE_GO ? ('opencode-go' as const) : ('opencode' as const);
 
   it.skipIf(!or)('OpenRouter: a tool call round trip and a screenshot the model can see', async () => {
     const model = process.env.OPENROUTER_MODEL ?? (await defaultOpenRouterModel());
@@ -89,9 +98,11 @@ describe('live providers', () => {
     expect(r.text).toMatch(/red|blue/i);
   }, 180_000);
 
-  it.skipIf(!qwen)('Qwen Token Plan: a tool call round trip and a screenshot the model can see', async () => {
-    const r = await run('qwen', qwen!, process.env.QWEN_MODEL ?? QWEN_MODELS[0]!.id.slice('qwen:'.length));
-    console.log('[live] Qwen:', JSON.stringify({ calls: r.calls, stop: r.result.stopReason, usage: r.result.usage, text: r.text.slice(-300) }));
+  it.skipIf(!oc)('OpenCode: a tool call round trip and a screenshot the model can see', async () => {
+    const model = await defaultOpencodeModel(ocProvider);
+    console.log(`[live] OpenCode (${ocProvider}) model:`, model);
+    const r = await run(ocProvider, oc!, model);
+    console.log('[live] OpenCode:', JSON.stringify({ calls: r.calls, stop: r.result.stopReason, usage: r.result.usage, text: r.text.slice(-300) }));
     expect(r.calls).toEqual(expect.arrayContaining(['get_secret_word', 'capture_page']));
     expect(r.text).toMatch(/pelican/i);
     expect(r.text).toMatch(/red|blue/i);

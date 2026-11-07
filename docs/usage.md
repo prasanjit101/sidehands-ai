@@ -17,7 +17,7 @@ directly.
 | You need | Notes |
 | --- | --- |
 | Chrome or Edge **142 or later**, on desktop | The same build runs in both. |
-| An API key | Vercel AI Gateway, OpenRouter, or a Qwen Cloud Token Plan. See [Choosing a provider](#choosing-a-provider-and-model). |
+| An API key | Vercel AI Gateway, OpenRouter, or OpenCode Console. See [Choosing a provider](#choosing-a-provider-and-model). |
 | The extension loaded | `pnpm build`, then **Load unpacked** on `.output/chrome-mv3`. See [Install](#install). |
 
 ### Install
@@ -78,16 +78,16 @@ session keeps its model, so its provider is locked while a session has a task; s
 | --- | --- | --- |
 | **Vercel AI Gateway** | AI Gateway section of your Vercel dashboard | Five curated models, or **Custom model ID (untested)…** (`provider/model`) |
 | **OpenRouter** | openrouter.ai → Settings → Keys (`sk-or-…`) | Every OpenRouter model that accepts **images and text** and supports **tools** (loaded when you choose OpenRouter) |
-| **Qwen Cloud Token Plan** | Your Token Plan key (`sk-sp-…`) | Qwen3.8 Max, Qwen3.8 Flash, Qwen3.7 Plus, Qwen3.6 Flash |
+| **OpenCode Console** | opencode.ai/console → Account → Personal API keys (`oc_sk_…`) | Console models that take **images and text**, support **tools**, and speak chat completions (free-tier models excluded) |
+| **OpenCode Go** | The same kind of key, from a workspace subscribed to Go | The same list, charged to your Go allowance; a model your plan doesn't include fails with *refused this request* |
 
 - **Image-capable models** can take screenshots when the agent needs to see the page. **Text-only models** (GLM 5.3 and
   any custom Gateway ID) never get screenshots and work from the page snapshot alone, which suits most forms and
   articles but not charts, canvases or visual layouts.
-- **"Untested"** means the model hasn't yet passed a run against the real API. OpenRouter and Qwen models are untested
-  until you've tried them.
-- Pay-as-you-go Qwen keys (`sk-ws-…`) do **not** work with the Token Plan endpoint.
-- Qwen's Personal Token Plan is meant for interactive use in agent tools. Automated or batch use can get the key
-  suspended; that risk falls on your key.
+- **"Untested"** means the model hasn't yet passed a run against the real API. OpenRouter and OpenCode models are
+  untested until you've tried them.
+- OpenCode Go is meant for coding agents, and its traffic is monitored for abuse. Keep tasks interactive, and use a Go
+  key only with the Go endpoint.
 
 **Keys and safety**
 
@@ -232,11 +232,11 @@ Each task's requests go only to its own provider. The extension has no backend a
 | *Choose a model or enter a valid model ID* | Pick a model; for a custom Gateway ID use `provider/model`. |
 | *Another task is running. Stop it to start one here.* | Use **Stop that task** (or stop it in its own tab). |
 | *The agent can't run in this browser right now* | Open **Debug** for the reason. The agent engine needs JavaScript Promise Integration (JSPI) in the service worker; without it, tasks can't start. If the worker failed to start, reload the extension. |
-| *… rejected your key* | Check you chose the matching provider and pasted the right key. Qwen needs a Token Plan key (`sk-sp-…`). |
+| *… rejected your key* | Check you chose the matching provider and pasted the right key. |
 | *… is out of credits or quota* | Top up or switch provider/key. |
 | *… refused this request* | The model may not be in your plan, or the content was flagged. Pick another model. |
-| *Couldn't load OpenRouter's model list* | Check your connection and choose OpenRouter again. |
-| *That OpenRouter model isn't available here* | It no longer takes images or tools. Choose another or start a new session. |
+| *Couldn't load …'s model list* | Check your connection and choose the provider again. |
+| *That … model isn't available here* | It no longer takes images and tools, or doesn't speak chat completions. Choose another or start a new session. |
 | Rate limit (429) or server errors | The turn fails after about a minute of retries. Wait and Resume. |
 | Sidebar says *Reconnecting to the extension…* | The service worker restarted. It reconnects by itself. |
 | Task is **Interrupted** | Click **Resume**. If a **Recovery needed** card appears, check the page first. |
@@ -251,7 +251,7 @@ Each task's requests go only to its own provider. The extension has no backend a
 - A page's own `window.open`, or a leave-page prompt the extension didn't predict, can still bring the tab to the front.
   The task then pauses with a card.
 - Resume starts a fresh conversation with a summary; it does not restore the earlier model context.
-- OpenRouter and Qwen support is tested against scripted providers, not yet against the live APIs. Run `pnpm test:live`
+- OpenRouter and OpenCode support is tested against scripted providers, not yet against the live APIs. Run `pnpm test:live`
   with your own keys to check a provider, or try a small task first.
 - The native sidebar close button, the debugging bar's **Cancel**, and branded Chrome still need manual verification
   ([acceptance-matrix.md](implementation/acceptance-matrix.md#manual-checks-before-release)).

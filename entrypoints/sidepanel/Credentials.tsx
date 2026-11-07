@@ -15,17 +15,17 @@ export function PrivacyNote() {
   return (
     <p className="muted">
       What the agent sees on this tab and the task details you give are sent to the model provider you choose (Vercel AI
-      Gateway, OpenRouter, or Qwen Cloud) and, through it, to the model's maker.
+      Gateway, OpenRouter, or OpenCode) and, through it, to the model's maker.
     </p>
   );
 }
 
-/** Qwen's Personal Token Plan terms limit it to interactive use in agent and coding tools (docs.qwencloud.com). */
-function QwenTermsNote() {
+/** OpenCode Go's plans are for interactive coding-agent traffic, which its docs say is monitored for abuse. */
+function OpenCodeGoNote() {
   return (
     <p className="muted">
-      Qwen’s Token Plan is for interactive use in agent and coding tools. Qwen may suspend keys used for automation or
-      batch jobs, so keep tasks interactive. The key works only with the Token Plan endpoint.
+      Go is meant for coding agents and its traffic is monitored for abuse. Keep tasks interactive, and use a Go key only
+      with the Go endpoint; requests count against your plan, not your credits.
     </p>
   );
 }
@@ -82,7 +82,7 @@ export function KeySetup({ provider, send }: { provider: ProviderId; send: Send 
         onChange={(e) => setKey(e.target.value)}
       />
       <p className="muted">{p.keyHint} Without “Remember”, the key is kept only until you close the browser.</p>
-      {provider === 'qwen' && <QwenTermsNote />}
+      {provider === 'opencode-go' && <OpenCodeGoNote />}
       <label className="check">
         <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> Remember on this
         device

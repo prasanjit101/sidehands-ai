@@ -1,30 +1,48 @@
 // Model providers, curated models, and model-ID validation (spec §2, §7.2).
 //
-// A model ID names its provider: Gateway IDs are plain "provider/model"; OpenRouter IDs are "openrouter:<id>" and Qwen
-// Token Plan IDs are "qwen:<id>". The ID is fixed per session, so a session's provider is too.
+// A model ID names its provider: Gateway IDs are plain "provider/model"; OpenRouter IDs are "openrouter:<id>", and
+// OpenCode Console IDs are "opencode:<id>" (pay-as-you-go) or "opencode-go:<id>". The ID is fixed per session, so a
+// session's provider is too.
 
 import { GATEWAY_ORIGIN } from '../shared/limits';
 import type { ModelOption, ProviderId } from '../shared/types';
 
+/** OpenCode Console's origin: inference for both plans, and the public model catalog. */
+const OPENCODE_ORIGIN = 'https://opencode.ai';
+
 export const PROVIDERS: Record<ProviderId, { label: string; short: string; keyLabel: string; keyHint: string; origin: string }> = {
   gateway: { label: 'Vercel AI Gateway', short: 'Gateway', keyLabel: 'Gateway API key', keyHint: 'From the AI Gateway section of your Vercel dashboard.', origin: GATEWAY_ORIGIN },
   openrouter: { label: 'OpenRouter', short: 'OpenRouter', keyLabel: 'OpenRouter API key', keyHint: 'From openrouter.ai → Settings → Keys (starts with sk-or-).', origin: 'https://openrouter.ai' },
-  qwen: {
-    label: 'Qwen Cloud Token Plan',
-    short: 'Token Plan',
-    keyLabel: 'Token Plan API key',
-    keyHint: 'Your Token Plan key (starts with sk-sp-). Pay-as-you-go keys don’t work here.',
-    origin: 'https://token-plan.maas.qwencloudapi.com',
+  opencode: {
+    label: 'OpenCode Console',
+    short: 'OpenCode',
+    keyLabel: 'OpenCode Console API key',
+    keyHint: 'From opencode.ai/console → Account → Personal API keys (starts with oc_sk_). Requests are charged to your workspace credits.',
+    origin: OPENCODE_ORIGIN,
+  },
+  'opencode-go': {
+    label: 'OpenCode Go',
+    short: 'OpenCode Go',
+    keyLabel: 'OpenCode Go API key',
+    keyHint: 'A Console API key from a workspace subscribed to Go, Go Plus, or Go Teams (starts with oc_sk_).',
+    origin: OPENCODE_ORIGIN,
   },
 };
 
 /** OpenAI-compatible chat completions endpoint per non-Gateway provider. */
 export const CHAT_URLS: Record<Exclude<ProviderId, 'gateway'>, string> = {
   openrouter: 'https://openrouter.ai/api/v1/chat/completions',
-  qwen: 'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1/chat/completions',
+  // OpenCode Console serves every paid text model from any of its API families, but only these speak chat completions
+  // natively; the others are translated by Console, which this extension does not rely on (see opencodeModels).
+  opencode: `${OPENCODE_ORIGIN}/inference/openai/v1/chat/completions`,
+  'opencode-go': `${OPENCODE_ORIGIN}/inference/go/openai/v1/chat/completions`,
 };
 
 export const OPENROUTER_MODELS_URL = 'https://openrouter.ai/api/v1/models';
+export const OPENCODE_MODELS_URL = `${OPENCODE_ORIGIN}/inference/v1/models`;
+
+/** Both OpenCode Console plans share one catalog, one dialect, and one origin. */
+export const isOpencode = (p: ProviderId): p is 'opencode' | 'opencode-go' => p === 'opencode' || p === 'opencode-go';
 
 /**
  * Tool-capable language models present in https://ai-gateway.vercel.sh/v1/models and the
@@ -43,28 +61,20 @@ export const CURATED_MODELS: ModelOption[] = [
   { id: 'zai/glm-5.3', label: 'GLM 5.3 (text only)', image: false, tested: true, provider: 'gateway' },
 ];
 
-/**
- * Qwen Token Plan models that take image and text input and call tools (Personal plan list, docs.qwencloud.com,
- * checked 2026-10-12; qwen3.7-max is text-only and left out). Untested against the live API. `maxOutput` is 32,768:
- * the documented cap on max_tokens while thinking is on, which these models default to.
- */
-export const QWEN_MODELS: ModelOption[] = [
-  { id: 'qwen:qwen3.8-max', label: 'Qwen3.8 Max', image: true, tested: false, provider: 'qwen', contextWindow: 1_000_000, maxOutput: 32_768 },
-  { id: 'qwen:qwen3.8-flash', label: 'Qwen3.8 Flash', image: true, tested: false, provider: 'qwen', contextWindow: 1_000_000, maxOutput: 32_768 },
-  { id: 'qwen:qwen3.7-plus', label: 'Qwen3.7 Plus', image: true, tested: false, provider: 'qwen', contextWindow: 1_000_000, maxOutput: 32_768 },
-  { id: 'qwen:qwen3.6-flash', label: 'Qwen3.6 Flash', image: true, tested: false, provider: 'qwen', contextWindow: 1_000_000, maxOutput: 32_768 },
-];
-
 const MAX_MODEL_ID_LENGTH = 160;
 // The ID reaches fx as an environment entry and a request header, so whitespace, "=", NUL, and control characters
 // are rejected outright.
 const GATEWAY_ID = /^[a-z0-9][a-z0-9_-]*\/[a-z0-9][a-z0-9._-]*$/i;
 // OpenRouter IDs are "vendor/model", optionally with a ":variant" such as ":free".
 const OPENROUTER_ID = /^openrouter:[a-z0-9][a-z0-9_.-]*\/[a-z0-9][a-z0-9._-]*(:[a-z0-9._-]+)?$/i;
-const QWEN_ID = /^qwen:[a-z0-9][a-z0-9._-]*$/i;
+// OpenCode Console IDs have no vendor prefix ("kimi-k3", "glm-5.3-flash").
+const OPENCODE_ID = /^opencode(-go)?:[a-z0-9][a-z0-9._-]*$/i;
 
 export function providerOf(id: string): ProviderId {
-  return id.startsWith('openrouter:') ? 'openrouter' : id.startsWith('qwen:') ? 'qwen' : 'gateway';
+  if (id.startsWith('openrouter:')) return 'openrouter';
+  if (id.startsWith('opencode-go:')) return 'opencode-go';
+  if (id.startsWith('opencode:')) return 'opencode';
+  return 'gateway';
 }
 
 /** The provider's own model ID (without our prefix). */
@@ -76,12 +86,12 @@ export function providerModelId(id: string): string {
 /** Well-formed for its provider. Availability (an image-capable, tool-capable model) is checked separately. */
 export function isValidModelId(id: string): boolean {
   if (typeof id !== 'string' || id.length > MAX_MODEL_ID_LENGTH) return false;
-  return { gateway: GATEWAY_ID, openrouter: OPENROUTER_ID, qwen: QWEN_ID }[providerOf(id)].test(id);
+  return { gateway: GATEWAY_ID, openrouter: OPENROUTER_ID, opencode: OPENCODE_ID, 'opencode-go': OPENCODE_ID }[providerOf(id)].test(id);
 }
 
-/** Curated entry (copied), a known OpenRouter entry, or an untested, text-only entry for a custom Gateway ID. */
+/** Curated entry (copied), a known listed entry, or an untested, text-only entry for a custom Gateway ID. */
 export function modelOption(id: string, known: ModelOption[] = []): ModelOption {
-  const found = [...CURATED_MODELS, ...QWEN_MODELS, ...known].find((m) => m.id === id);
+  const found = [...CURATED_MODELS, ...known].find((m) => m.id === id);
   return found ? { ...found } : { id, label: id, image: false, tested: false, provider: providerOf(id) };
 }
 
@@ -119,6 +129,54 @@ export function openRouterModels(response: unknown): ModelOption[] {
     if (!has(m.supported_parameters, 'tools')) continue;
     const name = typeof m.name === 'string' && m.name.trim() ? m.name.trim().slice(0, 100) : m.id;
     out.push({ id, label: name, image: true, tested: false, provider: 'openrouter', contextWindow: positive(m.context_length), maxOutput: Math.min(positive(m.top_provider?.max_completion_tokens) ?? OPENROUTER_MAX_OUTPUT, OPENROUTER_MAX_OUTPUT) });
+  }
+  return out.sort((x, y) => x.label.localeCompare(y.label));
+}
+
+interface OpenCodeModel {
+  id?: unknown;
+  name?: unknown;
+  modalities?: { input?: unknown; output?: unknown };
+  capabilities?: { tools?: { supported?: unknown } };
+  limit?: { context?: unknown; output?: unknown };
+  api?: unknown;
+  cost?: { text?: { output?: { price?: unknown } } };
+}
+
+/**
+ * OpenCode's models are served by whichever API family the model speaks; Console translates for the others. Only the
+ * chat completions natives are offered here, because that is the only family this extension sends (docs:
+ * opencode.ai/docs/console/api/inference). A browser step needs far less output than most of these allow, and the
+ * plan's limits are per request: cap it like OpenRouter's.
+ */
+const OPENCODE_MAX_OUTPUT = 32_768;
+const isImage = (list: unknown) => Array.isArray(list) && list.some((m) => typeof m === 'string' && m.startsWith('image/'));
+
+/**
+ * The Console models this extension supports for `provider`: text and image in, text out, tool calling, and chat
+ * completions native. Free-tier models are dropped: Console answers other clients with 403 for them (Go included).
+ */
+export function opencodeModels(response: unknown, provider: 'opencode' | 'opencode-go'): ModelOption[] {
+  const data = (response as { data?: unknown } | null)?.data;
+  if (!Array.isArray(data)) return [];
+  const out: ModelOption[] = [];
+  for (const m of data as OpenCodeModel[]) {
+    if (typeof m?.id !== 'string' || !OPENCODE_ID.test(`${provider}:${m.id}`)) continue;
+    const a = m.modalities;
+    if (!has(a?.input, 'text') || !isImage(a?.input) || !has(a?.output, 'text')) continue;
+    if (m.capabilities?.tools?.supported !== true) continue;
+    if (typeof m.api !== 'object' || m.api === null || !('chat-completions' in m.api)) continue;
+    if (m.cost?.text?.output?.price === 0) continue;
+    const name = typeof m.name === 'string' && m.name.trim() ? m.name.trim().slice(0, 100) : m.id;
+    out.push({
+      id: `${provider}:${m.id}`,
+      label: name,
+      image: true,
+      tested: false,
+      provider,
+      contextWindow: positive(m.limit?.context),
+      maxOutput: Math.min(positive(m.limit?.output) ?? OPENCODE_MAX_OUTPUT, OPENCODE_MAX_OUTPUT),
+    });
   }
   return out.sort((x, y) => x.label.localeCompare(y.label));
 }

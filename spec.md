@@ -1,12 +1,13 @@
 # Gentic Browser AI — Product and Technical Specification
 
 Status: Proposed implementation specification  
-Date: 2026-09-26; revised 2026-10-12 (design review decisions; Microsoft Edge support; OpenRouter and Qwen Token Plan)  
+Date: 2026-09-26; revised 2026-10-12 (design review decisions; Microsoft Edge support; OpenRouter and Qwen Token Plan);
+revised 2026-11-08 (Qwen Cloud Token Plan removed; OpenCode Console and Go added)  
 Initial platform: Desktop Google Chrome and Microsoft Edge, Manifest V3  
 Deployment: Browser extension; no application backend or native companion process  
 Distribution: Unpacked developer build first; Chrome Web Store release is a later milestone  
 Agent engine: Engine-neutral adapter; the initial and only implementation uses the `libfx` browser WebAssembly runtime  
-Model access: Vercel AI Gateway, OpenRouter, or the Qwen Cloud Token Plan, each with a user-supplied key  
+Model access: Vercel AI Gateway, OpenRouter, or OpenCode Console, each with a user-supplied key  
 Build: WXT, React, TypeScript
 
 ## 1. Purpose
@@ -25,8 +26,8 @@ This document is standalone. It describes a new product and makes no assumptions
 | --- | --- |
 | Model inference | Remote, through Vercel AI Gateway. |
 | Application backend | None. Orchestration, state, browser control, and UI run inside the extension. |
-| Credentials | Each user supplies a key for each model provider they use (AI Gateway, OpenRouter, Qwen Cloud Token Plan). No shared application key is bundled. The key is session-only by default; "remember on this device" stores it passphrase-encrypted (§13.1). |
-| Model choice | A curated list of Gateway models verified with the browser tools, plus an advanced field for any Gateway model ID (marked untested). OpenRouter and the Qwen Cloud Token Plan are also offered, limited to models that accept image and text input and support tool calling (§7.2). The model, and so its provider, is fixed per session in v1. Direct credentials for other providers are outside the initial release. |
+| Credentials | Each user supplies a key for each model provider they use (AI Gateway, OpenRouter, OpenCode Console, OpenCode Go). No shared application key is bundled. The key is session-only by default; "remember on this device" stores it passphrase-encrypted (§13.1). |
+| Model choice | A curated list of Gateway models verified with the browser tools, plus an advanced field for any Gateway model ID (marked untested). OpenRouter and OpenCode Console (pay-as-you-go and Go) are also offered, limited to models that accept image and text input and support tool calling (§7.2). The model, and so its provider, is fixed per session in v1. Direct credentials for other providers are outside the initial release. |
 | Engine | Engine-neutral adapter (§6.3). The only v1 implementation uses the headless `createFxAgent()` API from `libfx/browser`, subject to the compatibility gate in this document. The Vercel AI SDK tool loop is the named alternative if fx fails Phase 0 or is replaced later; it is not built in v1. |
 | Browser control | Use `chrome.debugger` and supported Chrome DevTools Protocol (CDP) domains. |
 | Script execution | Two modes through the debugger-controlled script runner: extraction scripts (read-only, side-effect-checked, run without per-call approval) and action scripts (may change the page, require approval). |
@@ -209,7 +210,7 @@ Do not repeatedly call `sidePanel.open()` from tab-activation listeners to simul
 - Multiple concurrently running tasks.
 - Autonomous multi-tab workflows and browser-wide research.
 - Cross-device sync, hosted accounts, shared workspaces, or team billing.
-- Direct provider credentials other than OpenRouter and the Qwen Cloud Token Plan.
+- Direct provider credentials other than OpenRouter and OpenCode Console.
 - Native filesystem, shell, desktop, or OS-wide automation.
 - Autonomous interaction with browser-internal pages or other extensions.
 - General file upload, native file-picker operation, and download management.
@@ -385,15 +386,16 @@ The product is model-agnostic within the supported Gateway route. It is not init
 
 A custom `fetch` function may enforce destinations, timeouts, cancellation, and request accounting. It must preserve the supplied `AbortSignal`. Replacing fetch does not itself translate arbitrary provider protocols into the Gateway protocol.
 
-#### 7.2.1 OpenRouter and the Qwen Cloud Token Plan
+#### 7.2.1 OpenRouter and OpenCode Console
 
-Two more providers are offered beside the Gateway: OpenRouter (`https://openrouter.ai/api/v1`) and the Qwen Cloud Token Plan (`https://token-plan.maas.qwencloudapi.com/compatible-mode/v1`, keys beginning `sk-sp-`). The embedded engine speaks only the Gateway protocol, so for these sessions the extension's own fetch answers the engine's Gateway calls: each model request is translated to the provider's OpenAI-compatible chat completions API and its streamed reply back into Gateway stream parts, and the engine's model-catalog request is answered with the session's model, marked tool- and image-capable, with its known limits. The translation covers text, images, tool calls and results, reasoning (sent back to the provider in the form it requires), usage, finish reasons, and errors. A provider error that arrives before any output is reported with its HTTP status, so credit, quota, rate-limit, and key problems are named as such.
+Two more providers are offered beside the Gateway: OpenRouter (`https://openrouter.ai/api/v1`) and OpenCode Console (`https://opencode.ai/inference/openai/v1` pay-as-you-go, or `…/inference/go/openai/v1` for a Go subscription; keys beginning `oc_sk_`). The embedded engine speaks only the Gateway protocol, so for these sessions the extension's own fetch answers the engine's Gateway calls: each model request is translated to the provider's OpenAI-compatible chat completions API and its streamed reply back into Gateway stream parts, and the engine's model-catalog request is answered with the session's model, marked tool- and image-capable, with its known limits. The translation covers text, images, tool calls and results, reasoning (sent back to the provider in the form it requires), usage, finish reasons, and errors. A provider error that arrives before any output is reported with its HTTP status, so credit, quota, rate-limit, and key problems are named as such.
 
-- Only models that accept both image and text input, return text, and support tool calling are offered. For OpenRouter this is filtered from its public model list (input modalities and supported parameters); for Qwen it is a fixed list of the Token Plan's multimodal models (`qwen3.8-max` and others). A start with any other model of these providers is refused. Custom model IDs remain a Gateway-only feature.
-- Model IDs name their provider: `openrouter:<vendor>/<model>`, `qwen:<model>`; Gateway IDs keep the plain `provider/model` form. The provider is fixed with the model for the session.
+- Only models that accept both image and text input, return text, and support tool calling are offered. This is filtered from each provider's public model list: OpenRouter's for input modalities and supported parameters, OpenCode's catalog, keeping only models that speak chat completions natively (Console translates its other API families, which this extension does not rely on) and dropping free-tier models, which Console refuses outside OpenCode itself. A start with any other model of these providers is refused. Custom model IDs remain a Gateway-only feature.
+- Model IDs name their provider: `openrouter:<vendor>/<model>`, `opencode:<model>`, `opencode-go:<model>`; Gateway IDs keep the plain `provider/model` form. The provider is fixed with the model for the session. OpenCode's two plans are separate providers because the same key is billed differently at each endpoint.
 - Each conversation's transport reaches only its own provider's origin, so one provider's key never reaches another provider or the Gateway.
-- Error messages name the provider. A Qwen Token Plan quota that has run out is reported like exhausted credits, not as a rate limit to retry.
-- The Qwen Personal Token Plan's terms limit it to interactive use in agent and coding tools. The key setup says so; the extension does not run unattended work.
+- Error messages name the provider. A balance that has run out is reported like exhausted credits, not as a rate limit to retry.
+- An OpenCode request carries a stable per-conversation session id (`x-opencode-session`, forwarded from the engine's own), which Console uses to route the conversation and reuse its prompt cache; Go requires it.
+- OpenCode Go's terms are for interactive coding-agent traffic, which its docs say is monitored for abuse. The key setup says so; the extension does not run unattended work.
 
 In v1 the model is fixed when a session is created; choosing a different model starts a new session. Phase 2 may add mid-session switching: since the reviewed agent API has no `setModel()`, checkpoint an idle agent, close it, and create another with the selected model and the same host-owned configuration. If checkpoint restoration is incompatible, offer a fresh conversation with a visible summary rather than silently losing context.
 
@@ -902,10 +904,10 @@ Microsoft Edge keeps at most one extension panel per window, so a toolbar click 
 
 ## 13. Credentials, privacy, and authority
 
-- Send each provider's credential only to that provider's destination: the AI Gateway, OpenRouter, or the Qwen Cloud Token Plan endpoint (§7.2.1). No other network destination is allowed.
+- Send each provider's credential only to that provider's destination: the AI Gateway, OpenRouter, or OpenCode Console (§7.2.1). No other network destination is allowed.
 - Keep credentials out of content scripts, page DOM, prompts, activity logs, exports, and notifications.
 - Do not embed an application-owned shared API key.
-- Clearly explain that page observations and supplied task information can be sent to the chosen provider (Gateway, OpenRouter, or Qwen Cloud) and the model's maker.
+- Clearly explain that page observations and supplied task information can be sent to the chosen provider (Gateway, OpenRouter, or OpenCode) and the model's maker.
 - Allow users to clear conversation history, checkpoints, and settings.
 - Keep screenshots transient by default; retain only when needed and under an explicit retention policy.
 - Render model and page text safely in the sidebar. Treat HTML from tools as text unless passed through a suitable sanitizer.
@@ -1028,7 +1030,7 @@ The following are release criteria, not claims that the APIs already guarantee t
 | A48 | Remember key with a passphrase, restart browser, inspect profile storage | Only ciphertext, salt, IV, and iteration count are stored; a wrong passphrase fails without revealing anything; the right one unlocks. |
 | A49 | User cancels Chrome's debugging infobar during a run | The run stops; no further actions are dispatched. |
 | A50 | Back, forward, reload, hover, and key presses on background A | They act on A only; B's focus, input, and scroll are unaffected. |
-| A51 | A task runs with an OpenRouter or Qwen Token Plan model | Only image-and-text, tool-capable models are offered or accepted; requests go only to that provider with its key; screenshots reach the model as images; provider errors are named correctly. |
+| A51 | A task runs with an OpenRouter or OpenCode model | Only image-and-text, tool-capable models are offered or accepted; requests go only to that provider with its key; screenshots reach the model as images; provider errors are named correctly. |
 
 ### 16.1 Test matrix
 

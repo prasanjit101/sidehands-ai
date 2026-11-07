@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CURATED_MODELS, isValidModelId, modelOption, openRouterModels, providerModelId, providerOf, QWEN_MODELS } from '../../lib/agent/models';
+import { CURATED_MODELS, isOpencode, isValidModelId, modelOption, opencodeModels, openRouterModels, providerModelId, providerOf } from '../../lib/agent/models';
 
 describe('isValidModelId', () => {
   it.each(['anthropic/claude-sonnet-5.5', 'openai/gpt-6.1-sol', 'xiaomi/mimo-v2.6-pro-ultraspeed', 'a/b'])(
@@ -67,33 +67,34 @@ describe('modelOption', () => {
 });
 
 describe('provider model IDs (spec §7.2)', () => {
-  it.each(['openrouter:qwen/qwen3-vl-235b-a22b-instruct', 'openrouter:google/gemini-3-flash:free', 'qwen:qwen3.8-max'])('accepts %s', (id) =>
+  it.each(['openrouter:qwen/qwen3-vl-235b-a22b-instruct', 'openrouter:google/gemini-3-flash:free', 'opencode:kimi-k3', 'opencode-go:kimi-k3'])('accepts %s', (id) =>
     expect(isValidModelId(id)).toBe(true),
   );
 
   it.each([
     ['an OpenRouter ID without a vendor', 'openrouter:gpt-6'],
     ['an empty OpenRouter ID', 'openrouter:'],
-    ['a Qwen ID with a slash', 'qwen:qwen/qwen3.8-max'],
-    ['an empty Qwen ID', 'qwen:'],
+    ['an OpenCode ID with a slash', 'opencode:kimi/k3'],
+    ['an empty OpenCode ID', 'opencode:'],
+    ['an OpenCode ID with a vendor', 'opencode:vendor/kimi-k3'],
+    ['a Go ID with a vendor', 'opencode-go:vendor/kimi-k3'],
     ['an unknown prefix', 'anthropic:claude'],
-    ['a header injection', 'qwen:qwen3.8-max\r\nx-evil: 1'],
+    ['a header injection', 'opencode:kimi-k3\r\nx-evil: 1'],
     ['an env injection', 'openrouter:a/b=FX_GATEWAY_CHAT_URL'],
   ])('rejects %s', (_label, id) => expect(isValidModelId(id)).toBe(false));
 
   it('names the provider and its own model ID', () => {
-    expect([providerOf('qwen:qwen3.8-max'), providerModelId('qwen:qwen3.8-max')]).toEqual(['qwen', 'qwen3.8-max']);
     expect([providerOf('openrouter:a/b:free'), providerModelId('openrouter:a/b:free')]).toEqual(['openrouter', 'a/b:free']);
+    expect([providerOf('opencode:kimi-k3'), providerModelId('opencode:kimi-k3')]).toEqual(['opencode', 'kimi-k3']);
+    expect([providerOf('opencode-go:kimi-k3'), providerModelId('opencode-go:kimi-k3')]).toEqual(['opencode-go', 'kimi-k3']);
     expect([providerOf('anthropic/claude-sonnet-5.5'), providerModelId('anthropic/claude-sonnet-5.5')]).toEqual(['gateway', 'anthropic/claude-sonnet-5.5']);
   });
 
-  it('lists only image-capable Qwen models with valid IDs and known limits', () => {
-    expect(QWEN_MODELS.map((m) => m.id)).toContain('qwen:qwen3.8-max');
-    for (const m of QWEN_MODELS) {
-      expect(isValidModelId(m.id)).toBe(true);
-      expect(m).toMatchObject({ provider: 'qwen', image: true });
-      expect(m.maxOutput).toBeGreaterThan(0);
-    }
+  it('keeps the two OpenCode plans apart', () => {
+    for (const p of ['opencode', 'opencode-go'] as const) expect(providerOf(`${p}:model`)).toBe(p);
+    expect(isOpencode('opencode')).toBe(true);
+    expect(isOpencode('opencode-go')).toBe(true);
+    expect([isOpencode('gateway'), isOpencode('openrouter')]).toEqual([false, false]);
   });
 });
 
@@ -135,5 +136,61 @@ describe('openRouterModels', () => {
 
   it('returns nothing for a malformed response', () => {
     for (const bad of [null, {}, { data: 'x' }, 'text']) expect(openRouterModels(bad)).toEqual([]);
+  });
+});
+
+describe('opencodeModels', () => {
+  /** One Console catalog entry, shaped like opencode.ai/inference/v1/models. */
+  const entry = (id: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    name: `Name of ${id}`,
+    modalities: { input: ['text', 'image/png'], output: ['text'] },
+    capabilities: { tools: { supported: true } },
+    limit: { context: 200_000, output: 64_000 },
+    api: { 'chat-completions': { base_url: 'https://opencode.ai/inference/openai/v1' } },
+    cost: { text: { output: { price: 3 } } },
+    ...extra,
+  });
+  const input = (modalities: unknown) => ({ modalities: { input: modalities, output: ['text'] } });
+
+  it('keeps only models that take text and images, call tools, and speak chat completions natively', () => {
+    const out = opencodeModels(
+      {
+        data: [
+          entry('z-vision-tools'),
+          entry('a-text-only', input(['text'])),
+          entry('a-no-tools', { capabilities: { tools: { supported: false } } }),
+          entry('a-image-only', input(['image/png'])),
+          entry('a-image-out', { modalities: { input: ['text', 'image/png'], output: ['image/png'] } }),
+          entry('a-native-messages', { api: { messages: { base_url: 'https://opencode.ai/inference/anthropic/v1' } } }),
+          entry('a-native-responses', { api: { responses: { base_url: 'https://opencode.ai/inference/openai/v1' } } }),
+          entry('bad id/with slash'),
+          { id: 42 },
+          null,
+          entry('b-fallback', { limit: null, name: '  ' }),
+        ],
+      },
+      'opencode',
+    );
+    expect(out).toEqual([
+      { id: 'opencode:b-fallback', label: 'b-fallback', image: true, tested: false, provider: 'opencode', contextWindow: undefined, maxOutput: 32_768 },
+      { id: 'opencode:z-vision-tools', label: 'Name of z-vision-tools', image: true, tested: false, provider: 'opencode', contextWindow: 200_000, maxOutput: 32_768 },
+    ]);
+  });
+
+  it('drops free-tier models: other clients get 403 for them, Go included', () => {
+    const catalog = { data: [entry('paid', { cost: { text: { output: { price: 3 } } } }), entry('free', { cost: { text: { output: { price: 0 } } } })] };
+    expect(opencodeModels(catalog, 'opencode').map((m) => m.id)).toEqual(['opencode:paid']);
+    expect(opencodeModels(catalog, 'opencode-go').map((m) => m.id)).toEqual(['opencode-go:paid']);
+  });
+
+  it("caps the output at 32,768 tokens and keeps each plan's own ID prefix", () => {
+    const big = { data: [entry('huge', { limit: { context: 1_000_000, output: 384_000 } })] };
+    expect(opencodeModels(big, 'opencode')[0]).toMatchObject({ id: 'opencode:huge', maxOutput: 32_768 });
+    expect(opencodeModels(big, 'opencode-go')[0]).toMatchObject({ id: 'opencode-go:huge', provider: 'opencode-go' });
+  });
+
+  it('returns nothing for a malformed response', () => {
+    for (const bad of [null, {}, { data: 'x' }, 'text']) expect(opencodeModels(bad, 'opencode')).toEqual([]);
   });
 });

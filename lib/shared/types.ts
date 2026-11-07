@@ -255,8 +255,11 @@ export interface SessionRecord {
 
 export type CredentialState = 'not_set' | 'locked' | 'set';
 
-/** Where model requests go (spec §7.2): Vercel AI Gateway, OpenRouter, or the Qwen Cloud Token Plan. */
-export type ProviderId = 'gateway' | 'openrouter' | 'qwen';
+/**
+ * Where model requests go (spec §7.2): the Vercel AI Gateway, OpenRouter, or OpenCode Console (pay-as-you-go or Go).
+ * OpenCode's two plans are separate providers because one key bills differently at each.
+ */
+export type ProviderId = 'gateway' | 'openrouter' | 'opencode' | 'opencode-go';
 
 export interface ProviderCredential {
   state: CredentialState;
@@ -270,7 +273,7 @@ export interface ModelOption {
   /** False for custom IDs that have not passed the browser-tool acceptance tests (spec §7.2). */
   tested: boolean;
   provider: ProviderId;
-  /** Known limits, for the model catalog fx reads (OpenRouter and Qwen models). */
+  /** Known limits, for the model catalog fx reads (OpenRouter and OpenCode models). */
   contextWindow?: number;
   maxOutput?: number;
 }

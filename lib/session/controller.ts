@@ -12,7 +12,7 @@
 
 import type { Browser } from 'wxt/browser';
 import { buildInstructions } from '../agent/instructions';
-import { CHAT_URLS, CURATED_MODELS, isValidModelId, modelOption, OPENROUTER_MODELS_URL, openRouterModels, PROVIDERS, providerModelId, providerOf, QWEN_MODELS } from '../agent/models';
+import { CHAT_URLS, CURATED_MODELS, isOpencode, isValidModelId, modelOption, OPENCODE_MODELS_URL, opencodeModels, OPENROUTER_MODELS_URL, openRouterModels, PROVIDERS, providerModelId, providerOf } from '../agent/models';
 import { attachTabTarget } from '../cdp/driver';
 import { inspectPage, RefRegistry } from '../cdp/snapshot';
 import type { TabTarget, TargetSignal } from '../cdp/target';
@@ -64,7 +64,7 @@ const RESPONSES = new Set<unknown>([
 const isStr = (v: unknown, max: number): v is string => typeof v === 'string' && v.length > 0 && v.length <= max;
 const isText = (v: unknown): v is string => isStr(v, TEXT_MAX) && v.trim() !== '';
 const isInt = (v: unknown, min = 0): v is number => Number.isSafeInteger(v) && (v as number) >= min;
-const PROVIDER_IDS: readonly ProviderId[] = ['gateway', 'openrouter', 'qwen'];
+const PROVIDER_IDS: readonly ProviderId[] = ['gateway', 'openrouter', 'opencode', 'opencode-go'];
 const isProvider = (v: unknown): v is ProviderId => PROVIDER_IDS.includes(v as ProviderId);
 
 /**
@@ -326,7 +326,7 @@ function originOf(url: string): string {
 }
 
 /** User-facing failure with a next step; provider vs browser vs engine stay distinct (spec §14, §15). */
-/** `provider` names the model provider in the message ("AI Gateway", "OpenRouter", "Qwen Cloud Token Plan"). */
+/** `provider` names the model provider in the message ("AI Gateway", "OpenRouter", "OpenCode Console"). */
 function failureFor(e: unknown, provider: ProviderId = 'gateway'): { text: string; action?: string } {
   if (e instanceof Failure) return { text: e.message, action: e.action };
   const err = e as { name?: unknown; status?: unknown } | null;
@@ -339,8 +339,8 @@ function failureFor(e: unknown, provider: ProviderId = 'gateway'): { text: strin
       if (s === 429 || s >= 500) return { text: 'The AI Gateway is busy or unavailable.', action: 'Try again later with Resume.' };
       return { text: `The AI Gateway refused the request (HTTP ${s}).`, action: 'Check the model ID, or start a new session with another model.' };
     }
-    // OpenRouter and Qwen: 403 can also mean the model (Qwen Team-only models) or moderation (OpenRouter), and 402 a
-    // spent Token Plan quota (lib/engine/route-fetch.ts).
+    // Other providers: 403 can also mean the model is not in the user's plan, or moderation (OpenRouter), and 402 a
+    // spent balance (lib/engine/route-fetch.ts).
     const name = PROVIDERS[provider].label;
     if (s === 401) return { text: `${name} rejected your key.`, action: `Check or re-enter your ${PROVIDERS[provider].short} key, then Resume.` };
     if (s === 403) {
@@ -364,6 +364,9 @@ export class SessionController {
   /** OpenRouter models this extension supports (loadOpenRouterModels); empty until loaded. */
   private openRouter: ModelOption[] = [];
   private openRouterLoad: Promise<boolean> | null = null;
+  /** Each OpenCode provider's supported models, filled by loadOpencodeModels; empty until loaded. */
+  private readonly opencode = new Map<'opencode' | 'opencode-go', ModelOption[]>();
+  private opencodeLoad: Promise<boolean> | null = null;
   private readonly history: LifecycleInput[] = [];
   private readonly chains = new Map<number, Promise<void>>();
   private readonly pendingActivity = new Map<string, ActivityEntry>();
@@ -666,8 +669,16 @@ export class SessionController {
     if (this.envError) throw new Error(this.envError);
     if (!isValidModelId(modelId)) throw new Error('Choose a valid model ID (provider/model).');
     const provider = providerOf(modelId);
-    // OpenRouter and Qwen: only models that take images and text and call tools (spec §7.2).
-    if (provider === 'qwen' && !QWEN_MODELS.some((m) => m.id === modelId)) throw new Error('Choose one of the listed Qwen models.');
+    // Other providers: only models that take images and text and call tools (spec §7.2).
+    if (isOpencode(provider)) {
+      const models = await this.opencodeList(provider);
+      if (!models) throw new Error(`Couldn’t load ${PROVIDERS[provider].label}’s model list. Check your connection, then try again.`);
+      if (!models.some((m) => m.id === modelId)) {
+        throw new Error(
+          `That ${PROVIDERS[provider].short} model isn’t available here: only models that accept images and text, support tools, and speak chat completions. Choose another, or start a new session with one.`,
+        );
+      }
+    }
     if (provider === 'openrouter' && !this.openRouter.some((m) => m.id === modelId)) {
       // Empty after a worker restart, or the model is new: reload before deciding.
       if (!(await this.loadOpenRouterModels())) throw new Error('Couldn’t load OpenRouter’s model list. Check your connection, then try again.');
@@ -879,7 +890,11 @@ export class SessionController {
 
   private async listModels(provider: ProviderId): Promise<{ models: ModelOption[]; lastModelId: string | null }> {
     const lastModelId = (await prefs.get()).lastModelId;
-    if (provider === 'qwen') return { models: QWEN_MODELS, lastModelId };
+    if (isOpencode(provider)) {
+      const models = (await this.opencodeList(provider)) ?? [];
+      this.markAll();
+      return { models, lastModelId };
+    }
     if (provider === 'openrouter') {
       await this.loadOpenRouterModels();
       this.markAll();
@@ -898,6 +913,40 @@ export class SessionController {
       }
     }
     return { models: [...CURATED_MODELS, ...suggested], lastModelId };
+  }
+
+  /** OpenCode Console's models for one of its plans, or null when the catalog could not be loaded (spec §7.2). */
+  private async opencodeList(provider: 'opencode' | 'opencode-go'): Promise<ModelOption[] | null> {
+    const cached = this.opencode.get(provider);
+    if (cached) return cached;
+    await this.loadOpencodeModels();
+    return this.opencode.get(provider) ?? null;
+  }
+
+  /**
+   * Console's catalog is public (no key) and fetched once per worker; both plans filter it the same way.
+   */
+  private async loadOpencodeModels(): Promise<boolean> {
+    this.opencodeLoad ??= (async () => {
+      try {
+        const send = createGatewayFetch({ origin: PROVIDERS.opencode.origin });
+        const response = await send(OPENCODE_MODELS_URL, { method: 'GET' });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const catalog = await response.json();
+        for (const provider of ['opencode', 'opencode-go'] as const) {
+          const models = opencodeModels(catalog, provider);
+          if (models.length) this.opencode.set(provider, models);
+        }
+        diag('models.opencode', { count: this.opencode.get('opencode')?.length ?? 0 });
+        return this.opencode.size > 0;
+      } catch (e) {
+        diag('models.list_failed', { provider: 'opencode', error: errName(e) });
+        return false;
+      } finally {
+        this.opencodeLoad = null; // a failure can be retried; a success is kept in this.opencode
+      }
+    })();
+    return this.opencodeLoad;
   }
 
   /**
@@ -1113,14 +1162,16 @@ export class SessionController {
     return target;
   }
 
-  /** The session's model, with OpenRouter's capability data when known. */
+  /** The session's model, with OpenRouter's and OpenCode's capability data when known. */
   private model(id: string): ModelOption {
-    return modelOption(id, this.openRouter);
+    const provider = providerOf(id);
+    return modelOption(id, provider === 'openrouter' ? this.openRouter : isOpencode(provider) ? (this.opencode.get(provider) ?? []) : []);
   }
 
   /**
    * The engine's transport for this session's provider: only that provider's origin is reachable (spec §13), and for
-   * OpenRouter and Qwen, fx's Gateway calls are translated to their chat completions API (lib/engine/route-fetch.ts).
+   * OpenRouter and OpenCode, fx's Gateway calls are translated to their chat completions API
+   * (lib/engine/route-fetch.ts).
    */
   private modelFetch(s: SessionRecord, run: Run): typeof fetch {
     const provider = providerOf(s.modelId);
@@ -1147,8 +1198,10 @@ export class SessionController {
               catalogId: s.modelId,
               contextWindow: m.contextWindow,
               maxOutput: m.maxOutput,
-              dialect: provider,
+              dialect: provider === 'openrouter' ? 'openrouter' : 'opencode',
               extraHeaders: provider === 'openrouter' ? { 'X-OpenRouter-Title': 'Gentic Browser AI' } : undefined,
+              // Console routes a conversation by this id and reuses its prompt cache; Go requires it.
+              sessionHeader: isOpencode(provider) ? 'x-opencode-session' : undefined,
             },
             transport,
           );
@@ -2096,7 +2149,7 @@ export class SessionController {
       .slice(0, EARLIER_SHOWN)
       .map((e) => ({ sessionId: e.sessionId, title: e.tabTitle, url: e.tabUrl, task: clip(e.task ?? '', 300), status: e.status, updatedAt: e.updatedAt }));
     const other = this.activeSession();
-    const known = [...CURATED_MODELS, ...QWEN_MODELS, ...this.openRouter];
+    const known = [...CURATED_MODELS, ...this.openRouter, ...(this.opencode.get('opencode') ?? []), ...(this.opencode.get('opencode-go') ?? [])];
     const custom = s?.modelId && !known.some((m) => m.id === s.modelId) ? [this.model(s.modelId)] : [];
     return {
       tabId,

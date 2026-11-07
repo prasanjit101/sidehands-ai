@@ -1,5 +1,5 @@
-// Model-provider credential vault (spec §13.1, §6.5): one key per provider (AI Gateway, OpenRouter, Qwen), each with
-// its own session copy, ciphertext, and unlock backoff. Service worker only.
+// Model-provider credential vault (spec §13.1, §6.5): one key per provider (AI Gateway, OpenRouter, OpenCode Console,
+// OpenCode Go), each with its own session copy, ciphertext, and unlock backoff. Service worker only.
 //
 // - Session copy: worker memory + chrome.storage.session (trusted contexts only). Gone after a
 //   browser restart; survives a worker restart.

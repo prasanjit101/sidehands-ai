@@ -227,35 +227,35 @@ test('invalid keys and weak passphrases are rejected without storing anything', 
 
 test('each provider has its own key, ciphertext, and lock state; the Gateway keeps its original storage names', async () => {
   const OR_KEY = 'sk-or-v1-0123456789abcdef';
-  const QWEN_KEY = 'sk-sp-0123456789abcdef';
+  const CONSOLE_KEY = 'oc_sk_0123456789abcdef';
   await mod.vault.setKey(KEY);
   await mod.keyVault('openrouter').setKey(OR_KEY, { passphrase: PASS });
-  await mod.keyVault('qwen').setKey(QWEN_KEY);
+  await mod.keyVault('opencode-go').setKey(CONSOLE_KEY);
   expect(await mod.keyVault('gateway').getKey()).toBe(KEY);
   expect(await mod.keyVault('openrouter').getKey()).toBe(OR_KEY);
-  expect(await mod.keyVault('qwen').getKey()).toBe(QWEN_KEY);
+  expect(await mod.keyVault('opencode-go').getKey()).toBe(CONSOLE_KEY);
   // Existing installs keep their Gateway key: same storage names as before providers existed.
   expect(await fakeBrowser.storage.session.get('gatewayKey')).toEqual({ gatewayKey: KEY });
 
   // A browser restart: session copies gone; only OpenRouter's was remembered, and it unlocks on its own.
   mod = await restartBrowser();
-  expect([await mod.vault.state(), await mod.keyVault('openrouter').state(), await mod.keyVault('qwen').state()]).toEqual(['not_set', 'locked', 'not_set']);
+  expect([await mod.vault.state(), await mod.keyVault('openrouter').state(), await mod.keyVault('opencode-go').state()]).toEqual(['not_set', 'locked', 'not_set']);
   expect(await mod.keyVault('openrouter').unlock(PASS)).toEqual({ ok: true });
   expect(await mod.keyVault('openrouter').getKey()).toBe(OR_KEY);
   expect(await mod.vault.getKey()).toBeNull();
 
   // Forgetting one provider's key leaves the others.
-  await mod.keyVault('qwen').setKey(QWEN_KEY);
+  await mod.keyVault('opencode-go').setKey(CONSOLE_KEY);
   await mod.keyVault('openrouter').forget();
   expect(await mod.keyVault('openrouter').state()).toBe('not_set');
-  expect(await mod.keyVault('qwen').getKey()).toBe(QWEN_KEY);
+  expect(await mod.keyVault('opencode-go').getKey()).toBe(CONSOLE_KEY);
   expect(await everythingIn('local')).not.toContain('openrouterKeyEncrypted');
 });
 
 test('a wrong passphrase for one provider does not count against another', async () => {
   await mod.keyVault('openrouter').setKey('sk-or-v1-abc', { passphrase: PASS });
-  await mod.keyVault('qwen').setKey('sk-sp-abc', { passphrase: PASS });
+  await mod.keyVault('opencode-go').setKey('oc_sk_abc', { passphrase: PASS });
   mod = await restartBrowser();
   for (let i = 0; i < 5; i++) await mod.keyVault('openrouter').unlock('wrong passphrase');
-  expect(await mod.keyVault('qwen').unlock(PASS)).toEqual({ ok: true });
+  expect(await mod.keyVault('opencode-go').unlock(PASS)).toEqual({ ok: true });
 });

@@ -38,7 +38,8 @@ Snapshot taken 2026-10-12, around 22:45. Re-run everything before release.
   - **e2e on Microsoft Edge 155.0.4283.45, headless, both projects:** 47 passed, 8 skipped (the four `@webmcp`
     journeys in `default`, plus J14, J14b, J14c and P3, which assume Chrome's side panel).
   - Details: [edge-support.md](edge-support.md).
-- **OpenRouter and Qwen Token Plan, 2026-10-13:** unit tests 636 of 636; compile and build clean.
+- **OpenRouter and OpenCode Console, 2026-11-08:** unit tests 651 of 651; compile and build clean; the e2e journeys pass,
+  J29 and J29b included. Qwen Cloud Token Plan was removed in the same change.
   - **e2e on Chromium 156, both projects:** 53 passed, 5 skipped (as above).
   - **e2e on Edge 155, both projects:** 50 passed, 8 skipped (as above).
   - The live provider check (`pnpm test:live`) has not been run: it needs your keys.
@@ -57,7 +58,7 @@ Snapshot taken 2026-10-12, around 22:45. Re-run everything before release.
     plus the full run above. J24 now prints each outcome's summary on failure; the cause is still unknown.
   - Edge 155.0.4283.62: the side-panel journeys J10, J14e, J15, J26 pass (the full Edge suite was not re-run).
 - **Not run:** `HEADED=1` for the whole suite (side-panel journeys ran headed on Edge), branded Chrome, and a real
-  Gateway, OpenRouter, or Qwen API.
+  Gateway, OpenRouter, or OpenCode API.
 
 ## Evidence key
 
@@ -121,7 +122,7 @@ Snapshot taken 2026-10-12, around 22:45. Re-run everything before release.
 | A48 | Remember key with a passphrase, restart browser, inspect profile storage | Only ciphertext, salt, IV, and iteration count are stored; a wrong passphrase fails without revealing anything; the right one unlocks. | met | J9; `vault`: "remembered key: storage.local holds only ciphertext, salt, IV, iteration count (A48, A19)", "wrong passphrase, tampering, and malformed blobs all fail with the same generic error", "free retries, then growing delays…" | The restart is simulated (Lock in J9, a cleared `storage.session` in unit tests). After a wrong passphrase, `storage.local` also holds a failure counter, which is not secret. |
 | A49 | User cancels Chrome's debugging infobar during a run | The run stops; no further actions are dispatched. | met | `controller-attention`: "cancelling Chrome's debugging bar stops the run, and nothing more is dispatched"; `driver`: "cancelling the infobar signals detached, stops sends, and ignores later events" | The tests inject the `canceled_by_user` detach. Pressing the real bar's Cancel is a manual check. |
 | A50 | Back, forward, reload, hover, and key presses on background A | They act on A only; B's focus, input, and scroll are unaffected. | met | J18 (hover, back, forward, reload), J1 (keys, scroll), P5 | |
-| A51 | A task runs with an OpenRouter or Qwen Token Plan model | Only image-and-text, tool-capable models are offered or accepted; requests go only to that provider with its key; screenshots reach the model as images; provider errors are named correctly. | needs manual check | J27, J28, J28b; `fx-engine` › "through a provider route" (real WASM core); `openai-chat`, `route-fetch`, `gateway-fetch` (origin per provider), `vault` (keys per provider), `models` (filter), `controller-attention` › "model providers" | Everything runs against captured fx traffic and scripted providers. The live APIs have not been called: run `pnpm test:live` with a key ([providers.md](providers.md)). |
+| A51 | A task runs with an OpenRouter or OpenCode model | Only image-and-text, tool-capable models are offered or accepted; requests go only to that provider with its key; screenshots reach the model as images; provider errors are named correctly. | needs manual check | J27, J29, J29b; `fx-engine` › "through a provider route" (real WASM core); `openai-chat`, `route-fetch` (translation, session header), `gateway-fetch` (origin per provider), `vault` (keys per provider), `models` (both filters), `controller-attention` › "model providers" | Everything runs against captured fx traffic and scripted providers. The live APIs have not been called: run `pnpm test:live` with a key ([providers.md](providers.md)). |
 
 ## Phase 0 compatibility summary (spec §17)
 
@@ -214,9 +215,9 @@ Run these on branded Chrome 142 and on current stable, with the unpacked build (
 15. **Microsoft Edge.** Run the six checks in [edge-support.md](edge-support.md#manual-checks-on-edge): Edge's sidebar
     close button (expect the pause card), a second tab's toolbar click (expect the notice and its hand-over), a task tab
     closed while its sidebar is hidden, the bar's Cancel, sleeping tabs, and enhanced security mode.
-16. **OpenRouter and Qwen Token Plan against the live APIs** (A51). Run `pnpm test:live` with `OPENROUTER_API_KEY`
-    and/or `QWEN_TOKEN_PLAN_KEY`. Then run one real task per provider in the browser, with a screenshot (`capture_page`),
-    and one with an exhausted or revoked key. The open questions are listed in
+16. **OpenRouter and OpenCode against the live APIs** (A51). Run `pnpm test:live` with `OPENROUTER_API_KEY` and/or
+    `OPENCODE_API_KEY` (`OPENCODE_GO=1` for the Go endpoint). Then run one real task per provider in the browser, with a
+    screenshot (`capture_page`), and one with an exhausted or revoked key. The open questions are listed in
     [providers.md](providers.md#not-verified-needs-real-keys).
 
 ## Open risks and trade-offs

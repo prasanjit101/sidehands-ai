@@ -1,15 +1,15 @@
-# Model providers: OpenRouter and the Qwen Cloud Token Plan
+# Model providers: OpenRouter and OpenCode Console
 
 Spec §7.2.1, §13, §13.1, and acceptance criterion A51. The AI Gateway route is unchanged ([engine.md](engine.md)).
-This doc covers the two other routes: what each sends, how the translation works, what was measured, and what still
-needs a real key.
+This doc covers the other routes: what each sends, how the translation works, what was measured, and what still needs a
+real key.
 
 ## Why a translation layer
 
 libfx 0.0.13 speaks only the AI Gateway protocol. `AgentOptions` has no provider or base-URL option; fx's OpenRouter
 support is a CLI feature (docs: https://fx.sh/docs/lib/api.md, …/configure-fx/custom-model-connections.md). It does let
 the host supply `fetch`. The extension already supplies one (the destination-restricted transport), so for an
-OpenRouter or Qwen session that fetch answers fx's Gateway calls itself.
+OpenRouter or OpenCode session that fetch answers fx's Gateway calls itself.
 
 What fx sends was captured from the real WASM core in this repo:
 
@@ -20,7 +20,7 @@ What fx sends was captured from the real WASM core in this repo:
 
 Other facts measured on the WASM core:
 
-- fx accepts any model ID string, including our `openrouter:`/`qwen:` prefixes.
+- fx accepts any model ID string, including our `openrouter:`/`opencode:`/`opencode-go:` prefixes.
 - Tool-result images go to the model in a separate user message ("Attached image(s) from the tool result."), which
   suits chat completions: a `tool` message can carry only text.
 - fx keeps `reasoning` parts in the history. Provider metadata from `reasoning-start`/`-delta`/`-end` comes back as the
@@ -32,9 +32,9 @@ Other facts measured on the WASM core:
 
 | File | Role |
 | --- | --- |
-| `lib/agent/models.ts` | `PROVIDERS` (labels, key hints, origins), `CHAT_URLS`, `QWEN_MODELS`, `openRouterModels()` (the filter), `providerOf()`/`providerModelId()`, and `isValidModelId()` per provider |
+| `lib/agent/models.ts` | `PROVIDERS` (labels, key hints, origins), `CHAT_URLS`, `QWEN_MODELS`, `openRouterModels()`/`opencodeModels()` (the filters), `providerOf()`/`providerModelId()`, and `isValidModelId()` per provider |
 | `lib/engine/openai-chat.ts` | Pure translation. `toChatRequest(call, model, dialect)` maps v4 call options to a chat completions body. `toStreamParts()` maps chat chunks to Gateway stream parts, with `sseEvents`/`partsToSse` for the SSE framing. |
-| `lib/engine/route-fetch.ts` | `createRouteFetch(route, send)`: answers the catalog GET, translates the model POST, maps provider errors (`providerStatus`), and passes everything else to `send` |
+| `lib/engine/route-fetch.ts` | `createRouteFetch(route, send)`: answers the catalog GET, translates the model POST, forwards a per-conversation session id where the provider wants one (`sessionHeader`), maps provider errors (`providerStatus`), and passes everything else to `send` |
 | `lib/engine/gateway-fetch.ts` | The restricted transport, now with `origin`: exactly one provider origin per conversation |
 | `lib/credentials/vault.ts` | `keyVault(provider)`: one independent key, ciphertext, and backoff per provider (`vault` is the Gateway's) |
 | `lib/session/controller.ts` | `preflight` (supported model + key), `modelFetch` (transport per session), `loadOpenRouterModels`, per-provider credential commands and `credentials` in `PanelState` |
@@ -52,9 +52,10 @@ Other facts measured on the WASM core:
   stringified; `execution-denied` becomes a sentence. Images in a `content` result follow as a user message.
 - `tools` → `{type:'function', function:{name, description, parameters}}`. `toolChoice` auto/none/required/tool maps
   directly. `maxOutputTokens` → `max_tokens`; temperature, topP, seed, penalties, and stop pass through.
-- **Dialect** (`'openrouter' | 'qwen'`):
-  - **Qwen** gets `stream_options: {include_usage: true}`, which it needs for usage. Earlier reasoning goes back as
-    `reasoning_content` on the assistant message: Qwen 3.8's `preserve_thinking` default expects it.
+- **Dialect** (`'openrouter' | 'opencode'`):
+  - **OpenCode** gets `stream_options: {include_usage: true}`, which it needs for usage. Earlier reasoning goes back as
+    `reasoning_content` on the assistant message: the field Console's chat completions models declare
+    (`compatibility.reasoning_field` in its catalog).
   - **OpenRouter** gets no `stream_options` (deprecated there; usage always streams). Earlier reasoning goes back as
     `reasoning_details`, collected from the reasoning parts' `providerOptions.openrouter`, deduplicated, with `reasoning.text`
     entries of format `anthropic-claude-v1`/`google-gemini-v1` that lack a signature dropped (as OpenRouter's own AI SDK
@@ -65,7 +66,7 @@ Other facts measured on the WASM core:
 ### Response mapping (`toStreamParts`)
 
 - `stream-start` first. `delta.content` → `text-start`/`-delta`/`-end`.
-- `delta.reasoning_content` (Qwen) or `delta.reasoning` → reasoning parts. With `delta.reasoning_details` (OpenRouter)
+- `delta.reasoning_content` (OpenCode) or `delta.reasoning` → reasoning parts. With `delta.reasoning_details` (OpenRouter)
   the details' text and summary are the reasoning (no doubling with `reasoning`). The details are merged like OpenRouter's
   provider does (consecutive text or summary entries concatenated, the first signature and format kept) and attached
   to `reasoning-end` as `providerMetadata.openrouter.reasoning_details`, so fx stores them on the reasoning part.
@@ -97,14 +98,14 @@ Other facts measured on the WASM core:
   key are never echoed.
 - An error event that arrives **first** in a 200 stream is answered as an HTTP error with its `code` (or 502), instead
   of a stream fx would retry three times.
-- `providerStatus` corrections: `insufficient_quota`/`insufficient_credits`, or "quota … exhausted", → **402**. Qwen
-  sends 429 for an exhausted Token Plan; retrying cannot help, so it reads as out of credits. Over-long prompt messages
-  ("maximum context length", "Range of input length", …) with 400 → **413**, which lets fx compact and retry.
+- `providerStatus` corrections: `insufficient_quota`/`insufficient_credits`, or "quota … exhausted", → **402** (some
+  providers send 429 for an exhausted balance; retrying cannot help, so it reads as out of credits). Over-long prompt
+  messages ("maximum context length", "Range of input length", …) with 400 → **413**, which lets fx compact and retry.
 - Messages name the provider:
   - `lib/engine/fx.ts` takes `providerLabel` ("OpenRouter reports insufficient credits (HTTP 402).").
   - The controller's `failureFor(e, provider)` keeps the Gateway's original wording. For the others it says "OpenRouter
     rejected your key." (401), "… refused this request: the model may not be in your plan, or the content was flagged."
-    (403: Qwen's Team-only models, OpenRouter moderation), and "Your Qwen Cloud Token Plan account is out of credits or
+    (403: an OpenCode model your plan lacks, OpenRouter moderation), and "Your <provider> account is out of credits or
     quota." (402).
 
 ### The model catalog fx reads
@@ -115,8 +116,6 @@ Other facts measured on the WASM core:
 
 - **OpenRouter:** `context_length` from its list, and `top_provider.max_completion_tokens` capped at 16,384. OpenRouter
   reserves credit for `max_tokens`, so a model's full maximum (often 64k–128k) would give a small balance a 402.
-- **Qwen:** 1,000,000 and 32,768. 32,768 is the documented `max_tokens` cap while thinking is on, which these models
-  default to.
 
 ## Which models
 
@@ -127,33 +126,58 @@ Other facts measured on the WASM core:
   reloaded on demand (preflight reloads it if a worker restart emptied it). A start with an OpenRouter model not in the
   list is refused. If the list can't be loaded, the refusal says so ("Couldn't load OpenRouter's model list…") instead
   of blaming the model.
-- **Qwen Token Plan:** fixed list (no models endpoint works with Token Plan keys), from the Personal plan list on
-  docs.qwencloud.com, 2026-10-12: `qwen3.8-max`, `qwen3.8-flash`, `qwen3.7-plus`, `qwen3.6-flash`. Left out:
-  - `qwen3.7-max`: text only;
-  - `deepseek-v4.1-flash`: vision unconfirmed;
-  - Team-only models: a Personal key gets 403.
-
-  A start with another `qwen:` ID is refused.
-- Both are marked untested in the picker: no real-API acceptance run yet (A22, A51). Custom IDs stay Gateway-only.
+- **OpenCode Console:** `GET https://opencode.ai/inference/v1/models`, which needs no key. The filter keeps entries whose
+  `modalities.input` include text and an `image/*` type, whose `modalities.output` include text, whose
+  `capabilities.tools.supported` is true, and that list `chat-completions` under `api`. Two exclusions are deliberate:
+  - Entries whose native API is `responses`, `messages`, or `generate-content` are dropped. Console documents
+    translating between its API families, but its inference page also says each model is served by one family; until a
+    live check settles that, this extension sends only what a model speaks natively.
+  - Free-tier entries (`cost.text.output.price === 0`) are dropped: Console answers other clients with 403 for them,
+    Go included.
+  The catalog is fetched once per worker and shared by both plans; `limit.context` and `limit.output` become the
+  catalog's `context_window`/`max_tokens`, with output capped at 32,768 (a browser step needs far less).
+- A start with a model of either provider that is not in its list is refused; if the list could not be loaded, the
+  refusal says so ("Couldn’t load …'s model list…") instead of blaming the model.
+- OpenRouter and OpenCode models are all marked untested in the picker: no real-API acceptance run yet (A22, A51).
+  Custom IDs stay Gateway-only.
 
 ## Keys and network (spec §13, §13.1)
 
 - One key per provider (`keyVault(provider)`), each session-only by default or passphrase-encrypted, with its own
   unlock backoff. The Gateway keeps its original storage names (`gatewayKey`, `gatewayKeyEncrypted`,
-  `gatewayKeyUnlockFailures`), so existing users keep their key. The others are `openrouterKey…` and `qwenKey…`.
+  `gatewayKeyUnlockFailures`), so existing users keep their key. The others are `openrouterKey…`, `opencodeKey…`, and
+  `opencode-goKey…`.
 - Each conversation's transport allows exactly one origin: the session provider's. An OpenRouter conversation cannot
-  reach the Gateway or Qwen, and the reverse holds too. fx's Gateway URLs are answered by the route layer before the
+  reach the Gateway or OpenCode, and the reverse holds too. fx's Gateway URLs are answered by the route layer before the
   transport. Redirects are refused and cookies omitted, as before.
-- Manifest: `host_permissions` and `connect-src` now list `https://openrouter.ai` and
-  `https://token-plan.maas.qwencloudapi.com` beside the Gateway.
-- **CORS:** Qwen sends no `Access-Control-Allow-*` headers. OpenRouter allows `*`. The service worker's fetch to a
-  host-permitted origin is not subject to CORS, so both work from the worker; neither would from a web page.
+- Manifest: `host_permissions` and `connect-src` now list `https://openrouter.ai` and `https://opencode.ai` beside the
+  Gateway.
+- OpenCode's two plans are separate providers (`opencode`, `opencode-go`) because one key is billed differently at each
+  base URL: credits at `/inference`, plan usage at `/inference/go`. They share one origin and one catalog, so the
+  transport's origin allowlist cannot tell them apart — which is fine, since both take the same Console key.
+- **CORS:** OpenRouter allows `*`. Whatever a provider sends, the service worker's fetch to a host-permitted origin is
+  not subject to CORS, so it works from the worker; it would not from a web page.
 
-## Qwen Token Plan terms
+## OpenCode Console and Go
 
-The Personal plan is "limited to interactive use within programming and agent tools … must not be used for automation
-scripts, custom application backends, or any non-interactive batch call scenarios", with a risk of key suspension.
-A user-driven sidebar agent is not named either way. The key setup states the limit; the risk is on the user's key.
+Two providers, one vendor and one key format (`oc_sk_…` from the Console's **Account → Personal API keys**):
+
+| Provider | Chat URL | Billed |
+| --- | --- | --- |
+| `opencode:` | `https://opencode.ai/inference/openai/v1/chat/completions` | Workspace credits, per request |
+| `opencode-go:` | `https://opencode.ai/inference/go/openai/v1/chat/completions` | The Go/Go Plus/Go Teams monthly allowance |
+
+- Both use the `opencode` dialect (plain chat completions, `stream_options.include_usage`, reasoning back as
+  `reasoning_content`).
+- Every request carries `x-opencode-session`, taken from fx's own `x-session-id`, so one conversation keeps one id across
+  its requests. Console routes by it and reuses its prompt cache; Go requires it.
+- There is no Go-specific catalog, so both plans filter the same list. A model the plan does not include comes back 403,
+  which the controller already reports as "the model may not be in your plan".
+- Console reports what each request cost beside the usual usage (`usage.cost`), which the translation ignores: the
+  sidebar's own accounting is model requests, not dollars.
+- Go is meant for coding-agent traffic and its docs say traffic is monitored for abuse; the key setup says so.
+- Nothing here is verified against the live API: tool-call streaming, images, and reasoning frames are taken from
+  Console's documentation and catalog.
 
 ## Tests
 
@@ -161,24 +185,31 @@ A user-driven sidebar agent is not named either way. The key setup states the li
 | --- | --- |
 | `openai-chat.test.ts` (22) | Request mapping on the real captured fx body: tools, results, images, choices, refusals, reasoning-only turns. Stream assembly: fragmented parallel tool calls, deltas without an index, a reused index, unique fallback ids, usage after finish, reasoning in both dialects, the `reasoning_details` merge and passback, errors, truncation. SSE framing: CR line ends, `[DONE]` with the connection left open. |
 | `route-fetch.test.ts` (10) | The catalog answer; the exact request the provider gets (key forwarded, fx's headers not); error status, clipping, and the 16 KiB read limit; first-event errors; cancelling while the provider is silent aborts the request; a pause by fx between reads never times out (regression); refusals that never reach the provider; quota and context status mapping |
-| `fx-engine.test.ts` › "through a provider route" (2) | The real WASM core runs a tool turn on a fake OpenRouter: the screenshot arrives as `image_url`, and nothing but OpenRouter is contacted. A Qwen quota error surfaces as 402 named for Qwen, without the key. |
-| `gateway-fetch.test.ts` | An OpenRouter or Qwen transport reaches only its own origin: not the Gateway, not the other provider, not lookalikes |
+| `fx-engine.test.ts` › "through a provider route" (2) | The real WASM core runs a tool turn on a fake OpenRouter: the screenshot arrives as `image_url`, and nothing but OpenRouter is contacted. An OpenCode quota error surfaces as 402 named for OpenCode, without the key. |
+| `gateway-fetch.test.ts` | An OpenRouter or OpenCode transport reaches only its own origin: not the Gateway, not the other provider, not lookalikes |
 | `vault.test.ts` | Keys per provider are independent across restarts, Forget, and backoff; the Gateway's storage names are unchanged |
-| `models.test.ts` | Provider ID validation (header and env injection refused), the OpenRouter filter, the Qwen list |
-| `controller-attention.test.ts` › "model providers" | A text-only OpenRouter model and an unlisted Qwen model are refused; a failed list load is reported as such; the list comes from openrouter.ai only; a session's model request goes to its provider with that provider's own key (each provider's fake key differs) |
+| `models.test.ts` | Provider ID validation (header and env injection refused), the OpenRouter filter |
+| `controller-attention.test.ts` › "model providers" | A text-only OpenRouter model is refused; a failed list load is reported as such; the list comes from openrouter.ai only; a session's model request goes to its provider with that provider's own key (each provider's fake key differs) |
 | `sidepanel-ui.test.ts` | A remembered OpenRouter model no longer offered is never sent (the shown, offered model is); a session's provider is its model's, with the picker locked |
-| J27, J28, J28b (e2e) | The real extension with the scripted stub speaking OpenAI chunks. OpenRouter: only the supported model is offered, A's form is filled, the screenshot reaches the model as an image, and every request goes to OpenRouter with a key. Qwen: the four models, the terms note, `stream_options`; a rejected key fails with a Qwen message and contacts nothing else. |
+| `models.test.ts` › `opencodeModels` | The catalog filter keeps chat-completions natives that take images and tools, drops text-only, tool-less, translated-family, free-tier, and malformed entries, caps the output, and prefixes each plan's IDs |
+| `openai-chat.test.ts` › dialects | The OpenCode dialect asks for usage and sends reasoning back as `reasoning_content` |
+| `route-fetch.test.ts` › session header | fx's `x-session-id` becomes `x-opencode-session`, and only for routes that ask for it |
+| `controller-attention.test.ts` › model providers | An unlisted or text-only OpenCode model is refused; the catalog comes from opencode.ai only; a Console request carries the Console key and the session id; Go uses the Go endpoint with the Go key; a failed catalog load is reported as such |
+| J27, J29, J29b (e2e) | The real extension with the scripted stub speaking OpenAI chunks. OpenRouter: only the supported model is offered, A's form is filled, the screenshot reaches the model as an image, and every request goes to OpenRouter with a key. OpenCode: only the chat-completions model is offered, the screenshot arrives as an image, every request carries one `x-opencode-session`, and Go uses the Go endpoint. |
 
 ## Not verified (needs real keys)
 
 - **The live APIs.** Tool calls, reasoning frames, and mid-stream errors were taken from the docs and OpenRouter's own
   provider source. Nothing has been checked against a live response.
-- **Qwen parameter support.** Whether Qwen honours `max_tokens` with thinking on: its docs disagree on
-  `max_completion_tokens` support in compatible mode.
-- **Repeated identical tool calls.** Qwen's "Repetitive tool calls detected" (400) when an agent repeats one; it would
-  fail the turn as a 400.
-- **Image limits.** Screenshot size: Qwen's per-data-URI limit is documented as 10 MB in one place and 20 MB in
-  another, and OpenRouter documents none.
+- **OpenCode's catalog shape.** `opencodeModels()` reads `modalities`, `capabilities.tools`, `limit`, `api`, and
+  `cost` from `https://opencode.ai/inference/v1/models` as observed on 2026-11-08: 81 entries, 26 declaring chat
+  completions, 9 of those paid and image- and tool-capable. A schema change would empty the list rather than break a run:
+  the picker would say the list is unavailable.
+- **Console's translated families.** Claude, GPT, Gemini, Grok, and Qwen3.8 Flash are reachable from both plans but are
+  not offered, because they do not speak chat completions natively (see "Which models").
+  `x-opencode-session` for pay-as-you-go is optional in the docs and required for Go; it is always sent.
+- **Image limits.** Screenshot size: OpenRouter documents none, and Console's catalog says only which `image/*` types a
+  model takes.
 - **Rate-limit timing.** OpenRouter's `Retry-After`: the transport ignores it, as for the Gateway.
 
 A quick live check, with keys exported in your shell, is in [README.md](../../README.md#model-providers).
