@@ -4,6 +4,10 @@ import type { ToolOutcome } from '../shared/types';
 
 export type JsonSchema = Record<string, unknown>;
 
+/** A turn's prompt: a string, or text and image blocks (spec §6.3). Image data is canonical base64. */
+export type EnginePromptBlock = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
+export type EnginePrompt = string | EnginePromptBlock[];
+
 export interface EngineCapabilities {
   /** fx: yes. AI SDK: host must persist messages instead. */
   checkpoint: boolean;
@@ -53,7 +57,7 @@ export interface EngineTurn {
 }
 
 export interface EngineConversation {
-  startTurn(input: string, signal: AbortSignal): EngineTurn;
+  startTurn(input: EnginePrompt, signal: AbortSignal): EngineTurn;
   /** Present only when capabilities.checkpoint. Idle only. */
   checkpoint?(): Promise<Uint8Array>;
   close(): Promise<void>;

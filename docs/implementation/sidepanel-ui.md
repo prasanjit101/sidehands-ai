@@ -8,8 +8,11 @@ The tab-specific sidebar renders the worker's `PanelState` for exactly one tab a
 | --- | --- |
 | `entrypoints/sidepanel/index.html`, `main.tsx` | Entry point. Reads `?tabId=` and refuses to render a session without a valid one. Creates the `PanelClient` and mounts `App`. |
 | `entrypoints/sidepanel/client.ts` | `PanelClient` (Port, reply correlation, reconnect), `usePanel`, `useCommand`, `UncertainError`, `upsertActivity`, `downloadText`, `safeFilename`. |
-| `entrypoints/sidepanel/App.tsx` | Layout: header (tab identity, status, the `⋮` session menu), the tab bar (Chat, Data, History, Settings), the four panels, the composer (message, Stop, Resume, model picker). |
+| `entrypoints/sidepanel/App.tsx` | Layout: header (tab identity, status, the `⋮` session menu), the tab bar (Chat, Data, History, Settings), the four panels, the composer (message, attached files, Stop, Resume, slash commands, model picker). |
+| `entrypoints/sidepanel/commands.ts` | `SLASH_COMMANDS`, `parseSlash`, `filterCommands` and `completeCommand`: the composer's `/help`, `/new`, `/stop`, `/resume` as existing panel commands. Pure, no React. |
+| `entrypoints/sidepanel/files.ts` | `readAttachments` and `ATTACHMENT_ACCEPT`: turns picked `File`s into `Attachment`s (images as base64, text inlined), refusing unsupported types and enforcing the limits. Pure, no React. |
 | `entrypoints/sidepanel/Conversation.tsx` | Activity log, tool rows with script details, result, and the attention card (approvals, dialogs, information, manual steps). |
+| `entrypoints/sidepanel/Markdown.tsx` | Assistant and result text as sanitized markdown (`react-markdown` + `remark-gfm`), revealed and parsed to React elements. |
 | `entrypoints/sidepanel/Panels.tsx` | Datasets (preview, export, delete), task grants, page tools, the notifications toggle, debug view, `ConfirmButton`, `ErrorText`. |
 | `entrypoints/sidepanel/Credentials.tsx` | Key setup, unlock with countdown, Lock and Forget, privacy and limits notes. |
 | `entrypoints/sidepanel/reveal.ts` | Turns hidden and bidi characters in model- or page-supplied text into visible `⟨U+XXXX⟩` markers. |
@@ -25,6 +28,8 @@ The tab-specific sidebar renders the worker's `PanelState` for exactly one tab a
 | §3.4 Stop while active, Resume only for resumable states, Stop and close | `Composer` (`isActive`, `resumeMode` from `canResume`), `ActionsMenu` |
 | §3.5, §10 Attention cards fenced by `requestId` and generation | `AttentionCard` |
 | §3.6, A47 The message box stays usable during a run, and messages steer | `Composer` (`acceptsMessage`), with steering kept even while the key is locked |
+| §7.7 User attachments: images as image blocks, text files inlined, refused for a text-only model, never in steering or Resume | `files.ts`, `Composer` (`carryFiles`, `readAttachments`) |
+| §14 Markdown for agent text only, a short result (the model is asked for four lines) with collapsed evidence, slash commands as existing controls | `Markdown.tsx`, `Result`, `commands.ts` |
 | §9.5.3, A43, A45 The action-script card shows purpose, full source, args, effects, world, origin and frame, and highlights the page world | `ApprovalDetails` |
 | §9.5.5 Data preview with paged reads, row and partial counts, export started by the user | `Datasets`, `Preview`, `downloadText` |
 | §9.6, A39 "This page offers N tools", a note when WebMCP is unavailable, untrusted page descriptions | `PageTools`, `ApprovalDetails` (webmcp) |
@@ -77,10 +82,11 @@ Malformed events and events from a superseded Port are ignored.
 
 | Control | Command |
 | --- | --- |
-| Start (fresh session) | `start` |
-| Composer with a task (steer or follow-up) | `message` with the rendered `generation` |
+| Start (fresh session) | `start`, with `attachments` when the box holds files |
+| Composer with a task (steer or follow-up) | `message` with the rendered `generation`, and `attachments` on a follow-up |
 | Composer after Stop, a failure or an interruption | `resume` with the rendered `generation`, and the typed line as `text` when there is one |
 | Composer Stop button | `stop` with the rendered `generation` (spec §8.3: a lagging view's command is refused) |
+| Composer `/new`, `/stop`, `/resume` | The same `new_session`, `stop` and `resume` a control sends (`parseSlash`), never a `message` |
 | `⋮` session menu | `close`, `new_session` with the rendered `generation` |
 | Stop that task (other tab) | `stop` with the other session's id and generation (`otherRunning.generation`) |
 | Attention card | `respond` with `generation = req.fence.generation`, and `text` only for `provide_info` or prompt-dialog accept |
@@ -131,6 +137,8 @@ ARIA tabs pattern: arrows, Home and End move selection, and Enter/Space activate
 request arrived is the one automatic move (`pendingAttention.requestId` → Chat), so an answer is never left in a hidden
 panel.
 
+**Conversation.** Assistant messages and the result render as markdown (`Markdown.tsx`: `react-markdown` with `remark-gfm`), after `reveal()` so hidden characters still show as `⟨U+…⟩`. Raw HTML in model output is never parsed — there is no `rehype-raw` and no `dangerouslySetInnerHTML` — so a `<script>` in the text stays text; links keep react-markdown's default URL sanitization and open in a new tab with `rel="noopener noreferrer"`. The result card shows the model's short summary (the prompt asks for at most four lines) as markdown, and its supporting evidence inside a collapsed `details.evidence` (summary "Evidence"). Everything else stays plain text in `.text`: user messages, status, errors, evidence, tool summaries, and the attention card's fields. A user entry that carried files shows them under the message as one muted line, `Attached: a.md, b.csv`, taken from the entry's `files` names.
+
 **Header.**
 - Status pill. The single live region (`aria-live="polite"`) announces status changes and the reason for an attention request.
 - `describe()` gives a short activity line.
@@ -152,9 +160,33 @@ with a fresh observation (spec §11.2), never a replay.
 
 Enter sends and Shift+Enter adds a newline. IME composition is respected. The text is cleared on submit. It is restored only when the command certainly did not take effect. Restoring after an uncertain failure would turn a task that was in fact started into a duplicate steering message (A03).
 
+**Slash commands.** Typing a message that starts with `/` can drive the box directly: `/help` (open the command menu), `/new` (new session on this tab), `/stop` (stop the running task) and `/resume` (continue a stopped or failed one). Each maps to a panel command a control already sends — `new_session`, `stop`, `resume` — so there is no separate protocol and no extra state: one table in `commands.ts` feeds both the menu and the parser, so a listed entry is always runnable. `parseSlash` is pure and returns null for every other message, so ordinary text is untouched. A command is handled before the `blocked` check, because `/help` and `/stop` must work in a box that would refuse a message; the send button still follows the message rules, so in a blocked box a command is run with Enter, and otherwise either the button or Enter works. `busy` still applies. `/stop` is fenced with the rendered `generation` and needs an active session (and says so when the task is already stopping), `/resume` follows `canResume(status, null)` so it can never skip a pending approval, and a command that can't run says why in the composer instead of sending anything. Command text is never sent as a message and never reaches the activity log. While the input is one word starting with `/`, the menu lists the commands whose name starts with what was typed — all of them for a bare `/` — above the textarea, inside the card; clicking an entry inserts its usage and returns focus to the box, Enter completes a unique prefix, and Escape clears it. In Resume mode the box is a guidance line sent to the agent, so the menu is hidden and nothing typed there is treated as a command.
+
 The composer is rendered when the key is set, while the session is active, or while the session can be resumed. This keeps
 steering available if the key is locked mid-run (A47), and keeps Resume reachable when a remembered key is still locked
 (it then fails with "Set or unlock your … key first.").
+
+**Attaching files.** The paperclip in the action row opens the file picker (a hidden `input type="file"` with `multiple`
+and `ATTACHMENT_ACCEPT`, clicked by the button). `readAttachments` reads what comes back, and the accepted files show as
+chips above the message, each with its own remove button. Two kinds are supported: the four image types the engine reads
+(PNG, JPEG, GIF, WebP), held as canonical base64 with no `data:` prefix, and text files, matched by `text/*` or by a known
+extension — JSON and YAML are not `text/*`, and a browser may leave `type` empty. A file with no MIME type and no known extension is refused even if its bytes are an image: the picker's `accept` list is the same set, so it would not normally be offered. An image's type is read from its bytes
+(the same signatures libfx checks), so a JPEG saved as `.png` is corrected and a file that is not an image at all is
+refused per file, instead of failing the whole turn later. Everything else, PDF included, is refused with "Only images
+and text files can be attached": the model reads image blocks and inlined text, so a binary format has no reader and
+nothing is guessed from the bytes. An empty file is refused too, because the worker requires non-empty attachment data
+and would refuse the whole command. The limits are `LIMITS.attachmentFilesMax`,
+`attachmentImageBytes`, `attachmentImagesBytes`, `attachmentTextChars`, `attachmentTextTotalChars` and
+`attachmentNameMax`, the same numbers
+the worker checks on the command, so an accepted file cannot make that command invalid; a count or total limit stops the
+rest of the selection with one message, and a per-file refusal is one message per file. Sizes are checked before the file
+is read, and a read that fails (the file moved or was deleted since it was picked) is one more per-file message, never a
+thrown error. The messages appear in the
+composer itself (muted, `role="status"`, never an alert) and clear on the next successful selection or when a chip is
+removed. An image is refused with "This model cannot read images…" when `modelOption(modelId, state.models).image` is
+false, which the sidebar knows before sending because a session's model is fixed (spec §7.2). The paperclip and the chips
+are hidden while steering and in Resume mode, whose command carries no files; the files travel with `start` or `message`
+and are cleared only once the command has succeeded, so a refused send keeps them beside the text.
 
 **Model picker.** The options are the curated models from the snapshot, falling back to `CURATED_MODELS`, plus "Custom model ID (untested)…". The value comes from the first of these that is set:
 
@@ -224,7 +256,7 @@ plus prefs (spec §13).
 ## Security and invariant notes
 
 - **Tab binding.** The tab comes only from `?tabId=`. The UI never reads the active tab, and never activates tabs, focuses windows, or uses the clipboard (spec §3.2).
-- **Untrusted text.** Every model or page string is rendered as React text, never as HTML (spec §13). `.text` uses `unicode-bidi: plaintext` so RTL text doesn't leak into the surrounding UI.
+- **Untrusted text.** Every model or page string is rendered as React text, or as markdown parsed to React elements for assistant and result text, never as HTML (spec §13). `.text` uses `unicode-bidi: plaintext` so RTL text doesn't leak into the surrounding UI; `.md p` and `.md li` carry the same rule, and `.md pre` keeps logical code order. Markdown images are rendered as their alt text, never as an `<img>`: an image URL in model output would otherwise fetch any host, outside the Gateway-only destination rule (spec §13). A link is rendered as a real link (`https`, `mailto` and the other safe schemes only) and opens only when the user clicks it.
 - **What you see is what runs** (spec §9.5.3: "the approval card's visible source is the control").
   - `reveal()` replaces these characters with `⟨U+XXXX⟩`:
     - every `\p{C}` character (control, format, surrogate, private-use, unassigned) except tab, LF, and the CR of a CRLF,
@@ -255,6 +287,7 @@ plus prefs (spec §13).
 ## Needs verification on real Chrome
 
 - Marker and bidi rendering: a Trojan-Source sample in an approval card shows logical order with `⟨U+202E⟩`, and nothing is hidden at a 360 px panel width.
+- Markdown in a 360 px panel: a wide GFM table scrolls sideways without clipped cells, and a long fenced block wraps instead of hiding a horizontal scroll box.
 - `<a download>` from the side panel saves the file without a downloads permission and without focusing another tab.
 - Keyboard order and focus: header, then the attention card, then the composer. Also check that `autoFocus` on Cancel in confirm steps doesn't steal focus from the page.
 - Screen readers announce only status changes and attention arrival, never streamed text.
@@ -265,8 +298,10 @@ plus prefs (spec §13).
 ## Tests
 
 ```sh
-pnpm exec vitest run tests/unit/panel-client.test.ts tests/unit/sidepanel-ui.test.ts
+pnpm exec vitest run tests/unit/commands.test.ts tests/unit/panel-client.test.ts tests/unit/sidepanel-ui.test.ts tests/unit/sidepanel-files.test.ts tests/unit/markdown.test.ts
 ```
+
+- `tests/unit/commands.test.ts` covers `parseSlash` and `filterCommands`, which turn a typed command into an existing panel command or a message for the user: non-slash text is not a command, a bare `/` and `/help` open the menu, `/new` carries this tab's ID, `/stop` is fenced with the rendered session and generation and refuses to run when nothing is active or the task is already stopping, `/resume` works for stopped, failed and interrupted but never for a running task or a pending approval, an unknown name points at `/help`, the name is case-insensitive, nothing is a command in Resume mode, and the menu filters by prefix and closes once the word is finished.
 
 - `tests/unit/panel-client.test.ts` covers the client:
   - tab-bound snapshots,
@@ -285,3 +320,5 @@ pnpm exec vitest run tests/unit/panel-client.test.ts tests/unit/sidepanel-ui.tes
   - The attention card renders after the activity log, and earlier sessions live on the History tab rather than in Settings.
   - The Settings section contains the "Notify me when a task needs me" checkbox, unchecked while the fake browser has no permission, so a broken render is caught without a permission prompt.
   - An empty model choice shows the custom-ID field.
+- `tests/unit/sidepanel-files.test.ts` covers what the sidebar makes of picked files, with real `File` objects: a markdown file becomes a text attachment with its text, an extension-only match still reads as text (empty type, `application/json`), a PNG becomes an image with canonical base64 and no `data:` prefix, `image/jpg` is stored as `image/jpeg`, the bytes decide the image type (PNG saved as `.jpg`, GIF, WebP, and a RIFF file that is not WebP), a non-image named `.png` and an empty or BOM-only file are refused, a PDF and an unsupported extension are refused with a message each, a file that cannot be read is a message rather than a thrown error, an image is refused for a text-only model while a text file is still accepted, the per-image and per-file text limits refuse cleanly, the count limit stops at `LIMITS.attachmentFilesMax` with one message, and already-attached files count toward the count, the text total and the images total.
+- `tests/unit/markdown.test.ts` checks markdown at the UI boundary: emphasis, inline code, a fenced block and a GFM table become elements, raw HTML stays text, an image URL is never fetched, `javascript:` and `data:` link targets are dropped while autolinks stay links, links open in a new tab, hidden characters are still marked, user text stays literal while agent text is rendered, and the result's evidence stays literal inside a collapsed `Evidence` section.

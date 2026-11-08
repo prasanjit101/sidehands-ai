@@ -34,6 +34,13 @@ Host tools: `inspect_page`, `navigate`, `navigate_history`, `click`, `hover`, `f
 `webmcp_call`, `capture_page` (image-capable runs only), `request_user_input`, `finish`. Plus up to 20 `page__<name>`
 tools (§9.6.3).
 
+`finish` ends the run with a status, a summary, and the evidence observed. Its contract asks the model for a compact
+result: the description bounds the summary to at most 4 short lines in total (a bullet counting as one line), outcome
+first, with no preamble, no restating the task, no headings, and no long page quotations; the supporting detail belongs
+in `evidence`, which the sidebar shows collapsed under the result and renders as plain text. The same bound is in the
+system instructions (`# Finishing`). `summary` gained a description; the required fields, `pattern`, and `maxLength` are
+unchanged.
+
 ## How it works
 
 ### Every call (`wrap`)
@@ -204,6 +211,8 @@ cross-origin `PAY` frame, and an event emitter). `click`, `fill`, `navigate`, `i
 
 - validation before the fence; a closed gate; journal ordering, including the second gate; redaction of fill values,
   secret args, and activity tokens
+- the `finish` contract: the tool description and the `summary` property both bound the summary to four short lines, and
+  the `evidence` property says it is plain text (the sidebar renders it literally)
 - needs_attention cards (foreground, popup, leave-page; none for a dialog)
 - leave-page guard for scripts and page tools (regression, Phase 0 P8), through the real `leaveGuard` against the fake
   target's CDP answers: a `submit`/`navigate` script on a guarded page does not run, raises `manual_step` after its

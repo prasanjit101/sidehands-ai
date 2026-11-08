@@ -22,6 +22,7 @@ the host tools, one instance per run, bound to that run's fence.
 | §4.1 sidebar close, suspend side effects while classifying | `onPanelDisconnected` → `classifyClose()` (serialized per tab), `run.suspended`; `onPanelClosed` with no view connected classifies too |
 | §6.1, §8.3 commands fenced by generation | `fenced()` on `message`, `stop`, `resume`, `close` |
 | §7.4 single turn consumer, batched activity | `consume()`, `activity()` / `flushActivity()` |
+| §7.7 user attachments | `attachmentsInput()` on `start`/`message`, `imagesAllowed()` before the turn, `promptInput()` in `startTurn()`; `files` names on the user entry |
 | §7.5 cancel | `endRun()`: generation++, abort, `turn.cancel()`, `STOP_GRACE_MS` |
 | §7.6 idle checkpoint (restore is Phase 2) | `checkpoint()` after a settled or completed turn |
 | §8.2 status only through `state.ts` | `move()` |
@@ -68,6 +69,12 @@ driver's `popup` signal instead.
   exactly our `sidepanel.html` with one `tabId` parameter equal to the name's. Anything else is disconnected.
 - Commands are rebuilt from known fields only, with bounded strings and integers. A malformed command gets a reply
   with no echoed id. An invalid command gets a reply to its id.
+- `start` and `message` take an optional `attachments` array (spec §7.7). `attachmentsInput()` validates the whole list
+  or refuses the command: at most `attachmentFilesMax` files, a name up to `attachmentNameMax`, canonical base64 for an
+  image (pad bits included, as libfx requires), the bytes matching the declared image type, and the per-file and total
+  byte/character limits. `imagesAllowed()` refuses an image for a model without image support before the turn starts;
+  `message` refuses files while the turn is running (steering is text only). The accepted names are recorded as `files`
+  on the user's activity entry.
 - `start`, `new_session`, `clear_history`, `open_session` must name the port's own tab. `message`, `resume`, `close`,
   `respond`, `revoke_grant` must name the tab's current session. `stop` may also name the task running on another tab
   (the sidebar offers that instead of a transfer, spec §3.1; `otherRunning` carries its generation).
@@ -362,7 +369,9 @@ pnpm exec vitest run tests/unit/controller-boundary.test.ts tests/unit/controlle
 ```
 
 - `controller-boundary.test.ts`: port acceptance (wrong tab, extension, page, duplicated or non-canonical ids),
-  command parsing and bounds, `__proto__` smuggling; `TurnBudget` driven as production drives it (paging with an
+  command parsing and bounds, `__proto__` smuggling; attachment validation (valid text and image files kept, too many,
+  unknown kind, bad name, empty text, wrong image type, non-base64, non-canonical padding, byte/mime mismatch, over the
+  per-file and total limits); `TurnBudget` driven as production drives it (paging with an
   observation between identical clicks is allowed, back-to-back repeats are refused, action and request caps,
   replan then fail).
 - `controller-attention.test.ts`: the controller end to end through a fake port. Only the driver, engine, vault,
@@ -375,6 +384,9 @@ pnpm exec vitest run tests/unit/controller-boundary.test.ts tests/unit/controlle
 - `controller-attention.test.ts` also (regression, spec §10): a confirm dialog that opens while `navigate` checks the
   leave-page guard pauses the run, and the real tools and actions then send no `Page.navigate` (`cancelled`); after
   the dialog card is answered, the next navigate is sent.
+- `controller-attention.test.ts` also (regression, spec §7.7): a start with a text file reaches the turn prompt as an
+  `<attachment>` block and the user entry names the file; files sent with a message while the turn runs are refused with
+  the steering message.
 - `attention-notice.test.ts`: the notice module against the fake browser, with the real `openSidebar()`. A click opens
   the task tab's own sidebar inside the gesture (`sidePanel.open` with no await before it, after `tabs.update`); foreign
   or malformed ids do nothing; a click for a closed tab activates nothing and throws nothing; granting the permission

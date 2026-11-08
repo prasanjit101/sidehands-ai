@@ -534,6 +534,15 @@ describe('WebMCP (spec §9.6)', () => {
   });
 });
 
+// The finish contract (spec §7.3, §9): a bounded summary for the user, and evidence that is shown as plain text.
+test('finish asks for a bounded summary and plain-text evidence', () => {
+  const finish = buildHostTools(fakeCtx().ctx, []).tools.find((t) => t.name === 'finish')!;
+  const props = finish.inputSchema.properties as Record<string, { description?: string }>;
+  expect(finish.description).toMatch(/at most 4 short lines/);
+  expect(props.summary?.description).toMatch(/at most 4 short lines/);
+  expect(props.evidence?.description).toMatch(/Plain text/);
+});
+
 // Phase 0 P8: a beforeunload prompt brings the background tab to the front (spec §3.2), whatever starts the navigation.
 // Action scripts and page tools can leave the page too, so they are held to the same check as navigate and click.
 describe('leave-page guard for scripts and page tools (regression, Phase 0 P8)', () => {

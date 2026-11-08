@@ -4,6 +4,7 @@
 
 import type {
   ActivityEntry,
+  Attachment,
   AttentionResponseKind,
   DatasetSummary,
   ModelOption,
@@ -20,9 +21,9 @@ export const PANEL_PORT_PREFIX = 'panel:';
 // from a view that lags behind a newer run of the session is refused, never applied to that run.
 export type PanelCommandBody =
   /** Start a new task (or a follow-up when the tab's session is idle/completed). */
-  | { type: 'start'; tabId: number; task: string; modelId: string }
+  | { type: 'start'; tabId: number; task: string; modelId: string; attachments?: Attachment[] }
   /** Follow-up or, while a turn runs, steering (spec §3.6). */
-  | { type: 'message'; sessionId: string; generation: number; text: string }
+  | { type: 'message'; sessionId: string; generation: number; text: string; attachments?: Attachment[] }
   | { type: 'stop'; sessionId: string; generation: number }
   /** Resume a stopped, failed or interrupted task: a fresh run from a fresh observation (spec §11.2). */
   | { type: 'resume'; sessionId: string; generation: number; text?: string }

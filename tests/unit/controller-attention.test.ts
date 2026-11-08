@@ -1514,3 +1514,26 @@ describe('diagnostics export (spec §15)', () => {
     expect(exported).not.toContain('vck_test');
   });
 });
+
+// Files the user attached (spec §7.7): the prompt the engine receives, the user entry, and the steering refusal.
+describe('user attachments (spec §7.7)', () => {
+  const notes = { kind: 'text' as const, name: 'notes.md', mimeType: 'text/markdown', data: '# Plan' };
+
+  test('a text file travels with the start into the turn prompt, and the user entry names it', async () => {
+    const p = await sidebar();
+    const r = await p.send({ type: 'start', tabId: p.tabId, task: 'Use these notes', modelId: MODEL, attachments: [notes] });
+    expect(r).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    const blocks = h.inputs[0] as unknown as { type: string; text: string }[];
+    expect(blocks[0]!.text).toContain('<attachment name="notes.md" type="text/markdown">\n# Plan\n</attachment>');
+    await vi.waitFor(() => expect(p.activity().some((e) => e.kind === 'user' && e.files?.[0] === 'notes.md')).toBe(true));
+  });
+
+  test('files cannot join a running turn as steering', async () => {
+    const p = await sidebar();
+    const sessionId = await p.start('Tidy up the drafts');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    const r = await p.send({ type: 'message', sessionId, text: 'also this', attachments: [notes] });
+    expect(r).toMatchObject({ ok: false, error: 'Files can be added to a new message, not while the task is running.' });
+  });
+});

@@ -286,8 +286,12 @@ test('J1 fill the contact form on background A while the user works in B (A01 A0
   expect(await activations(ext)).not.toContain(a.tabId);
   expect(await userState(b)).toEqual({ ...before, value: USER_TEXT });
 
-  // Sidebar: completed with the result and its evidence; the activity shows the tools (A26: consumed while hidden).
+  // Sidebar: completed with the result, and its evidence one click away; the activity shows the tools (A26: consumed
+  // while hidden).
   await expect(sb.getByText('Submitted the contact form.')).toBeVisible();
+  // A hidden page never paints, so its clicks never become "stable": show the sidebar first (harness-side only).
+  await goTo(sb);
+  await sb.locator('details.evidence > summary').click();
   await expect(sb.getByText('The page shows "Thanks Ada Lovelace!"')).toBeVisible();
   const log = activityLog(sb);
   for (const t of ['inspect_page', 'fill', 'scroll', 'press_key', 'click', 'wait_for', 'finish']) {

@@ -110,12 +110,15 @@ Details: [persistence-and-credentials.md](docs/implementation/persistence-and-cr
    (untested)…** accepts any `provider/model` ID. A session keeps its model; to change it, start a **New session**.
    Text-only models (GLM 5.3, and any custom Gateway ID) never get screenshots.
 4. **Describe the task** and press Enter. The agent attaches to tab A, looks at the page, and works step by step. The
-   activity log shows each step; script rows expand to show their mode, purpose, and source.
+   activity log shows each step; script rows expand to show their mode, purpose, and source. Use the **paperclip** to
+   attach images (PNG, JPEG, GIF, WebP) or text files (md, csv, json, txt, code, …); PDF and other binary files are not
+   supported ([details](docs/usage.md#attach-a-file)). The result is a short summary with its evidence collapsed under it,
+   and agent messages render markdown ([how to read it](docs/usage.md#reading-the-answer)).
 5. **Switch tabs freely.** A's sidebar hides with A and the task keeps running. The agent never brings A to the front,
    never uses the clipboard, and never sends input to other tabs. The toolbar badge shows `•` while a task runs and
    `!` when it needs you. Go back to A to answer.
 6. **Messages.** A message sent while the agent works steers the current turn. After the task completes, a message is
-   a follow-up in the same session.
+   a follow-up in the same session. Type `/` for the command menu: `/help`, `/new`, `/stop`, `/resume`.
 7. **Attention cards.** The task pauses, and A stays in the background, for:
    - an action script: purpose, full source, args, declared effects, and world (page-world scripts are highlighted);
    - a consequential page tool;
@@ -217,6 +220,7 @@ and the debugging bar work as in Chrome. Edge's sidebar is the difference
   - script source and bounded result previews (at most 8 KiB per batch);
   - WebMCP tool names, descriptions, and results;
   - screenshots of tab A (only for image-capable models, when the agent calls `capture_page`);
+  - any files you attach: images, and the text of text files;
   - recovery summaries.
 
   The key is sent only as the request's authorization.
@@ -258,6 +262,10 @@ and the debugging bar work as in Chrome. Edge's sidebar is the difference
 - OpenRouter and OpenCode requests are translated from the AI Gateway protocol. The translation is tested against
   captured engine traffic and scripted providers, not yet against the live APIs (run `pnpm test:live` with a key). An
   error mid-stream, or one a provider streams after output began, makes the engine retry and then end the task.
+- Attachments are images and text files only. PDF and other binary formats have no reader here, so they are refused
+  rather than guessed at.
+- There is no web search. fx's `web_search` runs through AI Gateway/Exa and is a paid feature; the agent works from the
+  tab and the pages it navigates to.
 - Nothing has run against the real Gateway yet: the curated models are untested with real providers (acceptance A22).
   Testing so far is headless Chromium 156, Chrome for Testing 142, and Edge 155. The native sidebar close button, the
   infobar's Cancel, and branded Chrome still need manual checks

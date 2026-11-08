@@ -40,6 +40,15 @@ export const LIMITS = {
   webmcpCallDeadlineMs: 30_000,
   webmcpResultMaxBytes: 64 * 1024,
 
+  // Attachments (libfx 0.0.16: at most 8 images, 3.75 MiB raw per image, 6 MiB raw for a prompt's images, 8 MiB
+  // frame). These stay under those, with room for the prompt text itself.
+  attachmentFilesMax: 8,
+  attachmentImageBytes: 3_500_000,
+  attachmentImagesBytes: 4_500_000,
+  attachmentTextChars: 40_000,
+  attachmentTextTotalChars: 80_000,
+  attachmentNameMax: 120,
+
   // Retention (spec §9.5.5, §11.3 storage growth, §13): sessions that are not running and untouched this long are
   // deleted at startup, unless they are the current session of an open tab in this browser lifetime.
   historyRetentionMs: 30 * 24 * 60 * 60_000,

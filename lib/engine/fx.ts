@@ -20,6 +20,7 @@ import type {
   EngineConversation,
   EngineDiagnostic,
   EngineEvent,
+  EnginePrompt,
   EngineTurn,
   EngineTurnResult,
   HostToolSpec,
@@ -110,7 +111,7 @@ export const fxEngine: AgentEngine = {
 function conversation(agent: FxEngine, redact: Redact, holder: Holder): EngineConversation {
   return {
     /** Throws synchronously if a turn is already running or the conversation is closed. */
-    startTurn(input, signal): EngineTurn {
+    startTurn(input: EnginePrompt, signal): EngineTurn {
       const previous = holder.turn;
       const watch = (holder.turn = newWatch());
       let turn: FxEngineTurn;

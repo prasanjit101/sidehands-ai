@@ -1,5 +1,6 @@
 // Conversation/activity log and the attention card (spec §3.5, §10, §14). Every model or page string is
-// rendered as React text (never as HTML): it is untrusted (spec §13).
+// rendered as React text or, for assistant and result text, as markdown parsed to React elements (never as
+// HTML): it is untrusted (spec §13).
 
 import { useEffect, useRef, useState } from 'react';
 import type {
@@ -12,6 +13,7 @@ import type {
   ScriptEffect,
 } from '../../lib/shared/types';
 import { useCommand, type Send } from './client';
+import { Markdown } from './Markdown';
 import { ErrorText } from './Panels';
 import { hasHidden, reveal } from './reveal';
 
@@ -61,13 +63,14 @@ function Entry({ e, datasets }: { e: ActivityEntry; datasets: DatasetSummary[] }
         <>
           <div className="who">{e.steering ? 'You · steering' : 'You'}</div>
           <p className="text">{e.text}</p>
+          {e.files && e.files.length > 0 && <p className="text muted">Attached: {e.files.join(', ')}</p>}
         </>
       );
     case 'assistant':
       return (
         <>
           <div className="who">Agent</div>
-          <p className="text">{e.text}</p>
+          <Markdown text={e.text} />
         </>
       );
     case 'tool':
@@ -90,12 +93,12 @@ export function Result({ text, evidence }: { text: string; evidence?: string }) 
   return (
     <>
       <div className="who">Result</div>
-      <p className="text">{text}</p>
+      <Markdown text={text} />
       {evidence && (
-        <>
-          <div className="label">Evidence</div>
-          <p className="text">{evidence}</p>
-        </>
+        <details className="evidence">
+          <summary>Evidence</summary>
+          <p className="text">{reveal(evidence)}</p>
+        </details>
       )}
     </>
   );

@@ -316,7 +316,7 @@ interface AgentEngine {
 }
 
 interface EngineConversation {
-  startTurn(input: string, signal: AbortSignal): EngineTurn;
+  startTurn(input: EnginePrompt, signal: AbortSignal): EngineTurn;
   checkpoint?(): Promise<Uint8Array>;
   close(): Promise<void>;
 }
@@ -441,11 +441,19 @@ The reviewed `agent.checkpoint()` API works only while the agent is idle. It con
 
 v1 does not depend on checkpoints: Resume after an interruption starts a fresh conversation from a new observation and a recovery summary (§11.2). v1 may still save checkpoints after settled turns so Phase 2 restoration can be tested against real data. Maintain our own per-action journal throughout execution. Do not describe an fx checkpoint as a resumable snapshot of an in-flight browser operation.
 
-### 7.7 Images
+### 7.7 Images and user attachments
 
-The reviewed SDK supports images in rich host-tool results for capable models. Its documented direct prompt blocks are text/resources, not general image prompt blocks.
+libfx 0.0.16 takes image prompt blocks directly (`{type:'image', data, mimeType}` with canonical base64), besides rich host-tool results for capable models. Screenshots still come back through the supported tool-result format; a user-attached image travels in the prompt itself. Feature-test image input with the pinned release. Text-only models must receive DOM/accessibility observations and an explicit indication when visual interpretation is unavailable.
 
-Return screenshots through the supported tool-result format. Feature-test this with the pinned release. Text-only models must receive DOM/accessibility observations and an explicit indication when visual interpretation is unavailable.
+A user may attach files to a task or a follow-up message, never to steering or Resume:
+
+| Input | Rule |
+| --- | --- |
+| Images (PNG, JPEG, GIF, WebP) | Up to 8 files, 3.5 MB per image, 4.5 MB for all images. The type is read from the bytes, not the file name. Refused for a model without image support, before the turn starts. |
+| Text files (md, csv, json, yaml, xml, html, css, code, log, txt) | Inlined into the prompt as delimited `<attachment name type>` blocks: 40,000 characters per file, 80,000 in total. |
+| PDF and other binary formats | Not supported. Nothing is guessed from the bytes. |
+
+The sidebar reads the files and the worker validates the same bounds on the command (spec §13); attachment content is page-like input, so it cannot close its delimiter or reopen a prompt section. The attachment names appear in the user's activity entry.
 
 ## 8. Session and state model
 
@@ -910,7 +918,7 @@ Microsoft Edge keeps at most one extension panel per window, so a toolbar click 
 - Send each provider's credential only to that provider's destination: the AI Gateway, OpenRouter, or OpenCode Console (§7.2.1). No other network destination is allowed.
 - Keep credentials out of content scripts, page DOM, prompts, activity logs, exports, and notifications.
 - Do not embed an application-owned shared API key.
-- Clearly explain that page observations and supplied task information can be sent to the chosen provider (Gateway, OpenRouter, or OpenCode) and the model's maker.
+- Clearly explain that page observations and supplied task information, including any attached images or files, can be sent to the chosen provider (Gateway, OpenRouter, or OpenCode) and the model's maker.
 - Allow users to clear conversation history, checkpoints, and settings.
 - Keep screenshots transient by default; retain only when needed and under an explicit retention policy.
 - Render model and page text safely in the sidebar. Treat HTML from tools as text unless passed through a suitable sanitizer.
@@ -957,7 +965,9 @@ The sidebar should expose:
 - Active approval grants, each revocable.
 - The page's WebMCP tools when present ("This page offers N tools"), and a short note when WebMCP is unavailable in this browser.
 - A one-time explanation of Chrome's debugging infobar, including that cancelling it stops the task.
-- Final result with relevant completion evidence.
+- Final result with relevant completion evidence: a short answer (outcome first) with the supporting evidence collapsed under it and expandable.
+- Conversation text rendered as sanitized markdown for agent messages and the result; markdown images are shown as their alt text and never fetched.
+- Slash commands in the message box as shortcuts for the existing Stop, Resume, and New-session controls, plus `/help` for the command list; a command is never sent to the agent.
 - Errors stated in user terms, with a useful next action where possible.
 - A data preview for scraping results, row/partial-result counts, and user-triggered JSON/CSV export.
 - Expandable script details showing mode, purpose, and source without forcing routine extraction into a per-call approval flow. Action-script approval cards show the full source, declared effects, and world, with the page world highlighted.

@@ -26,7 +26,7 @@ The session controller uses only the exports below. Nothing outside `lib/engine/
 - **§7.3 Instructions.** The system instruction and the host tools passed at creation.
 - **§7.4 Streaming.** A single consumer, normalized events, and reasoning dropped.
 - **§7.5 Cancellation.** Cancel through `cancel()` or the `AbortSignal`, which aborts host tools.
-- **§7.7 Image tool results.**
+- **§7.7 Images and attachments.** Image tool results and prompt blocks, and the attachment rules.
 - **§9.2 Outcome statuses.** These map to tool-error flags.
 - **§11.3 Host-owned limits.** Gateway request timeout and the retry window.
 - **§13 Credentials and authority.** Key redaction, no redirects, no ambient credentials, and page input neutralized in the prompt.
@@ -55,7 +55,20 @@ export function isValidModelId(id: string): boolean;
 export interface InstructionContext { tabId: number; url: string; title: string; task: string; image: boolean;
   webmcpAvailable: boolean; pageToolNames: string[]; recoverySummary?: string; recoveryKind?: 'resume' | 'follow_up' }
 export function buildInstructions(ctx: InstructionContext): string;
+
+// lib/engine/types.ts — what a turn is given
+// EnginePromptBlock = {type:'text'; text} | {type:'image'; data: string; mimeType: string}  (data: canonical base64)
+type EnginePrompt = string | EnginePromptBlock[];
+interface EngineConversation { startTurn(input: EnginePrompt, signal: AbortSignal): EngineTurn; /* … */ }
 ```
+
+**Prompt blocks and images.** A turn's input is a string or an array of text and image blocks. `fx.ts` passes it to
+`agent.prompt()` unchanged: libfx takes text, image and resource blocks, an image as raw bytes or canonical base64 with
+explicit `mimeType`, and refuses anything but PNG, JPEG, GIF and WebP (`checkPromptInput`). libfx allows at most 8
+images per prompt, 3.75 MiB of raw bytes per image, 6 MiB for a prompt's images, and an 8 MiB prompt frame. The host
+uses tighter limits (`lib/shared/limits.ts`: 8 files, 3.5 MB per image, 4.5 MB for all images, 40 000 characters per
+text file, 80 000 for all of them) and turns attachments into a prompt in `lib/agent/attachments.ts`; the controller
+refuses images for a model without image support before the turn starts.
 
 The engine adds two semantics that `types.ts` leaves open:
 
@@ -79,7 +92,7 @@ const conversation = await fxEngine.createConversation({
   fetch: createGatewayFetch({ onRequest: (r) => diag('gateway.request', { ...r }) }),
   onDiagnostic: (d) => diag(d.kind, d.data),
 });
-const turn = conversation.startTurn(task, runAbort.signal); // throws if a turn is running or it is closed
+const turn = conversation.startTurn(promptInput(task, files), runAbort.signal); // throws if a turn is running or it is closed
 for await (const event of turn.events) { /* batch into activity (spec §7.4) */ }
 try { const { stopReason, usage } = await turn.result; }
 catch (e) { /* e.name === 'GatewayHttpError' → e.status; otherwise transport/engine failure */ }
@@ -216,7 +229,7 @@ names the provider in transport errors through `CreateConversationConfig.provide
 
 ### Instructions (`instructions.ts`)
 
-**Content.** About 7.2 KiB, covering the spec §7.3 points:
+**Content.** About 7.5 KiB, covering the spec §7.3 points:
 
 - tab scope and the observe → act → verify loop
 - every outcome status, including the rule never to repeat an `uncertain` submit
@@ -224,7 +237,7 @@ names the provider in transport errors through `CreateConversationConfig.provide
 - `run_script` extract vs action, with the side-effect checker's real behavior (Phase 0 P9): it also rejects harmless-looking `closest`, `matches`, `new URL` and `document.createElement`, besides timers, network, storage and page changes; the model is told to use `querySelector`/`querySelectorAll`, `textContent`/`innerText`, `getAttribute`, `a.href`, `dataset`, `getBoundingClientRect` and `Array.from`/`map`/`filter`, and to rewrite a `rejected` script rather than resend it
 - the `rejected` status covers host checks as well as the user's refusal; either way the call is never resent unchanged
 - WebMCP preference and the start-snapshot page tools
-- approvals, `request_user_input` and finishing with evidence
+- approvals, `request_user_input` and finishing with a compact result, whose supporting detail goes in the collapsed evidence
 - dialogs, and the rule that other tabs are off-limits
 - new tabs/windows and leave-page guards pause for the user (Phase 0 P8). Links, buttons and keys that would open a new tab are refused, and the model uses `navigate` with the link's URL instead. Leaving a guarded page (navigate, history, a link or submit click, Enter on a link or in a form, Space on a submit button) is not dispatched. **The host** raises the `manual_step` card. When the run resumes, the model calls `inspect_page` and does not ask again; a second `request_user_input` would ask the user twice
 - `capture_page` only for image-capable models (Phase 0 P7 confirmed target-specific capture works on hidden tabs); a text-only notice for models without image support
@@ -298,10 +311,10 @@ The Gateway is scripted by replacing the worker's `fetch`, so these remain to ve
 ## Tests
 
 ```sh
-pnpm exec vitest run tests/unit/{fx-engine,gateway-fetch,models,instructions}.test.ts   # 80 tests, about 1 s
+pnpm exec vitest run tests/unit/{fx-engine,gateway-fetch,models,instructions,attachments}.test.ts   # 122 tests, about 1 s
 ```
 
-- **`fx-engine.test.ts` (21).** Runs the real libfx wasm core against a scripted, in-memory Gateway that streams AI SDK v4 parts over SSE or returns HTTP error statuses. No network is used. It is skipped without JSPI, and runs on Node 25. It covers:
+- **`fx-engine.test.ts` (23).** Runs the real libfx wasm core against a scripted, in-memory Gateway that streams AI SDK v4 parts over SSE or returns HTTP error statuses. No network is used. It is skipped without JSPI, and runs on Node 25. It covers:
   - event normalization, with reasoning dropped
   - the tool input/output round trip
   - image parts
@@ -321,7 +334,7 @@ pnpm exec vitest run tests/unit/{fx-engine,gateway-fetch,models,instructions}.te
   - single consumer and one turn at a time
   - `listModels`
   - diagnostics free of key, task, page content, instructions and reasoning
-- **`gateway-fetch.test.ts` (27).** Covers:
+- **`gateway-fetch.test.ts` (31).** Covers:
   - 15 rejected destination shapes, with no network I/O and no secrets in reports
   - `Request` objects
   - the Gateway request options and the extension's own assets
@@ -332,7 +345,7 @@ pnpm exec vitest run tests/unit/{fx-engine,gateway-fetch,models,instructions}.te
   - a reader that pauses between reads is never timed out (regression)
   - exact success-path accounting (no query or headers)
   - a throwing reporter
-- **`models.test.ts` (22) and `instructions.test.ts` (12).** Cover:
+- **`models.test.ts` (44) and `instructions.test.ts` (13).** Cover:
   - model-ID validation, including negative cases
   - curated-entry copies
   - prompt-injection neutralization
@@ -343,6 +356,8 @@ pnpm exec vitest run tests/unit/{fx-engine,gateway-fetch,models,instructions}.te
   - the extraction guidance (rejected and allowed APIs, rewrite on `rejected`) and the leave-page guard and new-tab pauses (Phase 0 P8, P9)
   - **the leave-page guard line never tells the model to call `request_user_input`** (regression: the host already raised the card, so the user would be asked twice)
   - **a `follow_up` recovery block is "Earlier work in this session" without "interrupted"; `resume` and the default stay "Resumed task"** (regression: a follow-up after completion was told the task had been interrupted)
+  - the finishing guidance asks for a bounded result (outcome first, at most four short lines) with the detail in evidence, and for brief narration between tool calls
+- **`attachments.test.ts` (11).** Covers `promptInput`/`appendText`: no files leaves the text untouched, text files become `<attachment name type>` blocks with `</attachment>` defanged, the name attribute is escaped, per-file clipping and the total-limit omission note, images become blocks after the text, and a queued note is appended after the prompt text (string and block forms).
 
 **Regression checks.** Each fix was mutation-checked by disabling it and confirming that a test fails:
 

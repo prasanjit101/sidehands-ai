@@ -17,7 +17,7 @@ modules, the UI, and testing.
 | 8 | [script-runner-and-datasets.md](script-runner-and-datasets.md) | `run_script` extraction and action modes, side-effect checking, deadlines, and CSV/JSON export |
 | 9 | [webmcp.md](webmcp.md) | WebMCP detection, listing, and calls from an isolated world; risk signals, argument validation, and untrusted metadata |
 | 10 | [persistence-and-credentials.md](persistence-and-credentials.md) | IndexedDB store, prefs, the browser-lifetime id, the diagnostics ring in `storage.session`, and the Gateway key vault (session-only and passkey-encrypted) |
-| 11 | [sidepanel-ui.md](sidepanel-ui.md) | The React sidebar: port client, composer, attention and approval cards, datasets, earlier sessions, settings (including the notifications toggle), and debug |
+| 11 | [sidepanel-ui.md](sidepanel-ui.md) | The React sidebar: port client, composer (attachments and slash commands), markdown rendering, attention and approval cards, datasets, earlier sessions, settings (including the notifications toggle), and debug |
 | 12 | [testing-and-phase0.md](testing-and-phase0.md) | Playwright harness, fixture site, and the Phase 0 platform probes (P1–P12) |
 | 13 | [acceptance-matrix.md](acceptance-matrix.md) | Status of A01–A50 with test evidence, the Phase 0 compatibility summary, and the manual checks before release |
 | 14 | [edge-support.md](edge-support.md) | Microsoft Edge: what runs unchanged, the measured sidebar differences (no close events, one panel per window), the "belongs to another tab" notice, Edge test runs, and manual checks |
@@ -28,3 +28,19 @@ Outside this folder:
 - [`tests/e2e/README.md`](../../tests/e2e/README.md) has the measured Phase 0 results, the journey list (J1–J28b), and
   the latest e2e results.
 - [`README.md`](../../README.md) covers setup and usage for people running the extension.
+
+## Recent additions beyond the phase plan
+
+The sidebar now renders agent text as sanitized markdown, asks the model for a short final answer with its evidence
+collapsed, accepts user attachments, and offers `/help`, `/new`, `/stop`, `/resume` in the composer. The module docs cover
+each: [sidepanel-ui.md](sidepanel-ui.md) (markdown, slash commands, attachments, the result card),
+[engine.md](engine.md) (prompt blocks and images), [tools.md](tools.md) (the `finish` contract), and
+[00-architecture.md](00-architecture.md) (`lib/agent/attachments.ts`). `spec.md` §7.7 records the attachment rules, and
+§14 the markdown, compact-result and slash-command requirements.
+
+Deliberately not included:
+
+- **Web search.** fx's `web_search` is executed by AI Gateway/Exa and is a paid feature, so the extension does not offer
+  it. The agent works from the tab and the pages it navigates to.
+- **PDF and other binary attachments.** libfx takes images and text; the extension does not guess at binary formats, so
+  those files are refused in the sidebar with a message.

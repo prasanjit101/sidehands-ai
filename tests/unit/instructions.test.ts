@@ -28,6 +28,14 @@ describe('buildInstructions', () => {
     expect(bytes(text)).toBeLessThan(10 * 1024);
   });
 
+  it('asks for a bounded result with the detail in evidence', () => {
+    const text = buildInstructions(base);
+    const finishing = text.slice(text.indexOf('# Finishing'));
+    expect(finishing).toMatch(/at most 4 short lines/);
+    expect(finishing).toMatch(/supporting detail goes in evidence/i);
+    expect(finishing).toMatch(/Never fabricate/);
+  });
+
   it('keeps a hostile page title and URL on one quoted line', () => {
     const text = buildInstructions({
       ...base,

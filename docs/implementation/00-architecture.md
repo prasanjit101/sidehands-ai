@@ -12,13 +12,14 @@ entrypoints/
   background.ts                 service worker: wires listeners at module init, owns the SessionController
   sidepanel/                    React sidebar (renders PanelState, sends PanelCommand; never owns the loop)
 lib/
-  shared/types.ts protocol.ts limits.ts diag.ts   contracts (types/constants only, diag ring)
+  shared/types.ts protocol.ts limits.ts diag.ts image-type.ts   contracts (types/constants only, diag ring, image signatures)
   shared/attention-notice.ts    opt-in attention notice mirroring the `!` badge; a click opens the tab's own sidebar (spec §10, §12.1)
   engine/types.ts               AgentEngine contract (spec §6.3)
   engine/fx.ts                  the only file importing `libfx` (spec §7)
   engine/gateway-fetch.ts       destination-restricted fetch (spec §7.2, §13)
   agent/models.ts               curated model list + image support (spec §7.2)
   agent/instructions.ts         system instructions builder (spec §7.3)
+  agent/attachments.ts          attached files → one engine prompt: text blocks + image blocks (spec §7.7)
   cdp/target.ts                 CdpTarget/TabTarget contract
   cdp/driver.ts                 chrome.debugger transport, dialogs, epochs, console (spec §6.4, §9.4)
   cdp/snapshot.ts               semantic snapshot + element refs + extract (spec §9.1)
@@ -81,6 +82,21 @@ export function isValidModelId(id: string): boolean;        // "provider/model",
 export function buildInstructions(ctx: { tabId: number; url: string; title: string; task: string; image: boolean;
   webmcpAvailable: boolean; pageToolNames: string[]; recoverySummary?: string; recoveryKind?: 'resume' | 'follow_up' }): string;
 ```
+
+### lib/agent/attachments.ts
+```ts
+export function promptInput(text: string, attachments?: readonly Attachment[]): EnginePrompt;  // the text alone when nothing is attached
+export function appendText(prompt: EnginePrompt, text: string): EnginePrompt;                  // a queued note after the prompt's own text
+```
+Text files become delimited `<attachment name type>` blocks (content defanged against its own closing tag, clipped, capped
+total); images become image blocks after the text, as libfx takes them.
+
+### lib/shared/image-type.ts
+```ts
+export function imageTypeOf(bytes: Uint8Array): ImageMime | null;  // PNG, JPEG, GIF or WebP, by its signature
+```
+The same signatures libfx checks. The sidebar uses it to correct or refuse a mislabelled image before sending, and the
+worker uses it on the command so a mismatched image is a refused command rather than a failed turn.
 
 ### lib/cdp/driver.ts
 ```ts

@@ -907,12 +907,18 @@ export function buildHostTools(ctx: ToolContext, startTools: PageToolRecord[]): 
     },
     {
       name: 'finish',
-      description: 'End the task: status success, partial, or failed, a concise summary of the result, and the evidence you observed (values, confirmation text, final URL, datasetId and row counts). Never claim what you did not observe.',
+      description:
+        'End the task: status success, partial, or failed, a short summary of the result, and the evidence you observed (values, confirmation text, final URL, datasetId and row counts). The summary is what the user reads: at most 4 short lines in total, a bullet counting as one line, outcome first (what is done or what is missing). No preamble, no restating the task, no headings, no long quotations from the page; supporting detail belongs in evidence. Never claim what you did not observe.',
       inputSchema: obj(
         {
           status: { type: 'string', enum: ['success', 'partial', 'failed'] },
-          summary: { type: 'string', pattern: '\\S', maxLength: 8_000 },
-          evidence: { type: 'string', pattern: '\\S', maxLength: 8_000, description: 'What you observed that shows the result.' },
+          summary: {
+            type: 'string',
+            pattern: '\\S',
+            maxLength: 8_000,
+            description: 'The result the user reads: at most 4 short lines in total, a bullet counting as one line, outcome first. Supporting detail goes in evidence.',
+          },
+          evidence: { type: 'string', pattern: '\\S', maxLength: 8_000, description: 'What you observed that shows the result. Plain text; markdown is not rendered here.' },
         },
         ['status', 'summary', 'evidence'],
       ),

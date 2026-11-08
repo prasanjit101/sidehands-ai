@@ -11,6 +11,7 @@
 // - Budgets are per turn: each user instruction gets a fresh allowance (spec §11.3).
 
 import type { Browser } from 'wxt/browser';
+import { appendText, promptInput } from '../agent/attachments';
 import { buildInstructions } from '../agent/instructions';
 import { CHAT_URLS, CURATED_MODELS, isOpencode, isValidModelId, modelOption, OPENCODE_MODELS_URL, opencodeModels, OPENROUTER_MODELS_URL, openRouterModels, PROVIDERS, providerModelId, providerOf } from '../agent/models';
 import { attachTabTarget } from '../cdp/driver';
@@ -21,20 +22,23 @@ import { FIELDS_MAX, inferFields, mergeRows, toCsv, toJson } from '../data/expor
 import { fxEngine } from '../engine/fx';
 import { createGatewayFetch } from '../engine/gateway-fetch';
 import { createRouteFetch } from '../engine/route-fetch';
-import type { AgentEngine, EngineConversation, EngineEvent, EngineTurn, EngineTurnResult } from '../engine/types';
+import type { AgentEngine, EngineConversation, EngineEvent, EnginePrompt, EngineTurn, EngineTurnResult } from '../engine/types';
 import { clearAttentionNotice, showAttentionNotice } from '../shared/attention-notice';
 import { diag, diagRestore, diagSnapshot } from '../shared/diag';
+import { imageTypeOf } from '../shared/image-type';
 import { LIMITS } from '../shared/limits';
 import { PANEL_PORT_PREFIX, type PanelCommand, type PanelEvent, type PanelState } from '../shared/protocol';
 import type {
   ActionRecord,
   ActionStatus,
   ActivityEntry,
+  Attachment,
   AttentionCategory,
   AttentionRequest,
   AttentionResponseKind,
   DatasetRecord,
   Grant,
+  ImageMime,
   ModelOption,
   PageToolRecord,
   PasskeyInput,
@@ -81,6 +85,51 @@ function passkeyInput(x: unknown): PasskeyInput | null {
     : null;
 }
 
+/** The image types libfx takes (PNG, JPEG, GIF, WebP). */
+const IMAGE_MIMES: readonly ImageMime[] = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+
+/** Decoded length of canonical base64, or -1 (libfx accepts nothing else, including non-zero pad bits). */
+const B64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+function decodedBytes(data: string): number {
+  if (data.length === 0 || data.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) return -1;
+  const groups = data.length / 4;
+  if (data.endsWith('==')) return (B64_ALPHABET.indexOf(data[data.length - 3]!) & 0x0f) === 0 ? groups * 3 - 2 : -1;
+  if (data.endsWith('=')) return (B64_ALPHABET.indexOf(data[data.length - 2]!) & 0x03) === 0 ? groups * 3 - 1 : -1;
+  return groups * 3;
+}
+
+/**
+ * Files attached to a start or message command, or null when the list is malformed and the command must be
+ * refused. The bounds (lib/shared/limits.ts) stay below libfx's own 8-image, 3.75 MiB, 6 MiB prompt limits.
+ */
+function attachmentsInput(v: unknown): Attachment[] | null {
+  if (v === undefined) return [];
+  if (!Array.isArray(v) || v.length > LIMITS.attachmentFilesMax) return null;
+  const files: Attachment[] = [];
+  let imageBytes = 0;
+  let textChars = 0;
+  for (const raw of v) {
+    const r = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
+    if (!r || !isStr(r.name, LIMITS.attachmentNameMax) || !isStr(r.mimeType, 100)) return null;
+    if (r.kind === 'image') {
+      const size = typeof r.data === 'string' && IMAGE_MIMES.includes(r.mimeType as ImageMime) ? decodedBytes(r.data) : -1;
+      if (size <= 0 || size > LIMITS.attachmentImageBytes) return null;
+      // The bytes must be the declared type (libfx refuses a prompt otherwise): the first 12 bytes decide it.
+      const head = Uint8Array.from(atob((r.data as string).slice(0, 16)), (c) => c.charCodeAt(0));
+      if (imageTypeOf(head) !== r.mimeType) return null;
+      imageBytes += size;
+      if (imageBytes > LIMITS.attachmentImagesBytes) return null;
+      files.push({ kind: 'image', name: r.name, mimeType: r.mimeType as ImageMime, data: r.data as string });
+    } else if (r.kind === 'text') {
+      if (!isStr(r.data, LIMITS.attachmentTextChars)) return null;
+      textChars += r.data.length;
+      if (textChars > LIMITS.attachmentTextTotalChars) return null;
+      files.push({ kind: 'text', name: r.name, mimeType: r.mimeType, data: r.data });
+    } else return null;
+  }
+  return files;
+}
+
 /**
  * The tab a panel Port may act for, or null. Only our own sidebar page qualifies, and the tab in the
  * port name must be the one its URL was opened for (`sidepanel.html?tabId=N`, spec §12.3).
@@ -119,12 +168,18 @@ function buildCommand(m: Record<string, unknown>, id: string): PanelCommand | nu
   const sessionId = isStr(m.sessionId, ID_MAX) ? m.sessionId : null;
   const datasetId = isStr(m.datasetId, ID_MAX) ? m.datasetId : null;
   switch (m.type) {
-    case 'start':
-      return isInt(m.tabId) && isText(m.task) && isStr(m.modelId, ID_MAX)
-        ? { id, type: 'start', tabId: m.tabId, task: m.task, modelId: m.modelId }
+    case 'start': {
+      const attachments = attachmentsInput(m.attachments);
+      return isInt(m.tabId) && isText(m.task) && isStr(m.modelId, ID_MAX) && attachments
+        ? { id, type: 'start', tabId: m.tabId, task: m.task, modelId: m.modelId, ...(attachments.length > 0 && { attachments }) }
         : null;
-    case 'message':
-      return sessionId && isInt(m.generation) && isText(m.text) ? { id, type: 'message', sessionId, generation: m.generation, text: m.text } : null;
+    }
+    case 'message': {
+      const attachments = attachmentsInput(m.attachments);
+      return sessionId && isInt(m.generation) && isText(m.text) && attachments
+        ? { id, type: 'message', sessionId, generation: m.generation, text: m.text, ...(attachments.length > 0 && { attachments }) }
+        : null;
+    }
     case 'stop':
     case 'close':
       return sessionId && isInt(m.generation) ? { id, type: m.type, sessionId, generation: m.generation } : null;
@@ -579,9 +634,9 @@ export class SessionController {
     switch (cmd.type) {
       case 'start':
         this.sameTab(tabId, cmd.tabId);
-        return this.start(tabId, cmd.task, cmd.modelId);
+        return this.start(tabId, cmd.task, cmd.modelId, cmd.attachments ?? []);
       case 'message':
-        return this.message(this.fenced(this.own(tabId, cmd.sessionId), cmd.generation), cmd.text);
+        return this.message(this.fenced(this.own(tabId, cmd.sessionId), cmd.generation), cmd.text, cmd.attachments ?? []);
       case 'stop': {
         // Also allowed for the task running on another tab: the sidebar offers that instead of a transfer (spec §3.1).
         const s = this.sessions.get(cmd.sessionId);
@@ -750,15 +805,16 @@ export class SessionController {
     if (this.activeSession()) throw new Error('A task is already running. Stop it before starting another.');
   }
 
-  private async start(tabId: number, task: string, modelId: string): Promise<{ sessionId: string }> {
+  private async start(tabId: number, task: string, modelId: string, files: readonly Attachment[]): Promise<{ sessionId: string }> {
     await this.preflight(modelId);
+    this.imagesAllowed(modelId, files);
     const tab = await browser.tabs.get(tabId).catch(() => null);
     if (!tab) throw new Error('This tab is no longer open.');
     let s = this.current(tabId);
     if (s && s.task !== null && acceptsMessage(s.status) === 'follow_up') {
       // The model is fixed per session in v1 (spec §7.2).
       if (s.modelId !== modelId) throw new Error('The model is fixed for this session. Start a new session to use another model.');
-      await this.followUp(s, task, true);
+      await this.followUp(s, task, true, files);
       return { sessionId: s.sessionId };
     }
     this.assertNoActiveTask();
@@ -767,14 +823,15 @@ export class SessionController {
     s.modelId = modelId;
     prefs.set({ lastModelId: modelId }).catch(() => {});
     const run = this.claim(s, 'start');
-    this.note(s, run.runId, { kind: 'user', text: task });
-    void this.setupRun(s, run, task);
+    this.note(s, run.runId, { kind: 'user', text: task, ...(files.length > 0 && { files: files.map((f) => f.name) }) });
+    void this.setupRun(s, run, task, files);
     return { sessionId: s.sessionId };
   }
 
-  private async followUp(s: SessionRecord, text: string, record: boolean): Promise<void> {
+  private async followUp(s: SessionRecord, text: string, record: boolean, files: readonly Attachment[] = []): Promise<void> {
     if (s.task === null) throw new Error('Start a task first.');
     await this.preflight(s.modelId);
+    this.imagesAllowed(s.modelId, files);
     // Only a run that still owns the session continues; continueRun() ignores any other, which would leave this
     // session running with no turn (spec §8.3).
     const reusable = (r: Run | undefined): r is Run => !!r?.conversation && !this.stale(s, r);
@@ -787,25 +844,27 @@ export class SessionController {
       this.move(s, 'start');
       s.result = null;
       s.failure = null;
-      if (record) this.note(s, run.runId, { kind: 'user', text });
+      if (record) this.note(s, run.runId, { kind: 'user', text, ...(files.length > 0 && { files: files.map((f) => f.name) }) });
       this.changed(s);
-      void this.continueRun(s, run, text);
+      void this.continueRun(s, run, text, files);
       return;
     }
     // The conversation is gone (completed, or the worker restarted): a fresh one with a summary (spec §11.2), framed as
     // earlier work, not as an interrupted task.
     const fresh = this.claim(s, 'start');
-    if (record) this.note(s, fresh.runId, { kind: 'user', text });
-    void this.setupRun(s, fresh, text, recovery ? { summary: recovery, kind: 'follow_up' } : undefined);
+    if (record) this.note(s, fresh.runId, { kind: 'user', text, ...(files.length > 0 && { files: files.map((f) => f.name) }) });
+    void this.setupRun(s, fresh, text, files, recovery ? { summary: recovery, kind: 'follow_up' } : undefined);
   }
 
-  private async message(s: SessionRecord, text: string): Promise<void> {
+  private async message(s: SessionRecord, text: string, files: readonly Attachment[] = []): Promise<void> {
     const mode = acceptsMessage(s.status);
-    if (mode === 'follow_up') return this.followUp(s, text, true);
+    if (mode === 'follow_up') return this.followUp(s, text, true, files);
     const run = this.runs.get(s.sessionId);
     if (mode === 'reject' || !run) {
       throw new Error(s.status === 'needs_attention' ? 'Answer the pending request first.' : 'This task is not running. Resume it or start a new task.');
     }
+    // Steering is text only: it joins the running turn's next request (spec §3.6).
+    if (files.length) throw new Error('Files can be added to a new message, not while the task is running.');
     // Steering (spec §3.6, A47): shown once the turn accepts it; the engine adds it to its next model request. Tracked from
     // before the call, which queues it synchronously: any model request that starts after that carries it.
     if (run.turn?.steer && engine.capabilities.steer) {
@@ -849,7 +908,7 @@ export class SessionController {
     this.note(s, run.runId, { kind: 'status', text: 'Resuming from a fresh look at the page.' });
     if (guidance) this.note(s, run.runId, { kind: 'user', text: guidance });
     // Fresh conversation, new observation, recovery summary; nothing is replayed (spec §11.2).
-    void this.setupRun(s, run, guidance ? `${RESUME_INPUT}\n\nThe user added:\n${guidance}` : RESUME_INPUT, { summary, kind: 'resume', unsafe });
+    void this.setupRun(s, run, guidance ? `${RESUME_INPUT}\n\nThe user added:\n${guidance}` : RESUME_INPUT, [], { summary, kind: 'resume', unsafe });
   }
 
   private async newSession(tabId: number): Promise<{ sessionId: string }> {
@@ -1084,6 +1143,7 @@ export class SessionController {
     s: SessionRecord,
     run: Run,
     input: string,
+    files: readonly Attachment[] = [],
     recovery?: { summary: string; kind: 'resume' | 'follow_up'; unsafe?: ActionRecord[] },
   ): Promise<void> {
     try {
@@ -1155,7 +1215,7 @@ export class SessionController {
       });
       if (this.stale(s, run)) return void (await this.release(run));
       this.changed(s);
-      this.startTurn(s, run, `${input}\n\n<page_observation>\n${observation}\n</page_observation>`);
+      this.startTurn(s, run, promptInput(`${input}\n\n<page_observation>\n${observation}\n</page_observation>`, files));
     } catch (e) {
       // Engine errors arrive key-redacted (lib/engine/fx.ts); browser errors carry no page content.
       diag('run.setup_failed', { error: errName(e), message: errMessage(e).slice(0, 200) });
@@ -1164,7 +1224,7 @@ export class SessionController {
   }
 
   /** Follow-up turn on the live conversation: reattach (released while idle) and go. */
-  private async continueRun(s: SessionRecord, run: Run, text: string): Promise<void> {
+  private async continueRun(s: SessionRecord, run: Run, text: string, files: readonly Attachment[]): Promise<void> {
     try {
       await run.idle;
       if (this.stale(s, run)) return;
@@ -1172,7 +1232,7 @@ export class SessionController {
         if (!(await this.attach(s, run))) return;
         this.rediscover(s, run); // the page may have changed while detached (spec §9.6.3)
       }
-      this.startTurn(s, run, text);
+      this.startTurn(s, run, promptInput(text, files));
     } catch (e) {
       this.endRun(s, run, 'fail', failureFor(e, providerOf(s.modelId)));
     }
@@ -1225,6 +1285,13 @@ export class SessionController {
     return modelOption(id, provider === 'openrouter' ? this.openRouter : isOpencode(provider) ? (this.opencode.get(provider) ?? []) : []);
   }
 
+  /** Attached images need a model that reads them (spec §7.2); text files go to any model. */
+  private imagesAllowed(modelId: string, files: readonly Attachment[]): void {
+    if (files.some((f) => f.kind === 'image') && !this.model(modelId).image) {
+      throw new Error('This model cannot read images. Choose an image-capable model, or attach text files only.');
+    }
+  }
+
   /**
    * The engine's transport for this session's provider: only that provider's origin is reachable (spec §13), and for
    * OpenRouter and OpenCode, fx's Gateway calls are translated to their chat completions API
@@ -1274,13 +1341,13 @@ export class SessionController {
     }) as typeof fetch;
   }
 
-  private startTurn(s: SessionRecord, run: Run, input: string): void {
+  private startTurn(s: SessionRecord, run: Run, input: EnginePrompt): void {
     run.budget = new TurnBudget();
     run.finished = null;
     run.tools.clear();
     // Messages sent while the run was set up or reattached had no turn to steer: they belong to this one (spec §3.6, A47).
     const queued = run.queued.splice(0);
-    if (queued.length) input = `${input}\n\nThe user added while you were starting:\n${queued.join('\n\n')}`;
+    if (queued.length) input = appendText(input, `The user added while you were starting:\n${queued.join('\n\n')}`);
     let turn: EngineTurn;
     try {
       turn = run.conversation!.startTurn(input, run.abort.signal);

@@ -51,6 +51,13 @@ tasks become *interrupted* and a session-only key is cleared (see [Closing thing
 
 The activity log shows each step as the agent works. When it finishes, the sidebar says *Task completed*.
 
+### Reading the answer
+
+The result is a short summary, not an essay: the outcome first, then only what you need (key values, the final URL, a
+dataset ID and row count). Anything longer — confirmation text, quoted values, what was checked — sits in the
+**Evidence** section under the result; click it to expand. Agent messages and the result render markdown, so lists,
+tables and code blocks read normally. Markdown images are shown as their alt text and never fetched.
+
 ### Writing good tasks
 
 Say what you want, where, and what "done" looks like. The agent sees the page through an accessibility snapshot, so
@@ -68,6 +75,38 @@ Tips:
   without asking; approval cards cover only the cases under [When the agent needs you](#when-the-agent-needs-you).
 - For long lists, ask for a **dataset** (see [Collected data](#collected-data-datasets)) rather than a summary.
 - If it goes the wrong way, send a message to **steer** it rather than starting over.
+
+### Attach a file
+
+Click the **paperclip** in the message box to attach files to a task, or to a follow-up message in the same session. Each
+file shows as a chip above the box; click its **×** to remove it.
+
+- **Images** (PNG, JPEG, GIF, WebP) are read by the model as images, so the model must be image-capable (see
+  [below](#choosing-a-provider-and-model)). A text-only model refuses them.
+- **Text files** (`.md`, `.txt`, `.csv`, `.json`, `.yaml`, `.log`, code files and other plain text) are inlined into the
+  message for any model.
+- **PDFs and other binary files are not supported.** Paste what you need from them, or extract the text first.
+- Up to 8 files per message: an image up to 3.5 MB, all images together up to 4.5 MB, a text file up to 40,000
+  characters, all text together up to 80,000. Anything refused is explained in the sidebar, and the files stay in the box
+  if the message is refused, so nothing has to be picked again.
+- Files are sent only with the message they are attached to. They are not shown while **Steering** or **Resuming**, where
+  the box takes words only.
+
+### Slash commands
+
+Type `/` in the message box to see the commands. They are shortcuts for controls that already exist:
+
+| Command | What it does |
+| --- | --- |
+| `/help` | Show the command list. |
+| `/new` | Start a new session on this tab (needs no running task). |
+| `/stop` | Stop the task running on this tab. |
+| `/resume` | Resume a stopped, failed, or interrupted task. |
+
+A command is never sent to the agent. `/stop` and `/resume` use the session you are looking at, and `/resume` never skips a
+pending approval card. **Enter** runs a complete command and completes a unique prefix first (`/st` → `/stop`), and
+**Escape** clears a half-typed command while the menu is showing. The send button still follows the message rules, so in a
+blocked box a command runs with Enter.
 
 ## Choosing a provider and model
 
@@ -239,7 +278,8 @@ Everything above applies. Edge's sidebar behaves differently:
 
 - **To your chosen provider** (and from it to the model's maker): your task and messages, the tab's URL and title, what
   the agent sees on the page (text and labels, with password and secret-looking field values left out), script source and
-  short result previews, page-tool names and results, and screenshots (image-capable models only).
+  short result previews, page-tool names and results, screenshots (image-capable models only), and any files you attach
+  (images, and the text of text files).
 - **Never sent:** other tabs, full datasets, diagnostics, or your key beyond the provider's own authorization header.
 - **Stored on your device:** sessions, the activity log, an action journal (fill values are not recorded), and datasets.
   Clear them under **Settings**.

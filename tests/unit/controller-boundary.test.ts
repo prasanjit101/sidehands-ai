@@ -120,6 +120,47 @@ describe('parseCommand', () => {
     expect(r).toEqual({ ok: true, cmd: { id: 'c', type: 'stop', sessionId: 's', generation: 2 } });
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
   });
+
+  // Files the user attached (lib/agent/attachments.ts): bound to the model's image types and libfx's limits.
+  describe('attachments', () => {
+    const textFile = { kind: 'text', name: 'notes.txt', mimeType: 'text/plain', data: 'eggs and milk' };
+    const imageFile = { kind: 'image', name: 'shot.png', mimeType: 'image/png', data: 'iVBORw0KGgo=' };
+    const start = { type: 'start', tabId: 3, task: 'Read these', modelId: 'openai/gpt-6.1-sol' };
+    const message = { type: 'message', sessionId: 's', generation: 1, text: 'and these' };
+
+    test('keeps valid text and image files on start and message', () => {
+      const files = [textFile, imageFile];
+      expect(parseCommand({ id: 'c1', ...start, attachments: files })).toEqual({ ok: true, cmd: { id: 'c1', ...start, attachments: files } });
+      expect(parseCommand({ id: 'c2', ...message, attachments: [textFile] })).toEqual({ ok: true, cmd: { id: 'c2', ...message, attachments: [textFile] } });
+    });
+
+    test('no files keeps the command without the field', () => {
+      expect(parseCommand({ id: 'c1', ...start, attachments: [] })).toEqual({ ok: true, cmd: { id: 'c1', ...start } });
+    });
+
+    // Canonical base64 for a few bytes over the per-image limit (4 chars per 3 bytes, padded to a multiple of 4).
+    const oversized = 'A'.repeat(4_666_672);
+
+    test.each([
+      { why: 'more files than allowed', attachments: Array.from({ length: LIMITS.attachmentFilesMax + 1 }, () => textFile) },
+      { why: 'an unknown kind', attachments: [{ ...textFile, kind: 'video' }] },
+      { why: 'a file without a name', attachments: [{ ...textFile, name: '' }] },
+      { why: 'an oversized name', attachments: [{ ...textFile, name: 'n'.repeat(LIMITS.attachmentNameMax + 1) }] },
+      { why: 'an empty text file', attachments: [{ ...textFile, data: '' }] },
+      { why: 'an image type models do not take', attachments: [{ ...imageFile, mimeType: 'image/svg+xml' }] },
+      { why: 'image data that is not base64', attachments: [{ ...imageFile, data: 'not base64!' }] },
+      { why: 'image data without whole-byte length', attachments: [{ ...imageFile, data: 'iVBORw0KGgo' }] },
+      { why: 'base64 with non-zero pad bits', attachments: [{ ...imageFile, data: 'AAB=' }] },
+      { why: 'base64 with non-zero two-byte pad bits', attachments: [{ ...imageFile, data: 'AR==' }] },
+      { why: 'image bytes that are not the declared type', attachments: [{ ...imageFile, mimeType: 'image/jpeg' }] },
+      { why: 'an image over the per-image limit', attachments: [{ ...imageFile, data: oversized }] },
+      { why: 'a text file over the per-file limit', attachments: [{ ...textFile, data: 'x'.repeat(LIMITS.attachmentTextChars + 1) }] },
+      { why: 'text past the total limit', attachments: [textFile, { ...textFile, data: 'x'.repeat(LIMITS.attachmentTextChars) }, { ...textFile, data: 'x'.repeat(LIMITS.attachmentTextChars) }] },
+    ])('rejects $why', ({ attachments }) => {
+      expect(parseCommand({ id: 'c3', ...start, attachments })).toEqual({ ok: false, id: 'c3', error: 'Invalid command.' });
+      expect(parseCommand({ id: 'c3', ...message, attachments })).toEqual({ ok: false, id: 'c3', error: 'Invalid command.' });
+    });
+  });
 });
 
 describe('TurnBudget (spec §11.3)', () => {

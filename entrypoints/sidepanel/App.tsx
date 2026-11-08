@@ -1,14 +1,17 @@
 // Tab-specific sidebar (spec §3, §6.1, §14). Renders the worker's PanelState and sends commands; it
 // never owns the agent loop. The tab comes only from ?tabId= (main.tsx), never the active tab.
 
-import { useEffect, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
-import { CURATED_MODELS, isOpencode, isValidModelId, PROVIDERS, providerOf } from '../../lib/agent/models';
+import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import { CURATED_MODELS, isOpencode, isValidModelId, modelOption, PROVIDERS, providerOf } from '../../lib/agent/models';
 import { acceptsMessage, canResume, isActive } from '../../lib/session/state';
+import { LIMITS } from '../../lib/shared/limits';
 import type { PanelState } from '../../lib/shared/protocol';
 import { openSidebar } from '../../lib/shared/sidebar';
-import type { ModelOption, ProviderId, SessionRecord, SessionStatus } from '../../lib/shared/types';
+import type { Attachment, ModelOption, ProviderId, SessionRecord, SessionStatus } from '../../lib/shared/types';
 import { useCommand, usePanel, type PanelClient, type Send } from './client';
+import { completeCommand, filterCommands, parseSlash } from './commands';
 import { ActivityLog, AttentionCard, Result } from './Conversation';
+import { ATTACHMENT_ACCEPT, readAttachments } from './files';
 import { KeySettings, KeySetup, LimitsNote, PrivacyNote, Unlock } from './Credentials';
 import { ConfirmButton, Datasets, Debug, ErrorText, Grants, NotifySetting, PageTools } from './Panels';
 import { Icon, IconButton, Tabs, type TabDef } from './ui';
@@ -291,7 +294,7 @@ function Sidebar({ client, tabId }: { client: PanelClient; tabId: number }) {
           the same box offers Resume. */}
       {(keyReady || (s && isActive(s.status)) || resumable) && (
         <footer className="composer">
-          <Composer state={state} send={send} modelId={modelId}>
+          <Composer state={state} send={send} modelId={modelId} imageCapable={modelOption(modelId, state.models).image}>
             {/* Where requests go is part of choosing a model, so it sits next to it. */}
             <ProviderPicker
               compact
@@ -675,9 +678,26 @@ const REJECT_HINT: Partial<Record<SessionStatus, string>> = {
   stopping: 'Stopping…',
 };
 
-function Composer({ state, send, modelId, children }: { state: PanelState; send: Send; modelId: string; children?: ReactNode }) {
+function Composer({
+  state,
+  send,
+  modelId,
+  imageCapable,
+  children,
+}: {
+  state: PanelState;
+  send: Send;
+  modelId: string;
+  /** Whether the model in this box reads images (spec §7.2): an image cannot be attached to a text-only model. */
+  imageCapable: boolean;
+  children?: ReactNode;
+}) {
   const [text, setText] = useState('');
-  const { run, busy, error } = useCommand(send);
+  const [files, setFiles] = useState<Attachment[]>([]);
+  const [fileError, setFileError] = useState<string | null>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const { run, busy, error, setError } = useCommand(send);
   const s = state.session;
   const fresh = !s?.task;
   const mode = !s?.task ? 'start' : acceptsMessage(s.status);
@@ -685,6 +705,9 @@ function Composer({ state, send, modelId, children }: { state: PanelState; send:
   // Stopped, failed or interrupted: Resume is the only way on, so this box drives it (spec §3.4). Not the paused states —
   // those are answered on the request's own card, and a resume there only reopens the gate (spec §4.1).
   const resumeMode = !!s && canResume(s.status, null);
+  // Only a start and a follow-up carry files (spec §7.7): steering and Resume have no attachment field, and their box is
+  // one line, so the paperclip and the chips stay off there.
+  const carryFiles = mode !== 'steer' && !resumeMode;
 
   const blocked =
     mode === 'reject' && !resumeMode
@@ -699,27 +722,70 @@ function Composer({ state, send, modelId, children }: { state: PanelState; send:
               ? 'The agent can’t run in this browser right now.'
               : null;
 
+  // The new selection is added to the files already attached: what could be read is kept, what could not is said
+  // per file. The input is emptied so choosing the same file again still fires a change.
+  const pickFiles = async (picked: File[]) => {
+    if (!picked.length) return;
+    const { attachments, errors } = await readAttachments(picked, { imageCapable, existing: files });
+    setFiles(attachments);
+    setFileError(errors.length > 0 ? errors.join(' ') : null);
+  };
+
   const submit = async () => {
+    // A slash command is handled before `blocked`: /help and /stop must work in a box that would refuse a message.
+    const slash = parseSlash(text, {
+      tabId: state.tabId,
+      session: s && { sessionId: s.sessionId, generation: s.generation, status: s.status },
+      resume: resumeMode,
+    });
+    if (slash) {
+      if (busy) return;
+      setError(null);
+      if (slash.kind === 'help') setText('/'); // the menu is the help; it has no state of its own
+      else if (slash.kind === 'error') {
+        setText('');
+        setError(slash.message);
+      } else {
+        setText('');
+        await run(slash.command); // failures show through the command error below
+      }
+      return;
+    }
     const t = text.trim();
     // Resume needs no message; the others do.
     if (blocked || busy || (!t && !resumeMode)) return;
     setText('');
+    const attached = carryFiles && files.length > 0 ? files : undefined;
     const r = await run(
       resumeMode
         ? { type: 'resume', sessionId: s!.sessionId, generation: s!.generation, ...(t && { text: t }) }
         : fresh || !s
-          ? { type: 'start', tabId: state.tabId, task: t, modelId }
-          : { type: 'message', sessionId: s.sessionId, generation: s.generation, text: t },
+          ? { type: 'start', tabId: state.tabId, task: t, modelId, ...(attached && { attachments: attached }) }
+          : { type: 'message', sessionId: s.sessionId, generation: s.generation, text: t, ...(attached && { attachments: attached }) },
     );
-    // Keep the user's words only when the worker certainly didn't act on them. After a lost reply the
-    // snapshot shows what happened; restoring would make Enter replay the task as steering (A03).
-    if (!r.ok && !r.uncertain) setText((cur) => cur || t);
+    // Keep the user's words and files only when the worker certainly didn't act on them. After a lost reply the
+    // snapshot shows what happened; restoring would make Enter replay the task as steering (A03). The files go once
+    // the command has certainly been accepted, so a refused send leaves them in the box.
+    if (r.ok) {
+      setFiles([]);
+      setFileError(null);
+    } else if (!r.uncertain) setText((cur) => cur || t);
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    // Escape leaves a half-typed command (the menu is exactly that), never a longer draft that happens to start with
+    // "/", and never an in-flight IME composition.
+    if (e.key === 'Escape' && menu.length > 0 && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      setText('');
+      setError(null);
+      return;
+    }
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
-      void submit();
+      const completion = completeCommand(text, menu);
+      if (completion) setText(completion);
+      else void submit();
     }
   };
 
@@ -733,6 +799,8 @@ function Composer({ state, send, modelId, children }: { state: PanelState; send:
         : 'Send a follow-up…';
   // What is worth saying about this message box, if anything: why it is blocked, what it will do (spec §3.4, §3.6).
   const hint = blocked ?? (resumeMode ? 'Resume continues from a fresh look at the page.' : mode === 'steer' ? 'Messages now steer the running task.' : null);
+  // The menu shows while the box holds one word starting with "/"; never in Resume mode, whose box is a guidance line.
+  const menu = resumeMode ? [] : filterCommands(text);
 
   return (
     <form
@@ -745,18 +813,81 @@ function Composer({ state, send, modelId, children }: { state: PanelState; send:
       <label htmlFor="msg" className="sr-only">
         {resumeMode ? 'Guidance for the resumed task (optional)' : mode === 'steer' ? 'Steering message' : fresh ? 'Task' : 'Follow-up message'}
       </label>
+      {carryFiles && (
+        <input
+          ref={fileInput}
+          type="file"
+          hidden
+          multiple
+          accept={ATTACHMENT_ACCEPT}
+          onChange={(e) => {
+            const picked = [...(e.target.files ?? [])];
+            e.target.value = ''; // the same file can be chosen again
+            void pickFiles(picked);
+          }}
+        />
+      )}
+      {menu.length > 0 && (
+        <ul className="slash-menu" aria-label="Slash commands">
+          {menu.map((c) => (
+            <li key={c.name}>
+              <button
+                type="button"
+                onClick={() => {
+                  setText(`${c.usage} `);
+                  setError(null);
+                  input.current?.focus();
+                }}
+              >
+                <span className="mono">{c.usage}</span> <span className="muted">{c.description}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {carryFiles && files.length > 0 && (
+        <ul className="files" aria-label="Attached files">
+          {files.map((file, at) => (
+            <li key={`${file.name} ${at}`}>
+              <span className="name" title={file.name}>
+                {file.name}
+              </span>
+              <IconButton
+                icon="close"
+                label={`Remove ${file.name}`}
+                onClick={() => {
+                  setFiles((cur) => cur.filter((_, i) => i !== at));
+                  setFileError(null);
+                }}
+              />
+            </li>
+          ))}
+        </ul>
+      )}
       <textarea
         id="msg"
+        ref={input}
         rows={1}
         value={text}
         placeholder={placeholder}
         aria-describedby={hint ? 'msg-hint' : undefined}
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => {
+          setText(e.target.value);
+          setError(null);
+        }}
         onKeyDown={onKeyDown}
       />
       <div className="compose-meta">
         {children}
         <div className="compose-actions">
+          {carryFiles && (
+            <IconButton
+              icon="attach"
+              label="Attach files"
+              disabled={files.length >= LIMITS.attachmentFilesMax}
+              onClick={() => fileInput.current?.click()}
+            />
+          )}
           {running && s && (
             <IconButton
               icon="stop"
@@ -789,6 +920,10 @@ function Composer({ state, send, modelId, children }: { state: PanelState; send:
           {hint}
         </p>
       )}
+      {/* Always mounted: a live region filled in the same commit it appears is often missed by screen readers. */}
+      <p className="muted" role="status">
+        {fileError}
+      </p>
       <ErrorText error={error} />
     </form>
   );

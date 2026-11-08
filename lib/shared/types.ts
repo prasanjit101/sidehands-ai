@@ -49,6 +49,17 @@ export interface ToolOutcome {
 
 export type ScriptEffect = 'ui_state' | 'form_values' | 'submit' | 'navigate' | 'network' | 'destructive';
 
+/** Image types the engine accepts (libfx: PNG, JPEG, GIF, WebP). */
+export type ImageMime = 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
+
+/**
+ * A file the user attached to a task or message. Image data is canonical base64 (no `data:` prefix);
+ * text data is the file's UTF-8 text.
+ */
+export type Attachment =
+  | { kind: 'image'; name: string; mimeType: ImageMime; data: string }
+  | { kind: 'text'; name: string; mimeType: string; data: string };
+
 export interface PageToolAnnotations {
   readOnlyHint?: boolean;
   destructiveHint?: boolean;
@@ -175,7 +186,7 @@ interface ActivityBase {
 }
 
 export type ActivityEntry =
-  | (ActivityBase & { kind: 'user'; text: string; steering?: boolean })
+  | (ActivityBase & { kind: 'user'; text: string; steering?: boolean; files?: string[] })
   | (ActivityBase & { kind: 'assistant'; text: string })
   | (ActivityBase & {
       kind: 'tool';

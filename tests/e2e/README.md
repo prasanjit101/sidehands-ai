@@ -205,7 +205,7 @@ work on it unchanged.
 
 | Journey | Acceptance | What it proves |
 | --- | --- | --- |
-| J1 | A01 A02 A26 A50 | Contact form on background A: inspect, fill ×3, scroll, key, click, wait_for, finish. B stays active with its text, focus, and scroll. A is never activated. The result, evidence, activity, and journal are shown, with no fill values in the journal. |
+| J1 | A01 A02 A26 A50 | Contact form on background A: inspect, fill ×3, scroll, key, click, wait_for, finish. B stays active with its text, focus, and scroll. A is never activated. The result, its evidence (one click away under the result), the activity, and the journal are shown, with no fill values in the journal. |
 | J2 | A28 A29 A34 A35 | Extraction on two pages with dedupe (3 batches, 100 rows). A syntax error is `invalid_input` and an empty selector gives an honest 0. Sidebar preview and paging. JSON and CSV exports match the dataset. |
 | J3a/b/c | A04 A05 A32 A16 | Stop during a pending model request: the request is aborted, and the late tool call dispatches nothing. A late scraping batch never runs. An approval sent after Stop is refused and runs nothing. |
 | J4 | A43 A45 | The approval card shows purpose, world, effects, args, and full source. Reject runs nothing. Allow once runs and is journaled. A task grant covers later isolated scripts. A page-world script is highlighted, has no "allow for task", and is not covered by the grant. |
