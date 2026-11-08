@@ -14,21 +14,21 @@
     "test:e2e": "wxt build --mode e2e && playwright test"
   },
   "dependencies": {
-    "@cfworker/json-schema": "4.1.1",
-    "libfx": "0.0.13",
-    "react": "19.3.0",
-    "react-dom": "19.3.0"
+    "@cfworker/json-schema": "4.1.6",
+    "libfx": "0.0.16",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
   },
   "devDependencies": {
-    "@playwright/test": "1.64.0",
+    "@playwright/test": "1.65.0",
     "@types/node": "^24.19.2",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
     "@wxt-dev/module-react": "1.2.2",
-    "fake-indexeddb": "6.2.5",
+    "fake-indexeddb": "6.2.7",
     "typescript": "7.0.2",
-    "vitest": "5.0.4",
-    "wxt": "0.21.4"
+    "vitest": "5.1.0",
+    "wxt": "0.21.5"
   },
   "packageManager": "pnpm@12.4.1"
 }

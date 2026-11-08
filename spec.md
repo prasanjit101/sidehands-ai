@@ -29,7 +29,7 @@ This document is standalone. It describes a new product and makes no assumptions
 | Application backend | None. Orchestration, state, browser control, and UI run inside the extension. |
 | Credentials | Each user supplies a key for each model provider they use (AI Gateway, OpenRouter, OpenCode Console, OpenCode Go). No shared application key is bundled. The key is session-only by default; "remember on this device" stores it encrypted under a passkey (§13.1). |
 | Model choice | A curated list of Gateway models verified with the browser tools, plus an advanced field for any Gateway model ID (marked untested). OpenRouter and OpenCode Console (pay-as-you-go and Go) are also offered, limited to models that accept image and text input and support tool calling (§7.2). The model, and so its provider, is fixed per session in v1. Direct credentials for other providers are outside the initial release. |
-| Engine | Engine-neutral adapter (§6.3). The only v1 implementation uses the headless `createFxAgent()` API from `libfx/browser`, subject to the compatibility gate in this document. The Vercel AI SDK tool loop is the named alternative if fx fails Phase 0 or is replaced later; it is not built in v1. |
+| Engine | Engine-neutral adapter (§6.3). The only v1 implementation uses the headless `createFxEngine()` API from `libfx/wasm`, subject to the compatibility gate in this document. The Vercel AI SDK tool loop is the named alternative if fx fails Phase 0 or is replaced later; it is not built in v1. |
 | Browser control | Use `chrome.debugger` and supported Chrome DevTools Protocol (CDP) domains. |
 | Script execution | Two modes through the debugger-controlled script runner: extraction scripts (read-only, side-effect-checked, run without per-call approval) and action scripts (may change the page, require approval). |
 | WebMCP | In the MVP, feature-detected. Tools present on the page at task start become first-class agent tools; meta-tools cover tools on later pages. Consequential calls require approval. Unsupported browsers fall back to DOM tools. |
@@ -366,7 +366,7 @@ This section describes the fx implementation of the engine adapter (§6.3). Noth
 
 ### 7.1 Runtime and version
 
-Use `createFxAgent()` from `libfx/browser`. Documentation reviewed on 2026-10-12 describes `libfx@0.0.13`; pin an exact tested package version and retain its lockfile. Recheck the installed API before implementation, because some published examples use older versions.
+Use `createFxEngine()` from `libfx/wasm`. Documentation reviewed on 2026-10-12 describes `libfx@0.0.13`; the pin has since moved to `libfx@0.0.16`, where `createFxAgent()` names the *durable* agent and the engine factory is `createFxEngine()` (journals are versioned, so a checkpoint saved by a newer libfx is refused by an older one with `FxJournalVersionError`). Pin an exact tested package version and retain its lockfile. Recheck the installed API before implementation, because some published examples use older versions.
 
 - Bundle `fx-core.wasm` with the extension.
 - Pass a packaged asset URL explicitly if the bundler does not preserve the default asset resolution.

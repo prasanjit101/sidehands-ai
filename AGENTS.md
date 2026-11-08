@@ -7,7 +7,7 @@ Gentic Browser AI is a Chrome and Microsoft Edge (MV3, 142+) extension: a tab-sp
 ## Stack
 
 - WXT (Vite-based MV3 framework), React 19, TypeScript, pnpm
-- Agent engine: `libfx/browser` (`createFxAgent()`) behind an engine-neutral adapter; Vercel AI SDK tool loop is the fallback (spec §6.3)
+- Agent engine: `libfx/wasm` (`createFxEngine()`) behind an engine-neutral adapter; Vercel AI SDK tool loop is the fallback (spec §6.3)
 - Browser control: `chrome.debugger` / Chrome DevTools Protocol
 
 ## Layout

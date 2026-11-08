@@ -13,7 +13,7 @@ The session controller uses only the exports below. Nothing outside `lib/engine/
 | File | Role |
 | --- | --- |
 | `lib/engine/fx.ts` | `fxEngine: AgentEngine`. The only file that imports libfx. |
-| `lib/engine/libfx.d.ts` | Local typing for `libfx/wasm`, because libfx ships no `.d.ts`. |
+| ~~`lib/engine/libfx.d.ts`~~ | **Gone.** libfx 0.0.16 ships `types/wasm.d.ts`, so `libfx/wasm` is typed for real (`FxEngine`, `FxEngineTurn`, `FxHostTool`, `FxToolResult`, `FxEngineEvent`). |
 | `lib/engine/gateway-fetch.ts` | `createGatewayFetch()`, the destination-restricted `fetch`. |
 | `lib/agent/models.ts` | `CURATED_MODELS`, `modelOption()`, `isValidModelId()`. |
 | `lib/agent/instructions.ts` | `buildInstructions()`. |
@@ -36,7 +36,7 @@ The session controller uses only the exports below. Nothing outside `lib/engine/
 
 ```ts
 // lib/engine/fx.ts
-export const fxEngine: AgentEngine; // id 'fx', version '0.0.13', capabilities {checkpoint, steer, imageToolResults}: all true
+export const fxEngine: AgentEngine; // id 'fx', version '0.0.16', capabilities {checkpoint, steer, imageToolResults}: all true
 
 // lib/engine/gateway-fetch.ts
 export interface GatewayRequestInfo { url: string; status?: number; ms: number; error?: string }

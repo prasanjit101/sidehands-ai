@@ -1,16 +1,17 @@
 // fx implementation of the engine adapter (spec §6.3, §7). The only file that imports libfx.
-// `libfx/wasm` (fx-sdk.js) avoids the `libfx/browser` entry, which would also bundle fx-term.wasm.
+// `libfx/wasm` names no packaged asset, so we pass our own `wasm` URL (packaged by wxt.config.ts); the
+// `libfx/browser` entry would hard-code a URL the MV3 build cannot resolve.
 
 import {
-  createFxAgent,
+  createFxEngine,
   listModels as fxListModels,
   supportsJspi,
-  type FxAgent,
-  type FxDiagnosticEvent,
-  type FxTool,
-  type FxTurn,
+  type FxEngine,
+  type FxEngineEvent,
+  type FxEngineTurn,
+  type FxHostTool,
+  type FxToolResult,
   type FxTurnEvent,
-  type FxTypedToolResult,
 } from 'libfx/wasm';
 import type { PublicPath } from 'wxt/browser';
 import type { ToolOutcome, ToolStatus } from '../shared/types';
@@ -25,9 +26,9 @@ import type {
 } from './types';
 
 /** Pinned in package.json; tags checkpoints (spec §6.3, §7.1). */
-const FX_VERSION = '0.0.13';
+const FX_VERSION = '0.0.16';
 const ERROR_SUMMARY_MAX = 300;
-// ponytail: fx 0.0.13 retries 429/5xx forever (backoff 0.25 s doubling, capped at 30 s). Give up once
+// ponytail: fx 0.0.16 retries 429/5xx forever (backoff 0.25 s doubling, capped at 30 s; re-verified on 0.0.16). Give up once
 // they have lasted this long (in practice ~61 s); a hosted retry policy or Retry-After support is the upgrade.
 const GATEWAY_RETRY_WINDOW_MS = 60_000;
 
@@ -73,9 +74,11 @@ export const fxEngine: AgentEngine = {
   async createConversation(config) {
     const redact: Redact = (error) => redactError(error, config.apiKey);
     const holder = { turn: newWatch(), label: config.providerLabel ?? 'AI Gateway' };
-    let agent: FxAgent;
+    let agent: FxEngine;
     try {
-      agent = await createFxAgent({
+      // `createFxEngine` keeps the conversation in this process, with `checkpoint()` for our own storage.
+      // 0.0.16's `createFxAgent` is the *durable* agent: it owns the session, so turns lose steer/cancel.
+      agent = await createFxEngine({
         apiKey: config.apiKey,
         model: config.modelId,
         instructions: config.instructions,
@@ -104,13 +107,13 @@ export const fxEngine: AgentEngine = {
   },
 };
 
-function conversation(agent: FxAgent, redact: Redact, holder: Holder): EngineConversation {
+function conversation(agent: FxEngine, redact: Redact, holder: Holder): EngineConversation {
   return {
     /** Throws synchronously if a turn is already running or the conversation is closed. */
     startTurn(input, signal): EngineTurn {
       const previous = holder.turn;
       const watch = (holder.turn = newWatch());
-      let turn: FxTurn;
+      let turn: FxEngineTurn;
       try {
         turn = agent.prompt(input, { signal });
       } catch (error) {
@@ -162,7 +165,7 @@ function conversation(agent: FxAgent, redact: Redact, holder: Holder): EngineCon
  * unread turn would otherwise stall under fx's backpressure. A failed turn ends the stream quietly:
  * the (redacted) error is reported once, through `result`.
  */
-function singleConsumer(turn: FxTurn, watch: GatewayWatch): AsyncIterable<EngineEvent> {
+function singleConsumer(turn: FxEngineTurn, watch: GatewayWatch): AsyncIterable<EngineEvent> {
   let taken = false;
   return {
     [Symbol.asyncIterator]() {
@@ -173,7 +176,7 @@ function singleConsumer(turn: FxTurn, watch: GatewayWatch): AsyncIterable<Engine
   };
 }
 
-async function* mapEvents(turn: FxTurn, watch: GatewayWatch): AsyncGenerator<EngineEvent, void, undefined> {
+async function* mapEvents(turn: FxEngineTurn, watch: GatewayWatch): AsyncGenerator<EngineEvent, void, undefined> {
   try {
     for await (const event of turn) {
       if (event.type === 'text_delta') {
@@ -208,11 +211,14 @@ function mapEvent(event: FxTurnEvent): EngineEvent | null {
   }
 }
 
-function toFxTool(spec: HostToolSpec, redact: Redact, onDiagnostic: Diagnose): FxTool {
+function toFxTool(spec: HostToolSpec, redact: Redact, onDiagnostic: Diagnose): FxHostTool {
   return {
     name: spec.name,
     description: spec.description,
     inputSchema: spec.inputSchema,
+    // fx 0.0.16 runs a call alone (`writes` defaults to `!idempotent`). Browser control is stateful and
+    // tab-scoped, so no call here is safe to run twice or concurrently (spec §5.4, §9.6).
+    idempotent: false,
     async execute(input, { signal }) {
       let outcome: ToolOutcome;
       try {
@@ -245,7 +251,7 @@ const NOT_FAILED = new Set<ToolStatus>(['success', 'uncertain', 'needs_attention
  * the same JSON as an error result. A typed result cannot carry the flag alone, because the 0.0.13 core
  * rejects `images: []` as an invalid typed tool result.
  */
-function toFxResult(outcome: ToolOutcome): string | FxTypedToolResult {
+function toFxResult(outcome: ToolOutcome): string | FxToolResult {
   if (!outcome || typeof outcome !== 'object') {
     return toFxResult({ status: 'error', summary: 'The tool returned no result.' });
   }
@@ -256,7 +262,7 @@ function toFxResult(outcome: ToolOutcome): string | FxTypedToolResult {
   } catch {
     return toFxResult({ status: 'error', summary: 'The tool result could not be serialized.' });
   }
-  const rich: FxTypedToolResult | undefined = images?.length
+  const rich: FxToolResult | undefined = images?.length
     ? {
         type: 'libfx.tool-result',
         text,
@@ -295,7 +301,7 @@ function watchGateway(fetchFn: typeof fetch, holder: Holder): typeof fetch {
 }
 
 /** Records text fx queues after a failed model response: fx wrote it, the model did not. */
-function noteFxText(event: FxDiagnosticEvent, watch: GatewayWatch): void {
+function noteFxText(event: FxEngineEvent, watch: GatewayWatch): void {
   if (event.type !== 'acp.receive' || (watch.failedStatus === null && watch.gaveUp === null)) return;
   const message = event.message as
     | { method?: unknown; params?: { update?: { sessionUpdate?: unknown; content?: { text?: unknown } } } }
@@ -355,11 +361,14 @@ const FORWARDED_FIELDS = [
   'reason',
 ] as const;
 
-function forwardDiagnostic(event: FxDiagnosticEvent, onDiagnostic: Diagnose): void {
+function forwardDiagnostic(event: FxEngineEvent, onDiagnostic: Diagnose): void {
   if (!onDiagnostic || !FORWARDED_EVENTS.has(event.type)) return;
   const data: Record<string, unknown> = {};
+  // The real `FxEngineEvent` is a discriminated union with no index signature, so look up the forwarded
+  // fields through a record; only primitives are copied, so nothing structural leaks (spec §17).
+  const fields = event as unknown as Record<string, unknown>;
   for (const key of FORWARDED_FIELDS) {
-    const value = event[key];
+    const value = fields[key];
     if (typeof value === 'number' || typeof value === 'boolean') data[key] = value;
     else if (typeof value === 'string') data[key] = value.slice(0, 200);
   }

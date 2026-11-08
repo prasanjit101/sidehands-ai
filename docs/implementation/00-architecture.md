@@ -56,9 +56,10 @@ Final, reviewed APIs (with behavior details and integration obligations) are in 
 
 ### lib/engine/fx.ts
 ```ts
-export const fxEngine: AgentEngine;   // id 'fx', version '0.0.13', capabilities {checkpoint:true, steer:true, imageToolResults:true}
+export const fxEngine: AgentEngine;   // id 'fx', version '0.0.16', capabilities {checkpoint:true, steer:true, imageToolResults:true}
 ```
 - Imports from `libfx/wasm` (fx-sdk.js) and passes `wasm: browser.runtime.getURL('/fx-core.wasm')` (packaged by wxt.config.ts).
+- Uses `createFxEngine()` (0.0.16); every host tool sets `idempotent: false`, so fx runs browser-control calls one at a time.
 - Converts `ToolOutcome` with `images` to `{type:'libfx.tool-result', text, images}`; otherwise returns the outcome object.
 - Maps fx events: text_delta→text, tool_start→tool_start, tool_end→tool_end, user_message→steering_applied (sent when fx queues a steer, so the controller tracks delivery by model requests instead); drops reasoning.
 
