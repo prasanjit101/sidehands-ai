@@ -11,7 +11,7 @@ the host tools, one instance per run, bound to that run's fence.
 
 | Spec | Where |
 | --- | --- |
-| §6.2 listeners registered synchronously at worker start | `entrypoints/background.ts` `main()` |
+| §6.2 listeners registered synchronously at worker start | `entrypoints/background.ts` `main()` (`listenForNoticeClicks()`, the startup `clearAttentionNotices()` sweep, and `permissions.onAdded` → `listenForNoticeClicks`) |
 | §12.3 no global panel; panel bound to its tab | `wxt.config.ts` strips WXT's `side_panel.default_path`, and `sidePanel.setOptions({enabled:false})` runs at start; per-tab `path: sidepanel.html?tabId=N` on action click through `openSidebar()` (`lib/shared/sidebar.ts`, shared with the sidebar's Edge hand-over button; and for the new id in `onTabReplaced`); `open()` not awaited (user gesture). Edge differences: [edge-support.md](edge-support.md) |
 | §13 validate sender, session, schema | `panelPortTabId()`, `parseCommand()`, `own()` / `sameTab()` |
 | §2.1 one running task across the extension | `assertNoActiveTask()` then `claim()` with no await between |
@@ -26,7 +26,7 @@ the host tools, one instance per run, bound to that run's fence.
 | §7.6 idle checkpoint (restore is Phase 2) | `checkpoint()` after a settled or completed turn |
 | §8.2 status only through `state.ts` | `move()` |
 | §8.3 run fence | `stale()`, `gate()`, generation advance first in `endRun()` |
-| §10, A15, A16, A17 attention | `raise()`, `show()`, `respond()`, `answer()`, `dialogGone()`, global badge (`badge()`) |
+| §10, §12.1, A15, A16, A17 attention, notices | `raise()`, `show()`, `respond()`, `answer()`, `dialogGone()`, global badge (`badge()`), notice through `showAttentionNotice()` / `clearAttentionNotice()` (`lib/shared/attention-notice.ts`); `entrypoints/background.ts` registers the click listener and calls the startup sweep |
 | §9.4, A17 child tabs and popups | driver `popup` signal (A's own `Page.windowOpen`) → `onPopup()` |
 | §3.2 file choosers | driver `file_chooser` signal → `manual_step` card |
 | §10.1, A46 grants | ended (`endGrants`) on `claim`, `settle` (turn end), `complete`, `endRun`, restart; `grantsAfterOriginChange` on navigation and reattach |
@@ -35,7 +35,7 @@ the host tools, one instance per run, bound to that run's fence.
 | §11.3 budgets | `TurnBudget`, model requests in `gatewayFetch()`, per-turn wall clock, consecutive failures → replan once, then fail |
 | §9.5.5 datasets | `appendRows()` (serialized per run; row, page, and per-run limits; `incomplete` until the turn ends cleanly), `dataset_*` commands |
 | §9.6.3 start-snapshot page tools, rediscovery | `setupRun()` passes listed, non-oversized tools, capped at `pageToolsFirstClass`; `rediscover()` after a document change or a re-attach |
-| §14, §15 user-facing failures, diagnostics | `failureFor()`, attach and engine errors in user terms (raw text in diag), `run.end` reason, `grant.revoke` for bulk ends, `store.journal_failed`, `diagnostics_export` |
+| §14, §15 user-facing failures, diagnostics | `failureFor()`, attach and engine errors in user terms (raw text in diag), `run.end` cause, the export's `session` summary, `diagRestore()` (`lib/shared/diag.ts`), `grant.revoke` for bulk ends, `store.journal_failed`, `diagnostics_export` |
 
 ## Public API
 
@@ -75,6 +75,9 @@ driver's `popup` signal instead.
 - `message`, `stop`, `resume`, `close` carry the session `generation` the sidebar rendered (spec §6.1, §8.3). A
   mismatch is refused with "The task changed; check its status." So a command from a view that lags behind never
   applies to a newer run (e.g. a Stop meant for a run that already ended reaching the one Resume started).
+- `resume` takes an optional `text` (trimmed, bounded by `TEXT_MAX`): the line the user typed with Resume. It is appended
+  to the first turn's input as "The user added: …" and noted once as their message. The resume itself is unchanged — a
+  fresh conversation with a fresh observation and the recovery summary (spec §11.2), never a replay.
 - Events: `state` (debounced 50 ms, pushed to every open sidebar), `activity` (batched every `activityFlushMs`),
   `reply`. The key never appears in state (spec §13.1).
 
@@ -203,6 +206,17 @@ leave-page check, the runner's setup, the page-tool re-check) sends nothing and 
 - File choosers: the driver's `file_chooser` signal raises a `manual_step` card ("File uploads need you").
 - Driver navigation: a user-initiated navigation while `running` raises `user_navigation`. On "continue", the agent
   is steered to re-inspect.
+- Notifications (spec §10, §12.1): the notice mirrors the badge and nothing else. When `badge()` switches its text to
+  `!`, it records `noticeTab` and calls `showAttentionNotice(tabId, () => noticeTab === tabId)`, logging the outcome as
+  `attention.notice` (`shown`, `no_permission`, `in_view`, `unwanted`, or `failed`). Leaving `!` clears that notice and
+  drops `noticeTab`. A notice appears only when the permission is granted and the task tab is not the active tab of a
+  focused window; the module checks both and re-reads `wanted()` after `create()` resolves, so a card answered while the
+  call was in flight leaves nothing on screen. A queued second card never changes the badge, so it shows no second
+  notice, and a card raised while the user is on the task tab is not offered later. Routine progress never reaches `!`,
+  so it never notifies (spec §14). A click clears the notice, starts activating the tab (its window is focused once that
+  resolves), and opens the tab's own sidebar in the same gesture without awaiting the activation; a click for a closed tab
+  activates nothing. `listenForNoticeClicks()` is idempotent, so the startup call and
+  `permissions.onAdded` together register one listener even when the user grants the permission mid-run.
 
 ### Sidebar close (spec §4.1)
 
@@ -249,6 +263,22 @@ Tool rows stream in place. The badge is global, not per tab: `•` while a task 
 user, empty otherwise, set only on change. A tab-specific badge shows only while that tab is selected, so the user on
 B never saw it (spec §3.5, A15); one task is active at a time, so the global badge is its badge. A new worker sets it
 from scratch.
+
+`run.end` says why a run ended (spec §15). `endRun()` and both `Failure` constructions require a `RunEndCause`:
+`cancelled` (Stop, a closed tab or sidebar, the debugging bar), `provider_or_network`, `browser`, `limit`, `setup`,
+`engine`, or `restart`. A `Failure` carries it as `endCause` (named apart from `Error.cause`) and `failureFor()` passes
+it through; anything else from the engine or the transport is `provider_or_network`. The entry is
+`diag('run.end', { sessionId, kind, cause, reason })`. The one entry without a `reason` is the worker-restart interrupt in
+`init()`: `{ sessionId, kind: 'interrupt', cause: 'restart' }`, since no failure text applies. A successful run emits no
+`run.end`: it shows in the export as the session's `status` (a completed task also logs `run.finish`).
+
+Diagnostics persistence lives in `lib/shared/diag.ts`. `init()` awaits `diagRestore()` before its first `diag()` call,
+which puts the entries a lost worker left in `storage.session['diagnostics']` before the new ones, keeps the newest
+2,000, and turns on a debounced (1,000 ms) write of the whole ring. A malformed stored value is ignored, and without
+`diagRestore()` (tests, other contexts) nothing is written. The export's `session` object is the exporting sidebar's own
+tab: `status`, `failure`, `modelId`, `provider`, `engineId`, `engineVersion`, `generation`, `usage`, `createdAt`,
+`updatedAt`, and `journal` (a count per action status). It never carries the task, tab title or URL, result, pending
+request, activity, or an action's arguments or evidence (spec §13, §15).
 
 Datasets: `appendRows()` refuses a 21st dataset in a run (`datasetsPerRun`), stops adding batches at
 `datasetBatchesMax` (the batch is not added and the dataset becomes partial), caps rows at `datasetRowsMax`, and marks
@@ -307,6 +337,10 @@ a dataset with more than 500 columns is refused (JSON keeps every field) instead
 | Tab replaced: a panel already open for the old tab id keeps its `panel:<old id>` port. Not reproduced: on Chromium 156, `tabs.discard` keeps the tab id and fires no `tabs.onReplaced`, and no replacement was seen otherwise (prerender2 activates in place) | Reconcile the old `panel:<id>` port with the session's new id, once a Chrome path that fires `onReplaced` is found |
 | Earlier sessions: the newest 20 are listed; older ones are reached by Clear all or retention | Paging in the list |
 | Lifecycle history bounded by count | Per-tab windows |
+| A notice follows the badge's entry into `!` only: a card that queues while the badge already shows `!`, and one that arrives while the user is on the task tab, get no notice and are not offered later | Re-offer once when the user switches away from the task tab while attention is pending |
+| A replaced task tab (prerender) leaves its old tab id in a notice already on screen: clicking it activates nothing, though the badge and the sidebar name the new id | Rebuild the notice for the new id in `onTabReplaced` |
+| A worker that dies inside the 1,000 ms diagnostics debounce loses the entries it logged in that second | Write on every entry, or flush on suspend |
+| On Edge a notification click may activate the tab without opening the sidebar: activation is asynchronous, so `sidePanel.open()` can still see the old active tab. The toolbar click works (edge-support.md E3) | Wait for activation before opening, which the click gesture does not allow |
 
 ## Needs verification on real Chrome
 
@@ -324,7 +358,7 @@ a dataset with more than 500 columns is refused (JSON keeps every field) instead
 ## Tests
 
 ```sh
-pnpm exec vitest run tests/unit/controller-boundary.test.ts tests/unit/controller-attention.test.ts tests/unit/recovery.test.ts
+pnpm exec vitest run tests/unit/controller-boundary.test.ts tests/unit/controller-attention.test.ts tests/unit/attention-notice.test.ts tests/unit/diag.test.ts tests/unit/recovery.test.ts
 ```
 
 - `controller-boundary.test.ts`: port acceptance (wrong tab, extension, page, duplicated or non-canonical ids),
@@ -341,6 +375,23 @@ pnpm exec vitest run tests/unit/controller-boundary.test.ts tests/unit/controlle
 - `controller-attention.test.ts` also (regression, spec §10): a confirm dialog that opens while `navigate` checks the
   leave-page guard pauses the run, and the real tools and actions then send no `Page.navigate` (`cancelled`); after
   the dialog card is answered, the next navigate is sent.
+- `attention-notice.test.ts`: the notice module against the fake browser, with the real `openSidebar()`. A click opens
+  the task tab's own sidebar inside the gesture (`sidePanel.open` with no await before it, after `tabs.update`); foreign
+  or malformed ids do nothing; a click for a closed tab activates nothing and throws nothing; granting the permission
+  while the worker runs still handles a later click (two `listenForNoticeClicks()` calls register one listener); one
+  fixed-text notice only with the permission and only while the tab is out of view; a notice no longer wanted after the
+  checks is not shown, and one answered while `create()` was in flight is cleared; a revoked permission or a failed
+  check never throws; a leftover `attention:*` notice is cleared at startup while unrelated notifications survive.
+- `diag.test.ts`: entries logged before a worker restart survive it (a fresh module reads what `storage.session` holds),
+  the restored ring keeps the newest 2,000, nothing is written until `diagRestore()` opts in, a corrupt stored value is
+  ignored and a malformed entry dropped without losing its intact neighbours, and a burst of entries costs one write.
+- `controller-attention.test.ts` (spec §10, A15): a card on a background task tab shows one notice with no page details,
+  and answering it clears the notice; no notice while the user is on the task tab (`attention.notice` `in_view`);
+  without the permission the `!` badge still shows and nothing throws; routine progress never notifies; a card answered
+  before the permission and tab checks finish leaves no notice.
+- `controller-attention.test.ts` (spec §15): each abnormal end names its cause (`cancelled`, `provider_or_network`,
+  `browser`, `restart`); the `session` summary counts an `uncertain` action in `journal`; the export carries no task text,
+  typed value, page URL, or key.
 - `recovery.test.ts`: DO NOT REPEAT vs. safe, settled labels, no line or section injection, bounds under hundreds
   of actions, actions before a finish or an answered recovery card treated as history while later ones stay
   unfinished.

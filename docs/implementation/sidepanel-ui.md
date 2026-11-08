@@ -8,9 +8,9 @@ The tab-specific sidebar renders the worker's `PanelState` for exactly one tab a
 | --- | --- |
 | `entrypoints/sidepanel/index.html`, `main.tsx` | Entry point. Reads `?tabId=` and refuses to render a session without a valid one. Creates the `PanelClient` and mounts `App`. |
 | `entrypoints/sidepanel/client.ts` | `PanelClient` (Port, reply correlation, reconnect), `usePanel`, `useCommand`, `UncertainError`, `upsertActivity`, `downloadText`, `safeFilename`. |
-| `entrypoints/sidepanel/App.tsx` | Layout: header (tab identity, status, Stop/Resume/New session/Close), banners, the one-task notice, the infobar notice, settings, model picker, composer. |
+| `entrypoints/sidepanel/App.tsx` | Layout: header (tab identity, status, the `⋮` session menu), the tab bar (Chat, Data, History, Settings), the four panels, the composer (message, Stop, Resume, model picker). |
 | `entrypoints/sidepanel/Conversation.tsx` | Activity log, tool rows with script details, result, and the attention card (approvals, dialogs, information, manual steps). |
-| `entrypoints/sidepanel/Panels.tsx` | Datasets (preview, export, delete), task grants, page tools, debug view, `ConfirmButton`, `ErrorText`. |
+| `entrypoints/sidepanel/Panels.tsx` | Datasets (preview, export, delete), task grants, page tools, the notifications toggle, debug view, `ConfirmButton`, `ErrorText`. |
 | `entrypoints/sidepanel/Credentials.tsx` | Key setup, unlock with countdown, Lock and Forget, privacy and limits notes. |
 | `entrypoints/sidepanel/reveal.ts` | Turns hidden and bidi characters in model- or page-supplied text into visible `⟨U+XXXX⟩` markers. |
 | `entrypoints/sidepanel/styles.css` | Light and dark tokens, plus the code-block rules that the approval card's safety depends on. |
@@ -21,17 +21,18 @@ The tab-specific sidebar renders the worker's `PanelState` for exactly one tab a
 | --- | --- |
 | §6.1 Render state, send commands, reconnect, take a fresh snapshot | `PanelClient`, `App` |
 | §6.4, §12.3 Bound to its own tab through `?tabId=`, never the active tab | `main.tsx`, `PanelClient.onEvent` drops other tabs' snapshots |
-| §3.1, §2.1 One running task: blocks Start, follow-ups and Resume while another tab runs, and offers "Stop that task" | `OtherRunning`, `Composer`, `Header` (`slotTaken`) |
-| §3.4 Stop while active, Resume only for resumable states, Stop and close | `Header` (`isActive`, `canResume` from `lib/session/state.ts`) |
+| §3.1, §2.1 One running task: blocks Start, follow-ups and Resume while another tab runs, and offers "Stop that task" | `OtherRunning`, `Composer` (`blocked`) |
+| §3.4 Stop while active, Resume only for resumable states, Stop and close | `Composer` (`isActive`, `resumeMode` from `canResume`), `ActionsMenu` |
 | §3.5, §10 Attention cards fenced by `requestId` and generation | `AttentionCard` |
 | §3.6, A47 The message box stays usable during a run, and messages steer | `Composer` (`acceptsMessage`), with steering kept even while the key is locked |
 | §9.5.3, A43, A45 The action-script card shows purpose, full source, args, effects, world, origin and frame, and highlights the page world | `ApprovalDetails` |
 | §9.5.5 Data preview with paged reads, row and partial counts, export started by the user | `Datasets`, `Preview`, `downloadText` |
 | §9.6, A39 "This page offers N tools", a note when WebMCP is unavailable, untrusted page descriptions | `PageTools`, `ApprovalDetails` (webmcp) |
 | §10.1 Active grants, each revocable | `Grants` |
+| §10, §12.1 Notifications off by default; the granted permission is the setting, requested from the toggle's click | `NotifySetting` |
 | §13, §13.1 The key is never shown or kept (field cleared on submit), passkey unlock, Lock, Forget, privacy note | `Credentials.tsx` |
 | §14 Tab identity, status, short activity description, expandable history, one-time infobar note, errors in user terms, debug kept separate, keyboard access, no token-by-token live region | throughout, `Debug` |
-| §15 User-triggered export of redacted diagnostics | `Debug` |
+| §15 User-triggered export of redacted diagnostics, with the run-end causes and the session summary | `Debug` |
 
 ## Public API and protocol surface
 
@@ -78,7 +79,9 @@ Malformed events and events from a superseded Port are ignored.
 | --- | --- |
 | Start (fresh session) | `start` |
 | Composer with a task (steer or follow-up) | `message` with the rendered `generation` |
-| Header actions | `stop`, `resume`, `close` with the rendered `generation` (spec §8.3: a lagging view's command is refused); `new_session` |
+| Composer after Stop, a failure or an interruption | `resume` with the rendered `generation`, and the typed line as `text` when there is one |
+| Composer Stop button | `stop` with the rendered `generation` (spec §8.3: a lagging view's command is refused) |
+| `⋮` session menu | `close`, `new_session` with the rendered `generation` |
 | Stop that task (other tab) | `stop` with the other session's id and generation (`otherRunning.generation`) |
 | Attention card | `respond` with `generation = req.fence.generation`, and `text` only for `provide_info` or prompt-dialog accept |
 | Grants | `revoke_grant` |
@@ -122,15 +125,19 @@ Malformed events and events from a superseded Port are ignored.
 
 `useCommand` reports `uncertain` so callers never resend uncertain commands as-is.
 
+**Tabs.** Chat, Data (badge: datasets), History (badge: earlier sessions) and Settings. All four panels stay mounted, so a
+draft, an open preview, or a card's local state survives a switch; the unselected ones are `hidden`. The bar follows the
+ARIA tabs pattern: arrows, Home and End move selection, and Enter/Space activate. Switching to another tab because a
+request arrived is the one automatic move (`pendingAttention.requestId` → Chat), so an answer is never left in a hidden
+panel.
+
 **Header.**
 - Status pill. The single live region (`aria-live="polite"`) announces status changes and the reason for an attention request.
 - `describe()` gives a short activity line.
-- Stop appears while the session is active and is disabled while stopping.
-- Resume appears when `canResume(status, pendingAttention.category)` is true: stopped, failed, interrupted, or the sidebar-closed pause. It is disabled while another tab's task holds the run slot.
-- New session appears when the session is inactive and has a task.
-- The close button is labelled "Stop and close" while the task is active and "Close" otherwise.
+- The `⋮` menu holds the session's secondary actions: New session (inactive sessions with a task) and Close / Stop and close. It closes when one is taken.
 
-**Composer.** `mode` is `start` when the session has no task. Otherwise it is `acceptsMessage(status)`: `steer`, `follow_up`, or `reject`. Sending is blocked, with the reason shown as the hint, in these cases, checked in this order:
+**Composer.** Stop lives here, next to the message it interrupts, and so does Resume once the run has ended: the same box
+is the way on, so a line typed after a Stop is guidance for the resumed task instead of a silent dead end. `mode` is `start` when the session has no task. Otherwise it is `acceptsMessage(status)`: `steer`, `follow_up`, or `reject`. Sending is blocked, with the reason shown as the hint, in these cases, checked in this order:
 
 1. The status rejects messages.
 2. Another tab is running, unless this message steers this tab's own run.
@@ -138,9 +145,16 @@ Malformed events and events from a superseded Port are ignored.
 4. The model ID is invalid (fresh sessions only).
 5. There is an environment error.
 
+`resumeMode` (`canResume(status, null)`: stopped, failed, or interrupted — never the paused states, whose own card answers
+them) replaces the send arrow with a Resume button and keeps the box usable with an empty message. The line, if any, goes
+with the `resume` command as `text` and reaches the resumed task as the user's addition; the run is still one fresh run
+with a fresh observation (spec §11.2), never a replay.
+
 Enter sends and Shift+Enter adds a newline. IME composition is respected. The text is cleared on submit. It is restored only when the command certainly did not take effect. Restoring after an uncertain failure would turn a task that was in fact started into a duplicate steering message (A03).
 
-The composer is rendered when the key is set, or while the session is active. This keeps steering available if the key is locked mid-run (A47).
+The composer is rendered when the key is set, while the session is active, or while the session can be resumed. This keeps
+steering available if the key is locked mid-run (A47), and keeps Resume reachable when a remembered key is still locked
+(it then fails with "Set or unlock your … key first.").
 
 **Model picker.** The options are the curated models from the snapshot, falling back to `CURATED_MODELS`, plus "Custom model ID (untested)…". The value comes from the first of these that is set:
 
@@ -156,6 +170,9 @@ A value that is empty or not curated shows the custom-ID field. A local `customM
 - Buttons follow `req.responses` in a fixed order. `provide_info` and prompt dialogs get a text field.
 - After one response, all buttons stay disabled until the snapshot replaces the request. They are re-enabled only if the command fails. The worker's fence rejects a duplicate anyway.
 - Leave-page dialogs are labelled "Leave page" and "Stay on page".
+- It is rendered at the end of the conversation, after the activity log and the result, right above the composer: it is the
+next thing to answer rather than something to scroll back for. It brings itself into view when it arrives, and the chat
+panel is selected automatically if the user was in another tab.
 
 **Approval details.**
 - Action script: purpose, world (page world shown as a warning with `worldReason`), effects (flagged as declared, not verified), origin, frame, args, and full source. The note says what the host does with undeclared effects: under "Allow this tool for this task", navigation, a network request, or a dialog the script did not declare end the allowance and pause the task; it no longer claims every script is stopped (spec §9.5.3, §14).
@@ -168,11 +185,27 @@ A value that is empty or not curated shows the custom-ID field. A local `customM
 - Delete uses `ConfirmButton`.
 - A tool row whose dataset was deleted shows "Deleted".
 
-**Settings.** Key state (set, remembered or session-only), Lock, Forget, the privacy note, Clear history (this tab's sessions; disabled while the task is active, including at the confirm step), and Clear all history and settings (every session that is not running, in every browser lifetime, plus prefs; spec §13).
+**Settings.** One card per provider whose key is set: its state (remembered or session-only), Lock and Forget, and what
+Lock does — it clears the key from memory until the passkey unlocks it again, keeps the encrypted copy on this device,
+and happens by itself when the browser closes. Then a card naming any provider whose remembered key is only locked (it is
+unlocked on its own card in Chat, where the task that needs it starts), the **Notifications** card, the privacy note, and
+the Debug section.
 
-**Earlier sessions** (shown when `state.earlier` is not empty). Sessions no open tab shows: from before a browser restart, of a closed tab, or replaced by New session (spec §4 "restore history"). Each lists the task, status, tab title, and time, with **Open here** (binds it to this tab at the user's request, spec §8.1; disabled while this tab's task is active; it does not resume) and **Delete**.
+The notifications card holds one checkbox, **Notify me when a task needs me** (`NotifySetting`). The granted optional
+`notifications` permission *is* the setting: the box reads `permissions.contains()` on mount, checking it calls
+`permissions.request()` and unchecking it `permissions.remove()`, and the box then shows what the browser reports (a
+refused prompt leaves it unchecked). Nothing is awaited before the request, because the permission prompt needs the
+click's gesture. The help text says the notice shows only while the user is on another tab or app, never includes page
+details, and points at the operating system's own notification settings when nothing appears (macOS and Windows can block
+an app's notifications without telling the page).
 
-**Debug.** Shows the tab ID, connection, session, run and generation, engine, model, usage, WebMCP shape, and the environment error. It also offers the redacted diagnostics export.
+**Clear** (History tab). Clear history deletes this tab's conversation and datasets (disabled while the task is active,
+including at the confirm step); Clear everything deletes every session that is not running, in every browser lifetime,
+plus prefs (spec §13).
+
+**Earlier sessions** (History tab, with a badge counting them; shown when `state.earlier` is not empty). Sessions no open tab shows: from before a browser restart, of a closed tab, or replaced by New session (spec §4 "restore history"). Each lists the task, status, tab title, and time, with **Open here** (binds it to this tab at the user's request, spec §8.1; disabled while this tab's task is active; it does not resume) and **Delete**.
+
+**Debug.** Shows the tab ID, connection, session, run and generation, engine, model, usage, WebMCP shape, and the environment error. It also offers the redacted diagnostics export: it sends `diagnostics_export`, saves the returned `json` as `gentic-diagnostics-<timestamp>.json` through `downloadText`, and falls back to pretty-printing whatever came back. The file holds `exportedAt`, `extensionVersion`, `userAgent`, the engine id and version, the environment error, the `session` summary for this tab (`status`, `failure`, model, provider, engine, generation, usage, timestamps, and a journal count per action status), and the diagnostics entries, each with a `kind` such as `run.end` (which carries its `cause`, plus a `reason` except for a worker restart), `attention.notice`, `tool.outcome`, or `grant.revoke`. It carries no key, typed field value, page text, task text, tab title, or URL.
 
 ## Edge cases handled
 
@@ -247,5 +280,8 @@ pnpm exec vitest run tests/unit/panel-client.test.ts tests/unit/sidepanel-ui.tes
 - `tests/unit/sidepanel-ui.test.ts` checks the server-rendered markup of the real components:
   - `reveal` handles Trojan Source, zero-width characters, lone CR and U+2028, tag characters, variation selectors, Hangul fillers, and lone surrogates, and leaves ordinary and non-Latin text unchanged.
   - The approval card shows no hidden characters, marks them, and warns, for both action-script and WebMCP fields. Clean code shows verbatim with no warning.
-  - Resume is enabled when the slot is free and disabled while another tab runs.
+  - Resume is the composer's action when the slot is free and is disabled while another tab runs.
+  - After Stop the composer reads "Resume" with an optional guidance line, and the box is not a dead end.
+  - The attention card renders after the activity log, and earlier sessions live on the History tab rather than in Settings.
+  - The Settings section contains the "Notify me when a task needs me" checkbox, unchecked while the fake browser has no permission, so a broken render is caught without a permission prompt.
   - An empty model choice shows the custom-ID field.

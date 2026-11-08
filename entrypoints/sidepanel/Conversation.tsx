@@ -20,30 +20,37 @@ import { hasHidden, reveal } from './reveal';
 type ToolEntry = Extract<ActivityEntry, { kind: 'tool' }>;
 
 export function ActivityLog({ entries, datasets }: { entries: ActivityEntry[]; datasets: DatasetSummary[] }) {
-  // Follow new entries only while the reader is already at the bottom of the page.
+  // Follow new entries only while the reader is already at the bottom: the sentinel below the log is in view, so the
+  // page (or whichever ancestor scrolls) is at the end. Container-agnostic, unlike a window scroll listener.
   const atBottom = useRef(true);
+  const end = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const onScroll = () => {
-      atBottom.current = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 48;
-    };
-    window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
+    const el = end.current;
+    if (!el) return;
+    const io = new IntersectionObserver(([e]) => (atBottom.current = !!e?.isIntersecting), {
+      rootMargin: '0px 0px 64px 0px',
+    });
+    io.observe(el);
+    return () => io.disconnect();
   }, []);
   const lastEntry = entries[entries.length - 1];
   useEffect(() => {
-    if (atBottom.current) window.scrollTo({ top: document.documentElement.scrollHeight });
+    if (atBottom.current) end.current?.scrollIntoView({ block: 'end' });
   }, [entries.length, lastEntry]);
 
   if (!entries.length) return null;
   // No live region here: streamed text must not be announced token by token (spec §14).
   return (
-    <ol className="log" aria-label="Conversation and activity">
-      {entries.map((e) => (
-        <li key={e.id} className={`entry kind-${e.kind}`}>
-          <Entry e={e} datasets={datasets} />
-        </li>
-      ))}
-    </ol>
+    <>
+      <ol className="log" aria-label="Conversation and activity">
+        {entries.map((e) => (
+          <li key={e.id} className={`entry kind-${e.kind}`}>
+            <Entry e={e} datasets={datasets} />
+          </li>
+        ))}
+      </ol>
+      <div ref={end} className="log-end" aria-hidden="true" />
+    </>
   );
 }
 
@@ -216,6 +223,9 @@ export function AttentionCard({ req, sessionId, send }: { req: AttentionRequest;
   const [sent, setSent] = useState(false);
   const [text, setText] = useState(req.dialog?.defaultPrompt ?? '');
   const { run, error } = useCommand(send);
+  // A long conversation scrolls this out of view; bringing it in on arrival is what the user needs to see.
+  const card = useRef<HTMLElement>(null);
+  useEffect(() => void card.current?.scrollIntoView({ block: 'nearest' }), []);
   const has = (r: AttentionResponseKind) => req.responses.includes(r);
   const isPrompt = req.dialog?.dialogType === 'prompt';
   const a = req.approval;
@@ -247,7 +257,7 @@ export function AttentionCard({ req, sessionId, send }: { req: AttentionRequest;
   };
 
   return (
-    <section className="card attention" aria-labelledby="att-h">
+    <section className="card attention" aria-labelledby="att-h" ref={card}>
       <h2 id="att-h">{CATEGORY[req.category] ?? 'Needs your attention'}</h2>
       <p className="text">{reveal(req.reason)}</p>
       {hidden && (

@@ -260,6 +260,13 @@ async function attachOnce(tabId: number, onSignal: (s: TargetSignal) => void, di
     expectNavigation(windowMs = LIMITS.navigationTimeoutMs) {
       expectUntil = Date.now() + windowMs;
     },
+    // Best effort: an unreadable tab or window counts as not in front, which leaves the guard as it was (spec §3.2).
+    async inFront() {
+      const tab = await browser.tabs.get(tabId).catch(() => null);
+      if (!tab?.active) return false;
+      const win = await browser.windows.get(tab.windowId).catch(() => null);
+      return !!win?.focused;
+    },
     consoleEntries() {
       return ring.slice();
     },

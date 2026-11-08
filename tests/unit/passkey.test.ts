@@ -34,7 +34,11 @@ describe('passkey unlock in the sidebar', () => {
     const opts = (create.mock.calls[0] as unknown as [{ publicKey: Record<string, any> }])[0].publicKey;
     expect(opts.extensions.prf.eval.first).toBeInstanceOf(Uint8Array);
     expect(opts.challenge.length).toBe(32);
-    expect(opts.pubKeyCredParams).toEqual([{ type: 'public-key', alg: -7 }]);
+    // Chromium warns when ES256 and RS256 are not both offered, and incompatible authenticators then fail registration.
+    expect(opts.pubKeyCredParams).toEqual([
+      { type: 'public-key', alg: -7 },
+      { type: 'public-key', alg: -257 },
+    ]);
   });
 
   test('an authenticator without PRF, or a prompt the user cancels, enrolls nothing', async () => {

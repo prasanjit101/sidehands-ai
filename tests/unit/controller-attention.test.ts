@@ -24,10 +24,16 @@ const h = vi.hoisted(() => ({
   instructions: [] as string[],
   tools: [] as import('../../lib/engine/types').HostToolSpec[],
   end: (_r: import('../../lib/engine/types').EngineTurnResult) => {},
+  /** Rejects the current turn's result, the way a failed model request settles one. */
+  fail: (_e: unknown) => {},
+  /** Emits an engine event into the running turn, the way the model's stream does (assistant text). */
+  emit: (_e: import('../../lib/engine/types').EngineEvent) => {},
   attach: null as null | Promise<void>,
   signal: null as null | ((s: TargetSignal) => void),
   target: null as null | (TabTarget & { handleDialog: ReturnType<typeof vi.fn> }),
   listeners: new Set<(method: string, params: unknown) => void>(),
+  /** The page URL the attached target reports. */
+  url: 'https://shop.test/',
   /** Every CDP command a tool sent, and an optional hook run before it is answered. */
   sent: [] as string[],
   onSend: null as null | ((method: string) => Promise<void> | void),
@@ -66,7 +72,7 @@ vi.mock('../../lib/cdp/driver', async (orig) => ({
       attached: true,
       documentEpoch: 1,
       mainFrameId: 'MAIN',
-      url: 'https://shop.test/',
+      url: h.url,
       dispatchOpen,
       send: async (method: string, params?: { expression?: string }) => {
         h.sent.push(method);
@@ -79,6 +85,7 @@ vi.mock('../../lib/cdp/driver', async (orig) => ({
       detach: async () => void (t.attached = false),
       handleDialog: vi.fn(async () => {}),
       expectNavigation: () => {},
+      inFront: async () => false,
       consoleEntries: () => [],
     };
     h.target = t as unknown as typeof h.target;
@@ -116,14 +123,21 @@ vi.mock('../../lib/engine/fx', () => ({
         startTurn: (input: string) => {
           h.inputs.push(input);
           let end!: (r: EngineTurnResult) => void;
-          const result = new Promise<EngineTurnResult>((r) => (end = r));
+          let fail!: (e: unknown) => void;
+          const result = new Promise<EngineTurnResult>((r, j) => ((end = r), (fail = j)));
           h.end = end;
+          h.fail = fail;
           // As libfx's browser runtime does, a steer is echoed as a user message (steering_applied) the moment it is
           // queued, before any model request carries it (node_modules/libfx/fx-sdk.js, turn.steer).
           const queue: import('../../lib/engine/types').EngineEvent[] = [];
           let wake = () => {};
+          h.emit = (e) => {
+            queue.push(e);
+            wake();
+          };
           let ended = false;
-          void result.then(() => ((ended = true), wake()));
+          // Either way the turn is over: a rejected result ends the event stream instead of leaving it open.
+          void result.then(() => ((ended = true), wake()), () => ((ended = true), wake()));
           const events = (async function* () {
             for (;;) {
               while (queue.length) yield queue.shift()!;
@@ -180,6 +194,7 @@ beforeEach(() => {
   h.steerRefusal = null;
   h.configs = [];
   h.checkpoint = null;
+  h.url = URL0;
   // Startup reconciliation lists debugger targets; nothing stale here.
   vi.spyOn(fakeBrowser.debugger, 'getTargets').mockImplementation((async () => []) as never);
   // The Gateway behind h.request(): an empty answer, no network.
@@ -201,8 +216,9 @@ function checkpointsOf(sessionId: string): Promise<unknown[]> {
 }
 
 /** A sidebar for a fresh tab, talking to a fresh controller over a fake port (messages cloned like a real port). */
-async function sidebar(opts: { active?: boolean } = {}) {
-  const tab = await fakeBrowser.tabs.create({ url: URL0, active: opts.active });
+async function sidebar(opts: { active?: boolean; url?: string } = {}) {
+  h.url = opts.url ?? URL0; // what the attached target reports, as the real driver would
+  const tab = await fakeBrowser.tabs.create({ url: h.url, active: opts.active });
   const tabId = tab.id!;
   const c = new SessionController();
   return { c, tabId, windowId: tab.windowId, ...connect(c, tabId), reopen: () => connect(c, tabId) };
@@ -387,6 +403,23 @@ describe('recovery framing for fresh conversations (spec §11.2)', () => {
     await vi.waitFor(() => expect(h.instructions).toHaveLength(3));
     expect(h.instructions[2]).toContain('# Resumed task');
     expect(h.instructions[2]).toMatch(/interrupted/);
+  });
+
+  // After Stop the box is the only way on, so the line typed with Resume must reach the model once, as guidance.
+  test('a line typed with Resume reaches the resumed task as the user’s addition', async () => {
+    const p = await sidebar();
+    const sessionId = await p.start('Find the cheapest socks');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    await p.send({ type: 'stop', sessionId });
+    await vi.waitFor(() => expect(p.state()?.session?.status).toBe('stopped'));
+
+    expect(await p.send({ type: 'resume', sessionId, text: 'Only cotton ones, size 9.' })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(2));
+    expect(h.inputs[1]).toContain('Resume the task.');
+    expect(h.inputs[1]).toContain('The user added:\nOnly cotton ones, size 9.');
+    // Shown once, as the user's own line: the resume itself is still one run and one conversation.
+    expect(h.inputs[1]!.match(/Only cotton ones/g)).toHaveLength(1);
+    await vi.waitFor(() => expect(p.activity().filter((e) => e.kind === 'user').map((e) => e.text)).toEqual(['Find the cheapest socks', 'Only cotton ones, size 9.']));
   });
 });
 
@@ -1266,5 +1299,218 @@ describe('model providers (spec §7.2, §13)', () => {
     const r = await p.send({ type: 'start', tabId: p.tabId, task: 'Look', modelId: 'opencode:acme-vision' });
     expect(r).toMatchObject({ ok: false, error: 'Couldn’t load OpenCode Console’s model list. Check your connection, then try again.' });
     expect(h.inputs).toHaveLength(0);
+  });
+});
+
+// Spec §3.5, §10, §14, A15: the notice mirrors the `!` badge — one per entry into `!`, cleared when it leaves, only
+// while the user is not looking at the task tab. It carries no page detail, and routine progress never notifies.
+describe('attention notifications (spec §3.5, §10, A15)', () => {
+  const noticeId = (tabId: number) => `attention:${tabId}`;
+  const created = () => fakeBrowser.notifications.getAllCreateOptions();
+  /** The result each notice attempt returned, oldest first (the ring is shared by the whole file). */
+  const attempts = () => diagSnapshot().filter((e) => e.kind === 'attention.notice').map((e) => e.data?.result);
+  const granted = (yes: boolean) => vi.spyOn(fakeBrowser.permissions, 'contains').mockResolvedValue(yes as never);
+
+  test('a card on a background task tab shows one notice without page details, and answering it clears it', async () => {
+    granted(true);
+    const p = await sidebar({ active: false });
+    const sessionId = await p.start('Delete the account');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+
+    h.signal!(dialog('Delete account MARKER-DIALOG?'));
+    await vi.waitFor(() => expect(p.state()?.session?.status).toBe('needs_attention'));
+    await vi.waitFor(() => expect(created()).toHaveProperty(noticeId(p.tabId)));
+
+    // The raw notice options: no dialog text, no page URL (spec §10, §13).
+    const notice = JSON.stringify(created()[noticeId(p.tabId)]);
+    expect(notice).not.toContain('MARKER-DIALOG');
+    expect(notice).not.toContain(URL0);
+
+    expect(await p.respond(sessionId, 'dialog_accept')).toMatchObject({ ok: true });
+    await vi.waitFor(async () => expect(await fakeBrowser.notifications.getAll()).toEqual({}));
+    expect((await fakeBrowser.tabs.get(p.tabId))?.active).toBe(false); // the task tab was never activated
+    await p.send({ type: 'stop', sessionId });
+  });
+
+  test('no notice while the user is on the task tab', async () => {
+    granted(true);
+    // The fake focuses only a window it creates focused; a later windows.update() is ignored.
+    await fakeBrowser.windows.create({ focused: true });
+    const p = await sidebar({ active: true });
+    const sessionId = await p.start('Delete the account');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+
+    h.signal!(dialog('Save changes?'));
+    await vi.waitFor(() => expect(p.state()?.session?.status).toBe('needs_attention'));
+    await vi.waitFor(() => expect(attempts().at(-1)).toBe('in_view'));
+
+    expect(created()).toEqual({});
+    await p.send({ type: 'stop', sessionId });
+  });
+
+  test('without the permission: the badge still shows and nothing throws', async () => {
+    granted(false);
+    const badge = vi.spyOn(fakeBrowser.action, 'setBadgeText');
+    const p = await sidebar();
+    const sessionId = await p.start('Delete the account');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+
+    h.signal!(dialog('Save changes?'));
+    await vi.waitFor(() => expect(p.state()?.session?.status).toBe('needs_attention'));
+
+    expect(badge).toHaveBeenCalledWith({ text: '!' });
+    expect(attempts().at(-1)).toBe('no_permission');
+    expect(created()).toEqual({});
+    await p.send({ type: 'stop', sessionId });
+  });
+
+  test('routine progress never notifies', async () => {
+    granted(true);
+    const open = vi.spyOn(fakeBrowser.sidePanel, 'open').mockImplementation((async () => {}) as never);
+    const p = await sidebar();
+    const sessionId = await p.start('Look at the page');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+
+    const inspect = h.tools.find((t) => t.name === 'inspect_page')!;
+    expect(await inspect.execute({}, { signal: new AbortController().signal })).toMatchObject({ status: 'success' });
+    h.emit({ type: 'text', delta: 'The page lists two socks.' });
+    h.end({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(p.state()?.session?.status).toBe('idle'));
+
+    expect(await fakeBrowser.notifications.getAll()).toEqual({});
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  // Review Focus 1: the card is answered while the notice's permission and tab checks are still pending.
+  test('answered before the checks finish: no notice remains', async () => {
+    let release!: (yes: boolean) => void;
+    const pending = new Promise<boolean>((resolve) => (release = resolve));
+    vi.spyOn(fakeBrowser.permissions, 'contains').mockReturnValue(pending as never);
+    const p = await sidebar();
+    const sessionId = await p.start('Delete the account');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+
+    h.signal!(dialog('Save changes?'));
+    await vi.waitFor(() => expect(p.state()?.session?.status).toBe('needs_attention'));
+    expect(await p.respond(sessionId, 'dialog_accept')).toMatchObject({ ok: true });
+    release(true);
+    await vi.waitFor(() => expect(attempts().at(-1)).toBe('unwanted'));
+
+    expect(await fakeBrowser.notifications.getAll()).toEqual({});
+    await p.send({ type: 'stop', sessionId });
+  });
+});
+
+// Spec §15: the export says why each run ended and summarises the exporting tab's own session — status, model,
+// engine, usage, and journal counts — and carries no task, typed value, page URL, or key (Review Focus 5).
+describe('diagnostics export (spec §15)', () => {
+  interface ExportedSession {
+    status: string;
+    failure: string | null;
+    modelId: string;
+    provider: string;
+    engineId: string;
+    engineVersion: string;
+    generation: number;
+    usage: { modelRequests: number; actions: number; inputTokens: number; outputTokens: number };
+    createdAt: number;
+    updatedAt: number;
+    journal: Partial<Record<string, number>>;
+  }
+  interface Exported {
+    session: ExportedSession | null;
+    diagnostics: { kind: string; data?: Record<string, unknown> }[];
+  }
+  type Panel = Awaited<ReturnType<typeof sidebar>>;
+
+  // The fake leaves runtime.getManifest unimplemented; the export stamps the extension's version.
+  beforeEach(() => vi.spyOn(fakeBrowser.runtime, 'getManifest').mockReturnValue({ version: '0.0.0' } as never));
+
+  /** The export exactly as the sidebar receives it (Debug → Export diagnostics). */
+  const exportText = async (p: Panel): Promise<string> => {
+    const r = await p.send({ type: 'diagnostics_export' });
+    if (!r.ok) throw new Error(r.error);
+    return (r.data as { json: string }).json;
+  };
+  const exportJson = async (p: Panel): Promise<Exported> => JSON.parse(await exportText(p));
+  /** The last `run.end` entry the export carries. */
+  const lastRunEnd = async (p: Panel) => (await exportJson(p)).diagnostics.filter((e) => e.kind === 'run.end').at(-1)?.data;
+  /** Starts a task on a fresh sidebar and waits for its first turn. */
+  const running = async (task = 'Open the pricing page') => {
+    const p = await sidebar();
+    const sessionId = await p.start(task);
+    await vi.waitFor(() => expect(p.state()?.session?.status).toBe('running'));
+    return { p, sessionId };
+  };
+
+  test('the export names why each run ended', async () => {
+    // The user pressed Stop.
+    const { p: stopped, sessionId: stoppedId } = await running();
+    await stopped.send({ type: 'stop', sessionId: stoppedId });
+    await vi.waitFor(async () => expect(await lastRunEnd(stopped)).toMatchObject({ sessionId: stoppedId, kind: 'stop', cause: 'cancelled' }));
+
+    // The provider refused the model request.
+    const { p: refused } = await running();
+    h.fail(Object.assign(new Error('nope'), { name: 'GatewayHttpError', status: 401 }));
+    await vi.waitFor(async () => expect(await lastRunEnd(refused)).toMatchObject({ kind: 'fail', cause: 'provider_or_network' }));
+
+    // The debugger connection dropped while the tab stayed open.
+    const { p: detached } = await running();
+    (h.target as { attached: boolean }).attached = false;
+    h.signal!({ type: 'detached', reason: 'target_closed' });
+    await vi.waitFor(async () => expect(await lastRunEnd(detached)).toMatchObject({ kind: 'interrupt', cause: 'browser' }));
+
+    // A new worker started over the same store while the run was still live.
+    const { p: live, sessionId: liveId } = await running();
+    await vi.waitFor(async () => expect((await store.getSession(liveId))?.status).toBe('running'));
+    const restarted = new SessionController();
+    await restarted.ready;
+    expect((await store.getSession(liveId))?.status).toBe('interrupted');
+    await vi.waitFor(async () => expect(await lastRunEnd(live)).toMatchObject({ sessionId: liveId, kind: 'interrupt', cause: 'restart' }));
+  });
+
+  test('the session summary counts uncertain actions', async () => {
+    const { p, sessionId } = await running('Send the contact form');
+    // The same journal row the A18 tests settle: an action whose external effect was never confirmed.
+    await store.putAction({
+      actionId: crypto.randomUUID(),
+      sessionId,
+      runId: 'r1',
+      generation: 1,
+      tool: 'click',
+      argsSummary: '{"ref":"e5"}',
+      target: { tabId: p.tabId, documentEpoch: 1, url: URL0 },
+      status: 'uncertain',
+      retry: 'reconcile',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+
+    const summary = (await exportJson(p)).session!;
+    expect(summary.journal).toEqual({ uncertain: 1 });
+    // The panel and the export describe the same session.
+    expect(summary).toMatchObject({ status: p.state()!.session!.status, failure: p.state()!.session!.failure });
+    expect(summary).toMatchObject({ modelId: MODEL, provider: 'gateway', engineId: 'fx', engineVersion: 'test' });
+    await p.send({ type: 'stop', sessionId });
+  });
+
+  // A guard, not proof: no diag() call carries these today, so it passes before and after this change. Its job is to
+  // fail the day one starts to (the run.end reason and run.setup_failed message are the two closest).
+  test('the export carries no task, typed value, page URL, or key', async () => {
+    const p = await sidebar({ url: 'https://shop.test/?token=URL-MARKER' });
+    await p.start('Find TASK-MARKER');
+    await vi.waitFor(() => expect(p.state()?.session?.status).toBe('running'));
+
+    const fill = h.tools.find((t) => t.name === 'fill')!;
+    await fill.execute({ ref: 'e1', value: 'TYPED-MARKER' }, { signal: new AbortController().signal });
+    // A provider error that echoes the key, as a real 401 body can.
+    h.fail(new Error('401 Unauthorized: invalid key vck_test'));
+    await vi.waitFor(() => expect(p.state()?.session?.status).toBe('failed'));
+
+    const exported = await exportText(p);
+    expect(exported).not.toContain('TASK-MARKER');
+    expect(exported).not.toContain('URL-MARKER');
+    expect(exported).not.toContain('TYPED-MARKER');
+    expect(exported).not.toContain('vck_test');
   });
 });

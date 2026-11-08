@@ -211,6 +211,7 @@ function pageTab(doc: FakeDoc, nodes: Record<number, El>) {
     detach: async () => {},
     handleDialog: async () => {},
     expectNavigation: () => {},
+    inFront: async () => false,
     consoleEntries: () => [],
   };
   const refs = new RefRegistry();

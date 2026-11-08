@@ -31,7 +31,11 @@ export async function createPasskey(label: string): Promise<PasskeyInput | null>
         challenge: crypto.getRandomValues(new Uint8Array(32)),
         rp: { name: 'Gentic Browser AI' },
         user: { id: crypto.getRandomValues(new Uint8Array(16)), name: label, displayName: label },
-        pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+        // Both default algorithms, or some authenticators refuse to register (Chromium's pub_key_cred_params).
+        pubKeyCredParams: [
+          { type: 'public-key', alg: -7 }, // ES256
+          { type: 'public-key', alg: -257 }, // RS256
+        ],
         authenticatorSelection: { userVerification: 'preferred', residentKey: 'preferred' },
         timeout: 60_000,
         extensions: { prf: { eval: { first: PRF_SALT } } },
@@ -217,16 +221,19 @@ export function KeySettings({ provider, credential, send }: { provider: Provider
   const { run, busy, error } = useCommand(send);
   const { remembered } = credential;
   return (
-    <div className="key-row">
-      <p>
-        {PROVIDERS[provider].short} key: <strong>set</strong>{' '}
-        <span className="muted">
-          {remembered ? '(remembered on this device, unlocked with your passkey)' : '(this browser session only)'}
-        </span>
+    <section className="card" aria-labelledby={`key-${provider}-h`}>
+      <h2 id={`key-${provider}-h`}>{PROVIDERS[provider].short} key</h2>
+      <p className="muted">
+        Set · {remembered ? 'remembered on this device, unlocked with your passkey' : 'this browser session only'}
       </p>
       <div className="actions">
         {remembered && (
-          <button type="button" disabled={busy} onClick={() => void run({ type: 'credential_lock', provider })}>
+          <button
+            type="button"
+            disabled={busy}
+            title="Forget the key from memory now, keeping the saved copy on this device"
+            onClick={() => void run({ type: 'credential_lock', provider })}
+          >
             Lock
           </button>
         )}
@@ -238,8 +245,14 @@ export function KeySettings({ provider, credential, send }: { provider: Provider
           onConfirm={() => void run({ type: 'credential_forget', provider })}
         />
       </div>
+      {remembered && (
+        <p className="muted">
+          Lock clears the key from memory until your passkey unlocks it again. The encrypted copy stays on this device; Forget
+          deletes that too. Closing the browser locks it the same way.
+        </p>
+      )}
       <ErrorText error={error} />
-    </div>
+    </section>
   );
 }
 

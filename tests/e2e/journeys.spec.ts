@@ -123,8 +123,16 @@ async function openSection(sb: Page, name: string): Promise<void> {
   if (!(await summary.evaluate((el) => (el.parentElement as HTMLDetailsElement).open))) await summary.click();
 }
 
+/** Select a sidebar tab (Chat, Data, Settings). The panels stay mounted, so a switch loses nothing. */
+async function selectTab(sb: Page, name: string): Promise<void> {
+  await goTo(sb); // a hidden page never paints, so its clicks never become "stable"
+  const tab = sb.getByRole('tab', { name });
+  if ((await tab.getAttribute('aria-selected')) !== 'true') await tab.click();
+}
+
 /** Diagnostics export through the Debug section, entries since `since` (the ring lives as long as the worker). */
 async function diagnosticsSince(sb: Page, since: number): Promise<{ text: string; kinds: string[] }> {
+  await selectTab(sb, 'Settings');
   await openSection(sb, 'Debug');
   const { text } = await exported(sb, 'Export diagnostics');
   const all = (JSON.parse(text) as { diagnostics: { at: number; kind: string }[] }).diagnostics;
@@ -376,15 +384,18 @@ test('J2 scrape two pages into one dataset, report bad scripts honestly, preview
 
   // Sidebar preview (A35).
   const item = sb.locator('li.dataset', { hasText: 'products' });
+  await selectTab(sb, 'Data');
   await expect(item).toContainText('100 rows · 3 batches');
   await expect(item).not.toContainText('partial');
   expect(await activations(ext)).not.toContain(a.tabId);
   await goTo(sb);
+  await selectTab(sb, 'Chat');
   // Spec §14: extraction runs without a card, but its script details are one click away in the activity log.
   const row = activityLog(sb).locator('details.tool', { hasText: 'Collect the product rows' }).first();
   await row.locator('summary').click();
   await expect(row).toContainText('Extract (read-only)');
   await expect(row.getByLabel('Script source')).toHaveText(code);
+  await selectTab(sb, 'Data');
   await item.getByRole('button', { name: 'Preview' }).click();
   const preview = item.getByRole('region', { name: 'Preview of products' });
   await expect(preview.getByRole('row')).toHaveCount(26); // header + 25
@@ -858,9 +869,10 @@ test('J9 a key never appears in storage, journal, or diagnostics; Remember needs
   await expect(keyField.or(sb.locator('#msg')).or(sb.getByRole('heading', { name: 'Unlock your Gateway key' })).first()).toBeVisible();
   if (!(await keyField.isVisible())) {
     // Start from no key: Forget (from Settings, or from the unlock form).
-    if (await sb.locator('#msg').isVisible()) await openSection(sb, 'Settings');
+    if (await sb.locator('#msg').isVisible()) await selectTab(sb, 'Settings');
     await sb.getByRole('button', { name: 'Forget key' }).first().click();
     await sb.getByRole('button', { name: 'Forget', exact: true }).click();
+    await selectTab(sb, 'Chat'); // the key form is part of starting a task
   }
   await keyField.fill(SECRET);
 
@@ -948,9 +960,10 @@ test('J9 a key never appears in storage, journal, or diagnostics; Remember needs
   for (const n of [SECRET, 'Key Holder']) expect(diag).not.toContain(n);
 
   // Leave no key behind for the other journeys.
-  await openSection(sb, 'Settings');
+  await selectTab(sb, 'Settings');
   await sb.getByRole('button', { name: 'Forget key' }).click();
   await sb.getByRole('button', { name: 'Forget', exact: true }).click();
+  await selectTab(sb, 'Chat');
   await expect(keyField).toBeVisible();
   expect(await ext.sw.evaluate(() => chrome.storage.session.get('gatewayKey'))).toEqual({});
 });
@@ -1633,8 +1646,13 @@ test('J20 navigating away from a guarded page pauses for the user instead of bri
   const sb = track(await sidebarFor(ext, a.tabId));
   await ensureReady(sb);
   const seen: ReturnType<typeof lastOutcome>[] = [];
+  // A's guard only matters while A is a background tab (Phase 0 P8): the harness switches to B before the model asks
+  // to leave, and holds its reply until then.
   stub!.script(
-    () => callTool('navigate', { url: fixtureUrl('form.html') }),
+    async () => {
+      await expect.poll(() => activeTabId(ext), { timeout: 20_000 }).not.toBe(a.tabId);
+      return callTool('navigate', { url: fixtureUrl('form.html') });
+    },
     (req) => (seen.push(lastOutcome(req)), callTool('finish', { status: 'partial', summary: 'Leaving the page needs you.', evidence: 'The page guards against leaving.' })),
     done(),
   );

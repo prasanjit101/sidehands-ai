@@ -1,7 +1,7 @@
 // Tab-specific sidebar (spec §3, §6.1, §14). Renders the worker's PanelState and sends commands; it
 // never owns the agent loop. The tab comes only from ?tabId= (main.tsx), never the active tab.
 
-import { useEffect, useState, type KeyboardEvent } from 'react';
+import { useEffect, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { CURATED_MODELS, isOpencode, isValidModelId, PROVIDERS, providerOf } from '../../lib/agent/models';
 import { acceptsMessage, canResume, isActive } from '../../lib/session/state';
 import type { PanelState } from '../../lib/shared/protocol';
@@ -10,7 +10,11 @@ import type { ModelOption, ProviderId, SessionRecord, SessionStatus } from '../.
 import { useCommand, usePanel, type PanelClient, type Send } from './client';
 import { ActivityLog, AttentionCard, Result } from './Conversation';
 import { KeySettings, KeySetup, LimitsNote, PrivacyNote, Unlock } from './Credentials';
-import { ConfirmButton, Datasets, Debug, ErrorText, Grants, PageTools } from './Panels';
+import { ConfirmButton, Datasets, Debug, ErrorText, Grants, NotifySetting, PageTools } from './Panels';
+import { Icon, IconButton, Tabs, type TabDef } from './ui';
+
+/** The sidebar's sections: the conversation, what it collected, earlier sessions, and everything set once. */
+type Section = 'chat' | 'data' | 'history' | 'settings';
 
 const STATUS: Record<SessionStatus, string> = {
   idle: 'Idle',
@@ -122,6 +126,13 @@ function Sidebar({ client, tabId }: { client: PanelClient; tabId: number }) {
   const send = client.send;
   const [choice, setChoice] = useState<string | null>(null);
   const [providerChoice, setProviderChoice] = useState<ProviderId | null>(null);
+  // Hooks must all run on every render: the first one has no state yet, so nothing may come after the early return.
+  const [section, setSection] = useState<Section>('chat');
+  // A request that needs an answer is answered in the conversation: show it even if the user was in another tab.
+  const attentionId = state?.session?.pendingAttention?.requestId ?? null;
+  useEffect(() => {
+    if (attentionId) setSection('chat');
+  }, [attentionId]);
 
   if (!state) {
     return (
@@ -148,12 +159,28 @@ function Sidebar({ client, tabId }: { client: PanelClient; tabId: number }) {
   const modelId = providerOf(preferred) === provider && offered ? preferred : (ofProvider[0]?.id ?? '');
   const credential = state.credentials[provider];
   const keyReady = credential.state === 'set';
+  // Every provider whose key is set here; a remembered key is listed too, with how to unlock it.
+  const keyProviders = (Object.keys(PROVIDERS) as ProviderId[]).filter((p) => state.credentials[p].state === 'set');
+  const lockedProviders = (Object.keys(PROVIDERS) as ProviderId[]).filter((p) => state.credentials[p].state === 'locked');
   const fresh = !s?.task;
   const hasResult = state.activity.some((e) => e.kind === 'result');
+  // Chat is where the work happens, so it is what the panel opens on.
+  const providerLocked = !!(s && isActive(s.status));
+  const resumable = !!s && canResume(s.status, null);
+  const tabs: TabDef<Section>[] = [
+    { id: 'chat', label: 'Chat', icon: 'chat' },
+    { id: 'data', label: 'Data', icon: 'data', badge: state.datasets.length },
+    { id: 'history', label: 'History', icon: 'history', badge: state.earlier.length },
+    { id: 'settings', label: 'Settings', icon: 'settings' },
+  ];
 
   return (
     <div className="app">
       <Header state={state} tab={tab} send={send} />
+      <Tabs tabs={tabs} value={section} onChange={(id) => setSection(id as Section)} />
+      {/* The only scrolling region: header, tabs and composer stay put while this scrolls. */}
+      <main className="body">
+      <div className="panel" role="tabpanel" id="panel-chat" aria-labelledby="tab-chat" hidden={section !== 'chat'}>
       {!connected && (
         <p className="banner" role="status">
           Reconnecting to the extension…
@@ -162,15 +189,16 @@ function Sidebar({ client, tabId }: { client: PanelClient; tabId: number }) {
       {state.environmentError && (
         <div className="banner error" role="alert">
           <p className="text">{state.environmentError}</p>
-          <p className="muted">Technical details are under Debug.</p>
+          <p className="muted">Technical details are under Settings › Debug.</p>
         </div>
       )}
       {state.otherRunning && state.otherRunning.tabId !== tabId && <OtherRunning other={state.otherRunning} send={send} />}
 
-      {!(s && isActive(s.status)) && (
+      {/* Until this provider has a key, choosing one is part of starting: it stays in the chat flow; afterwards it moves
+          to Settings, so the conversation is all that is left here. */}
+      {!keyReady && !providerLocked && (
         <ProviderPicker
           value={provider}
-          locked={sessionModel !== null}
           onChange={(p) => {
             setProviderChoice(p);
             setChoice(null);
@@ -189,44 +217,93 @@ function Sidebar({ client, tabId }: { client: PanelClient; tabId: number }) {
           <Result text={s.result.text} evidence={s.result.evidence} />
         </div>
       )}
+      {/* Last, where the conversation has got to and right above the composer: the card is the next thing to answer,
+          not something to scroll back for. It brings itself into view when it arrives (Conversation.tsx). */}
       {s?.pendingAttention && (
         <AttentionCard key={s.pendingAttention.requestId} req={s.pendingAttention} sessionId={s.sessionId} send={send} />
       )}
       {keyReady && fresh && !state.infobarNoticeSeen && <InfobarNotice send={send} />}
+      </div>
 
-      {state.datasets.length > 0 && (
-        <details className="section" open>
-          <summary>Data ({state.datasets.length})</summary>
+      <div className="panel" role="tabpanel" id="panel-data" aria-labelledby="tab-data" hidden={section !== 'data'}>
+        {state.datasets.length > 0 ? (
           <Datasets datasets={state.datasets} send={send} />
-        </details>
-      )}
-      {state.earlier.length > 0 && (
-        <details className="section">
-          <summary>Earlier sessions ({state.earlier.length})</summary>
-          <EarlierSessions state={state} send={send} />
-        </details>
-      )}
-      <details className="section">
-        <summary>Settings</summary>
-        {(Object.keys(PROVIDERS) as ProviderId[])
-          .filter((p) => state.credentials[p].state === 'set') // a locked key's Forget is on its Unlock card
-          .map((p) => (
-            <KeySettings key={p} provider={p} credential={state.credentials[p]} send={send} />
-          ))}
-        {Object.values(state.credentials).some((c) => c.remembered) && <LimitsNote />}
-        <PrivacyNote />
-        <ClearHistory state={state} send={send} />
-      </details>
-      <details className="section">
-        <summary>Debug</summary>
-        <Debug state={state} connected={connected} send={send} />
-      </details>
+        ) : (
+          <p className="muted">Nothing collected yet. Ask the agent to extract something and it is kept here to preview or export.</p>
+        )}
+      </div>
 
-      {/* Steering stays usable for the whole run (spec §3.6, A47), even if the key is locked meanwhile. */}
-      {(keyReady || (s && isActive(s.status))) && (
+      <div className="panel" role="tabpanel" id="panel-history" aria-labelledby="tab-history" hidden={section !== 'history'}>
+        <div className="label">Earlier sessions ({state.earlier.length})</div>
+        {state.earlier.length > 0 ? (
+          <section className="card">
+            <EarlierSessions state={state} send={send} />
+          </section>
+        ) : (
+          <section className="card">
+            <p className="muted">
+              Nothing yet. A session appears here when its tab is closed, when you start a new one, or after a browser restart.
+            </p>
+          </section>
+        )}
+        <div className="label">Clear</div>
+        <section className="card">
+          <ClearHistory state={state} send={send} />
+        </section>
+      </div>
+
+      <div className="panel" role="tabpanel" id="panel-settings" aria-labelledby="tab-settings" hidden={section !== 'settings'}>
+        <div className="label">Model provider keys</div>
+        {keyProviders.length > 0 ? (
+          keyProviders.map((p) => <KeySettings key={p} provider={p} credential={state.credentials[p]} send={send} />)
+        ) : (
+          <section className="card">
+            <p className="muted">No key yet. Choose a provider in Chat and add its key there.</p>
+          </section>
+        )}
+        {/* A locked key is unlocked on its own card in Chat, where the task that needs it starts. */}
+        {lockedProviders.length > 0 && (
+          <section className="card">
+            <h2>Locked</h2>
+            <p className="muted">
+              {lockedProviders.map((p) => PROVIDERS[p].short).join(', ')}: the key is saved on this device but not unlocked.
+              Pick this provider in Chat to unlock it with your passkey.
+            </p>
+          </section>
+        )}
+        <div className="label">Notifications</div>
+        <section className="card">
+          <NotifySetting />
+        </section>
+        <div className="label">Privacy</div>
+        <section className="card">
+          <PrivacyNote />
+          {Object.values(state.credentials).some((c) => c.remembered) && <LimitsNote />}
+        </section>
+        <details className="section">
+          <summary>Debug</summary>
+          <Debug state={state} connected={connected} send={send} />
+        </details>
+      </div>
+      </main>
+
+      {/* Steering stays usable for the whole run (spec §3.6, A47), even if the key is locked meanwhile; after a run ends
+          the same box offers Resume. */}
+      {(keyReady || (s && isActive(s.status)) || resumable) && (
         <footer className="composer">
-          <ModelPicker models={ofProvider} provider={provider} value={modelId} onChange={setChoice} session={s} tabId={tabId} send={send} />
-          <Composer state={state} send={send} modelId={modelId} />
+          <Composer state={state} send={send} modelId={modelId}>
+            {/* Where requests go is part of choosing a model, so it sits next to it. */}
+            <ProviderPicker
+              compact
+              value={provider}
+              locked={sessionModel !== null}
+              onChange={(p) => {
+                setProviderChoice(p);
+                setChoice(null);
+              }}
+            />
+            <ModelPicker models={ofProvider} provider={provider} value={modelId} onChange={setChoice} session={s} tabId={tabId} send={send} />
+          </Composer>
         </footer>
       )}
     </div>
@@ -277,10 +354,7 @@ function describe(s: SessionRecord | null, state: PanelState): string {
 function Header({ state, tab, send }: { state: PanelState; tab: { title?: string; url?: string }; send: Send }) {
   const s = state.session;
   const status: SessionStatus = s?.status ?? 'idle';
-  const { run, busy, error } = useCommand(send);
   const attention = s?.pendingAttention?.reason;
-  // Resume starts a run, so it needs the one run slot (spec §3.1); the OtherRunning card explains.
-  const slotTaken = !!state.otherRunning && state.otherRunning.tabId !== state.tabId;
   return (
     <header className="header">
       <TabIdentity title={tab.title || s?.tabTitle} url={tab.url || s?.tabUrl} tabId={state.tabId} />
@@ -289,6 +363,9 @@ function Header({ state, tab, send }: { state: PanelState; tab: { title?: string
         <span className={`pill ${status}`}>{STATUS[status]}</span>
         {status === 'needs_attention' && attention && <span className="sr-only">: {attention}</span>}
       </p>
+      {/* Stop lives in the composer with the message it interrupts; Resume is the composer's send action once the run has
+          ended. The rest is one menu, not a button row. */}
+      {s && <ActionsMenu state={state} send={send} />}
       <p className="activity-desc text">{describe(s, state)}</p>
       {s?.task && (
         <p className="task text">
@@ -296,40 +373,42 @@ function Header({ state, tab, send }: { state: PanelState; tab: { title?: string
           {s.task}
         </p>
       )}
-      {s && (
-        <div className="actions">
-          {isActive(status) && (
-            <button
-              type="button"
-              className="danger"
-              disabled={busy || status === 'stopping'}
-              onClick={() => void run({ type: 'stop', sessionId: s.sessionId, generation: s.generation })}
-            >
-              Stop
-            </button>
-          )}
-          {canResume(status, s.pendingAttention?.category) && (
-            <button
-              type="button"
-              className="primary"
-              disabled={busy || slotTaken}
-              onClick={() => void run({ type: 'resume', sessionId: s.sessionId, generation: s.generation })}
-            >
-              Resume
-            </button>
-          )}
-          {!isActive(status) && s.task && (
-            <button type="button" disabled={busy} onClick={() => void run({ type: 'new_session', tabId: state.tabId })}>
-              New session
-            </button>
-          )}
-          <button type="button" disabled={busy} onClick={() => void run({ type: 'close', sessionId: s.sessionId, generation: s.generation })}>
-            {isActive(status) ? 'Stop and close' : 'Close'}
-          </button>
-        </div>
-      )}
-      <ErrorText error={error} />
     </header>
+  );
+}
+
+/** "⋮": the session's secondary actions, closed again as soon as one is taken. */
+function ActionsMenu({ state, send }: { state: PanelState; send: Send }) {
+  const { run, busy, error } = useCommand(send);
+  const s = state.session;
+  if (!s) return null;
+  const active = isActive(s.status);
+  const pick = (fn: () => void) => (e: MouseEvent<HTMLButtonElement>) => {
+    (e.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open');
+    fn();
+  };
+  return (
+    <details className="menu">
+      <summary aria-label="More actions" title="More actions">
+        <Icon name="more" />
+      </summary>
+      <div className="menu-items" role="group" aria-label="Session actions">
+        {!active && s.task && (
+          <button type="button" disabled={busy} onClick={pick(() => void run({ type: 'new_session', tabId: state.tabId }))}>
+            New session
+          </button>
+        )}
+        <button
+          type="button"
+          className="danger"
+          disabled={busy}
+          onClick={pick(() => void run({ type: 'close', sessionId: s.sessionId, generation: s.generation }))}
+        >
+          {active ? 'Stop and close' : 'Close session'}
+        </button>
+        <ErrorText error={error} />
+      </div>
+    </details>
   );
 }
 
@@ -384,22 +463,33 @@ function ClearHistory({ state, send }: { state: PanelState; send: Send }) {
   const active = !!state.session && isActive(state.session.status);
   return (
     <>
-      <ConfirmButton
-        label="Clear history"
-        prompt="Delete this tab’s conversation and datasets?"
-        confirmLabel="Clear"
-        disabled={busy || active}
-        onConfirm={() => void run({ type: 'clear_history', tabId: state.tabId })}
-      />
-      {active && <p className="muted">Stop the task to clear its history.</p>}
+      <div className="split">
+        <div>
+          <div className="text">This tab’s conversation</div>
+          <p className="muted">{active ? 'Stop the task to clear its history.' : 'Its messages, actions and datasets.'}</p>
+        </div>
+        <ConfirmButton
+          label="Clear history"
+          prompt="Delete this tab’s conversation and datasets?"
+          confirmLabel="Clear"
+          disabled={busy || active}
+          onConfirm={() => void run({ type: 'clear_history', tabId: state.tabId })}
+        />
+      </div>
       {/* Spec §13: clear conversation history, checkpoints, and settings. A running task is kept. */}
-      <ConfirmButton
-        label="Clear all history and settings"
-        prompt="Delete every conversation and dataset in this browser, and reset settings? A running task is kept."
-        confirmLabel="Clear all"
-        disabled={busy}
-        onConfirm={() => void run({ type: 'clear_history', tabId: state.tabId, all: true })}
-      />
+      <div className="split">
+        <div>
+          <div className="text">Everything</div>
+          <p className="muted">Every conversation and dataset in this browser, and the settings. A running task is kept.</p>
+        </div>
+        <ConfirmButton
+          label="Clear everything"
+          prompt="Delete every conversation and dataset in this browser, and reset settings? A running task is kept."
+          confirmLabel="Delete everything"
+          disabled={busy}
+          onConfirm={() => void run({ type: 'clear_history', tabId: state.tabId, all: true })}
+        />
+      </div>
       <ErrorText error={error} />
     </>
   );
@@ -414,8 +504,7 @@ function EarlierSessions({ state, send }: { state: PanelState; send: Send }) {
   const active = !!state.session && isActive(state.session.status);
   return (
     <>
-      <p className="muted">Open one in this tab to see its history and data, or to resume it from a fresh look at this tab.</p>
-      <ul className="plain">
+      <ul className="plain history">
         {state.earlier.map((e) => (
           <li key={e.sessionId} className="earlier">
             <div className="text">{e.task}</div>
@@ -441,7 +530,11 @@ function EarlierSessions({ state, send }: { state: PanelState; send: Send }) {
           </li>
         ))}
       </ul>
-      {active && <p className="muted">Stop the running task to open another session here.</p>}
+      <p className="muted">
+        {active
+          ? 'Stop the running task to open another session here.'
+          : 'Open one here to see its history and data, or to resume it from a fresh look at this tab.'}
+      </p>
       <ErrorText error={error} />
     </>
   );
@@ -450,10 +543,19 @@ function EarlierSessions({ state, send }: { state: PanelState; send: Send }) {
 const CUSTOM = '__custom__';
 
 /** Where model requests go (spec §7.2). Each provider has its own key; a session keeps its model's (`locked`). */
-function ProviderPicker({ value, locked, onChange }: { value: ProviderId; locked: boolean; onChange(p: ProviderId): void }) {
+function ProviderPicker(props: {
+  value: ProviderId;
+  /** In the composer's one-line model row: the value is the label, so the label is for screen readers only. */
+  compact?: boolean;
+  locked?: boolean;
+  onChange(p: ProviderId): void;
+}) {
+  const { value, compact, locked, onChange } = props;
   return (
     <div className="model provider">
-      <label htmlFor="provider">Model provider</label>
+      <label htmlFor="provider" className={compact ? 'sr-only' : undefined}>
+        Provider
+      </label>
       <select id="provider" disabled={locked} value={value} onChange={(e) => onChange(e.target.value as ProviderId)}>
         {(Object.keys(PROVIDERS) as ProviderId[]).map((p) => (
           <option key={p} value={p}>
@@ -461,8 +563,12 @@ function ProviderPicker({ value, locked, onChange }: { value: ProviderId; locked
           </option>
         ))}
       </select>
-      {locked && <p className="muted">This session uses {PROVIDERS[value].label}. Start a new session to use another provider.</p>}
-      {!locked && value !== 'gateway' && <p className="muted">Only models that accept images and text and support tools are offered.</p>}
+      {!compact && locked && (
+        <p className="muted">This session uses {PROVIDERS[value].label}. Start a new session to use another provider.</p>
+      )}
+      {!compact && !locked && value !== 'gateway' && (
+        <p className="muted">Only models that accept images and text and support tools are offered.</p>
+      )}
     </div>
   );
 }
@@ -508,7 +614,9 @@ function ModelPicker(props: {
   }
   return (
     <div className="model">
-      <label htmlFor="model">Model</label>
+      <label htmlFor="model" className="sr-only">
+        Model
+      </label>
       <select
         id="model"
         value={custom ? CUSTOM : value}
@@ -527,7 +635,7 @@ function ModelPicker(props: {
         {provider === 'gateway' && <option value={CUSTOM}>Custom model ID (untested)…</option>}
       </select>
       {custom && (
-        <>
+        <div className="model-extra">
           <label htmlFor="custom-model">
             Custom model ID <span className="tag warn-text">untested</span>
           </label>
@@ -539,7 +647,7 @@ function ModelPicker(props: {
             aria-invalid={value !== '' && !isValidModelId(value)}
             onChange={(e) => onChange(e.target.value.trim())}
           />
-        </>
+        </div>
       )}
       {locked !== null && value !== locked && (
         <div className="notice-inline">
@@ -563,22 +671,23 @@ function ModelPicker(props: {
 }
 
 const REJECT_HINT: Partial<Record<SessionStatus, string>> = {
-  needs_attention: 'Answer the request above to continue.',
+  needs_attention: 'Answer the pending request to continue.',
   stopping: 'Stopping…',
-  stopped: 'Resume or start a new session to continue.',
-  failed: 'Resume or start a new session to continue.',
-  interrupted: 'Resume or start a new session to continue.',
 };
 
-function Composer({ state, send, modelId }: { state: PanelState; send: Send; modelId: string }) {
+function Composer({ state, send, modelId, children }: { state: PanelState; send: Send; modelId: string; children?: ReactNode }) {
   const [text, setText] = useState('');
   const { run, busy, error } = useCommand(send);
   const s = state.session;
   const fresh = !s?.task;
   const mode = !s?.task ? 'start' : acceptsMessage(s.status);
+  const running = !!s && isActive(s.status);
+  // Stopped, failed or interrupted: Resume is the only way on, so this box drives it (spec §3.4). Not the paused states —
+  // those are answered on the request's own card, and a resume there only reopens the gate (spec §4.1).
+  const resumeMode = !!s && canResume(s.status, null);
 
   const blocked =
-    mode === 'reject'
+    mode === 'reject' && !resumeMode
       ? (REJECT_HINT[s!.status] ?? 'Messages can’t be sent right now.')
       : mode !== 'steer' && state.otherRunning && state.otherRunning.tabId !== state.tabId
         ? 'Another task is running. Stop it to start one here.'
@@ -592,12 +701,15 @@ function Composer({ state, send, modelId }: { state: PanelState; send: Send; mod
 
   const submit = async () => {
     const t = text.trim();
-    if (!t || blocked || busy) return;
+    // Resume needs no message; the others do.
+    if (blocked || busy || (!t && !resumeMode)) return;
     setText('');
     const r = await run(
-      fresh || !s
-        ? { type: 'start', tabId: state.tabId, task: t, modelId }
-        : { type: 'message', sessionId: s.sessionId, generation: s.generation, text: t },
+      resumeMode
+        ? { type: 'resume', sessionId: s!.sessionId, generation: s!.generation, ...(t && { text: t }) }
+        : fresh || !s
+          ? { type: 'start', tabId: state.tabId, task: t, modelId }
+          : { type: 'message', sessionId: s.sessionId, generation: s.generation, text: t },
     );
     // Keep the user's words only when the worker certainly didn't act on them. After a lost reply the
     // snapshot shows what happened; restoring would make Enter replay the task as steering (A03).
@@ -611,9 +723,16 @@ function Composer({ state, send, modelId }: { state: PanelState; send: Send; mod
     }
   };
 
-  const label = mode === 'steer' ? 'Steer' : fresh ? 'Start' : 'Send';
-  const placeholder =
-    mode === 'steer' ? 'Steer the running task…' : fresh ? 'Describe a task for this tab…' : 'Send a follow-up…';
+  const label = resumeMode ? 'Resume' : mode === 'steer' ? 'Steer' : fresh ? 'Start' : 'Send';
+  const placeholder = resumeMode
+    ? 'Resume, with an optional line of guidance…'
+    : mode === 'steer'
+      ? 'Steer the running task…'
+      : fresh
+        ? 'Describe a task for this tab…'
+        : 'Send a follow-up…';
+  // What is worth saying about this message box, if anything: why it is blocked, what it will do (spec §3.4, §3.6).
+  const hint = blocked ?? (resumeMode ? 'Resume continues from a fresh look at the page.' : mode === 'steer' ? 'Messages now steer the running task.' : null);
 
   return (
     <form
@@ -624,28 +743,52 @@ function Composer({ state, send, modelId }: { state: PanelState; send: Send; mod
       }}
     >
       <label htmlFor="msg" className="sr-only">
-        {mode === 'steer' ? 'Steering message' : fresh ? 'Task' : 'Follow-up message'}
+        {resumeMode ? 'Guidance for the resumed task (optional)' : mode === 'steer' ? 'Steering message' : fresh ? 'Task' : 'Follow-up message'}
       </label>
-      <div className="compose-row">
-        <textarea
-          id="msg"
-          rows={2}
-          value={text}
-          placeholder={placeholder}
-          aria-describedby="msg-hint"
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={onKeyDown}
-        />
-        <button type="submit" className="primary" disabled={busy || !!blocked || !text.trim()}>
-          {label}
-        </button>
+      <textarea
+        id="msg"
+        rows={1}
+        value={text}
+        placeholder={placeholder}
+        aria-describedby={hint ? 'msg-hint' : undefined}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={onKeyDown}
+      />
+      <div className="compose-meta">
+        {children}
+        <div className="compose-actions">
+          {running && s && (
+            <IconButton
+              icon="stop"
+              label="Stop"
+              className="stop"
+              disabled={busy || s.status === 'stopping'}
+              onClick={() => void run({ type: 'stop', sessionId: s.sessionId, generation: s.generation })}
+            />
+          )}
+          {/* Resume is a word, not an arrow: after Stop it is the only way on, and it may carry a line of guidance. */}
+          {resumeMode ? (
+            <button type="submit" className="primary resume" disabled={busy || !!blocked}>
+              Resume
+            </button>
+          ) : (
+            <button
+              type="submit"
+              className="primary send"
+              aria-label={label}
+              title={label}
+              disabled={busy || !!blocked || !text.trim()}
+            >
+              <Icon name="arrow-up" />
+            </button>
+          )}
+        </div>
       </div>
-      <p id="msg-hint" className="muted">
-        {blocked ??
-          (mode === 'steer'
-            ? 'Messages now steer the running task.'
-            : 'Enter to send, Shift+Enter for a new line.')}
-      </p>
+      {hint && (
+        <p id="msg-hint" className="muted">
+          {hint}
+        </p>
+      )}
       <ErrorText error={error} />
     </form>
   );

@@ -2,35 +2,58 @@
   color-scheme: light dark;
   --bg: #ffffff;
   --fg: #1f2328;
-  --muted: #59636e;
-  --border: #d1d9e0;
+  --muted: #5b6672;
   --surface: #f6f8fa;
+  --surface-2: #eceff3;
+  --border: #e3e8ee;
+  --border-strong: #cdd6e0;
   --accent: #0969da;
+  --accent-hover: #0757b8;
   --accent-fg: #ffffff;
+  --accent-soft: #e8f1fd;
+  --accent-border: #b6d3f2;
   --danger: #cf222e;
+  --danger-soft: #ffebe9;
+  --danger-border: #ffb3ad;
   --ok: #1a7f37;
-  --warn: #9a6700;
+  --ok-soft: #eaf7ee;
+  --ok-border: #a5e0b6;
+  --warn: #8a6100;
   --warn-bg: #fff8c5;
   --warn-border: #d4a72c;
   --focus: #0969da;
-  font: 13px/1.45 system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+  --radius: 8px;
+  --radius-lg: 12px;
+  --shadow: 0 1px 2px rgba(16, 24, 40, 0.06);
+  font: 13px/1.5 system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #17191d;
+    --bg: #16181c;
     --fg: #e6edf3;
-    --muted: #9aa4af;
-    --border: #3d444d;
-    --surface: #22262c;
+    --muted: #99a3ae;
+    --surface: #1e2127;
+    --surface-2: #262b32;
+    --border: #2f353d;
+    --border-strong: #3d444d;
     --accent: #4493f8;
+    --accent-hover: #6cb0ff;
     --accent-fg: #0d1117;
+    --accent-soft: #16283d;
+    --accent-border: #2d4a6b;
     --danger: #ff6b6b;
+    --danger-soft: #3a1c1e;
+    --danger-border: #6e2a2a;
     --ok: #3fb950;
+    --ok-soft: #14271a;
+    --ok-border: #2d5a37;
     --warn: #e3b341;
-    --warn-bg: #3a2d0b;
+    --warn-bg: #2e2409;
     --warn-border: #9e6a03;
     --focus: #79b8ff;
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
   }
 }
 
@@ -44,18 +67,115 @@ body {
   color: var(--fg);
 }
 
+/* Shell: a fixed header, one scrolling body, a pinned composer. */
 .app {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  min-height: 100vh;
-  padding: 10px 12px 0;
+  height: 100vh;
+  height: 100dvh;
   max-width: 720px;
   margin: 0 auto;
+  overflow: hidden;
+}
+
+/* The error state in main.tsx and the ShownOver notice render .app without a .body. */
+.app > .banner,
+.app > .card {
+  margin: 12px;
+}
+
+.body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  padding: 10px 12px 12px;
+}
+
+/* One mounted tab panel at a time; the others stay in the DOM so drafts and expanded rows survive a switch. */
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.panel[hidden] {
+  display: none;
+}
+
+/* Long explanatory paragraphs are the first thing to read past: keep them quieter than the controls. */
+.panel > p.muted {
+  font-size: 12px;
+}
+
+.tabs {
+  display: flex;
+  gap: 2px;
+  padding: 6px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.tab {
+  flex: 1 1 0;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.tab:hover:not([aria-selected='true']) {
+  background: var(--surface);
+  color: var(--fg);
+}
+
+.tab[aria-selected='true'] {
+  background: var(--surface);
+  border-color: var(--border);
+  color: var(--fg);
+}
+
+.tab-badge {
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+
+/* Icon-only button: the label is the tooltip (title) and the accessible name. */
+button.icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 5px 7px;
+  line-height: 0;
+}
+
+button.icon > :not(svg) {
+  line-height: normal;
+  font-size: 11px;
+  font-weight: 600;
 }
 
 h2 {
   font-size: 13px;
+  letter-spacing: -0.01em;
   margin: 0 0 6px;
 }
 
@@ -63,10 +183,15 @@ p {
   margin: 0 0 6px;
 }
 
+p:last-child {
+  margin-bottom: 0;
+}
+
 label {
   display: block;
   font-weight: 600;
-  margin: 8px 0 3px;
+  font-size: 12px;
+  margin: 10px 0 4px;
 }
 
 label.check {
@@ -74,6 +199,7 @@ label.check {
   gap: 6px;
   align-items: center;
   font-weight: normal;
+  font-size: 13px;
 }
 
 input,
@@ -82,10 +208,11 @@ textarea {
   font: inherit;
   color: inherit;
   background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 5px 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  padding: 6px 9px;
   width: 100%;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
 }
 
 input[type='checkbox'] {
@@ -96,22 +223,38 @@ input[aria-invalid='true'] {
   border-color: var(--danger);
 }
 
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline-offset: 0;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
 textarea {
   resize: vertical;
 }
 
 button {
   font: inherit;
+  font-size: 12.5px;
   color: var(--fg);
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 4px 10px;
+  border-radius: var(--radius);
+  padding: 5px 11px;
   cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+button:hover:not(:disabled) {
+  background: var(--surface-2);
+  border-color: var(--border-strong);
 }
 
 button:disabled {
-  opacity: 0.55;
+  opacity: 0.5;
   cursor: default;
 }
 
@@ -119,10 +262,21 @@ button.primary {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--accent-fg);
+  font-weight: 600;
+}
+
+button.primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
 }
 
 button.danger {
   color: var(--danger);
+}
+
+button.danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+  border-color: var(--danger-border);
 }
 
 :focus-visible {
@@ -160,9 +314,9 @@ button.danger {
   font-size: 11px;
   font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.04em;
   color: var(--muted);
-  margin-top: 6px;
+  margin: 8px 0 2px;
 }
 
 .tag {
@@ -181,12 +335,13 @@ button.danger {
   flex-wrap: wrap;
   gap: 6px;
   align-items: center;
-  margin-top: 6px;
+  margin-top: 8px;
 }
 
 .error {
   color: var(--danger);
   margin-top: 6px;
+  font-size: 12px;
 }
 
 ul.plain {
@@ -195,11 +350,20 @@ ul.plain {
   margin: 0;
 }
 
-/* Header */
+/* Header: identity and status on one line, then what the agent is doing, then its controls. */
 
 .header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 2px 6px;
+  padding: 10px 12px;
   border-bottom: 1px solid var(--border);
-  padding-bottom: 8px;
+  background: var(--bg);
+}
+
+.header > *:not(.tab-identity):not(.status-line):not(.menu) {
+  grid-column: 1 / -1;
 }
 
 .tab-identity {
@@ -215,29 +379,60 @@ ul.plain {
 
 .tab-url {
   font-size: 11px;
+  line-height: 1.3;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .status-line {
-  margin: 6px 0 2px;
+  margin: 0;
+  justify-self: end;
 }
 
 .pill {
   display: inline-block;
   font-size: 11px;
   font-weight: 600;
-  padding: 1px 8px;
+  padding: 2px 9px;
   border-radius: 999px;
   border: 1px solid var(--border);
   background: var(--surface);
+  color: var(--muted);
+  white-space: nowrap;
 }
 
 .pill.running,
 .pill.stopping {
   color: var(--accent);
-  border-color: var(--accent);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.pill.running::before,
+.pill.stopping::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 5px;
+  border-radius: 999px;
+  background: currentColor;
+  vertical-align: baseline;
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pill.running::before,
+  .pill.stopping::before {
+    animation: none;
+  }
 }
 
 .pill.needs_attention {
@@ -248,72 +443,162 @@ ul.plain {
 
 .pill.completed {
   color: var(--ok);
-  border-color: var(--ok);
+  border-color: var(--ok-border);
+  background: var(--ok-soft);
 }
 
 .pill.failed,
 .pill.interrupted {
   color: var(--danger);
-  border-color: var(--danger);
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
 }
 
 .activity-desc {
   color: var(--muted);
+  font-size: 12px;
 }
 
 .task {
+  margin-top: 8px;
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  font-size: 12px;
+}
+
+.task .label {
+  margin: 0;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+}
+
+.header .actions {
   margin-top: 4px;
+}
+
+/* "⋮" menu (native disclosure, so no click-outside JS). */
+.menu {
+  position: relative;
+  justify-self: end;
+}
+
+.menu > summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  color: var(--muted);
+  cursor: pointer;
+  list-style: none;
+}
+
+.menu > summary::-webkit-details-marker {
+  display: none;
+}
+
+.menu > summary:hover,
+.menu[open] > summary {
+  background: var(--surface);
+  color: var(--fg);
+}
+
+.menu-items {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 10;
+  min-width: 170px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  box-shadow: 0 10px 24px -14px rgba(0, 0, 0, 0.6);
+}
+
+.menu-items button {
+  text-align: left;
+  border: 0;
+  background: transparent;
+  padding: 7px 8px;
+  border-radius: 6px;
+}
+
+.menu-items button:hover:not(:disabled) {
+  background: var(--surface);
+}
+
+.menu-items .error {
+  margin: 4px 8px;
 }
 
 /* Cards and banners */
 
 .card {
   border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 10px;
+  border-radius: var(--radius-lg);
+  padding: 12px;
   background: var(--surface);
+  box-shadow: var(--shadow);
 }
 
 .card.attention {
-  border: 2px solid var(--warn-border);
+  border: 1px solid var(--warn-border);
+  background: var(--warn-bg);
+}
+
+.card.attention h2 {
+  color: var(--warn);
 }
 
 .notice-inline {
-  margin-top: 6px;
-  padding: 6px 8px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius);
   border-left: 3px solid var(--warn-border);
   background: var(--warn-bg);
+  font-size: 12px;
 }
 
 .banner {
-  border-radius: 6px;
-  padding: 6px 10px;
+  border-radius: var(--radius);
+  padding: 8px 10px;
   background: var(--surface);
   border: 1px solid var(--border);
+  font-size: 12px;
 }
 
 .banner.error {
-  border-color: var(--danger);
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
 }
 
 .warn {
-  margin: 6px 0;
-  padding: 6px 8px;
+  margin: 8px 0;
+  padding: 8px 10px;
   border: 1px solid var(--warn-border);
   background: var(--warn-bg);
-  border-radius: 6px;
+  border-radius: var(--radius);
+  font-size: 12px;
 }
 
 .untrusted {
   border-left: 3px solid var(--warn-border);
-  padding-left: 8px;
+  padding-left: 10px;
 }
 
 dl.facts {
   display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 2px 10px;
-  margin: 6px 0;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 3px 12px;
+  margin: 8px 0;
+  font-size: 12px;
 }
 
 dl.facts dt {
@@ -329,13 +614,13 @@ dl.facts dd {
 /* Code shows exactly its logical order: wrapped so nothing sits off to the side, and no bidi
    reordering (hidden controls are already replaced by markers, reveal.ts). Spec §9.5.3. */
 pre.code {
-  margin: 4px 0;
-  padding: 6px 8px;
+  margin: 6px 0;
+  padding: 8px 10px;
   max-height: 160px;
   overflow: auto;
-  background: var(--bg);
+  background: var(--surface-2);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   direction: ltr;
@@ -352,31 +637,55 @@ pre.code.full {
   flex-wrap: wrap;
   gap: 6px;
   align-items: center;
+  font-size: 12px;
 }
 
 /* Conversation */
 
-ol.log {
+.log {
   list-style: none;
   padding: 0;
   margin: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
+}
+
+.log-end {
+  height: 1px;
+  margin-top: -10px; /* cancels the body's gap: the sentinel sits at the log's end, not below it */
+}
+
+.entry {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
 
 .entry .who {
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
   color: var(--muted);
 }
 
 .entry.kind-user {
   align-self: flex-end;
-  max-width: 90%;
-  background: var(--surface);
-  border-radius: 8px;
-  padding: 6px 8px;
+  max-width: 92%;
+  padding: 7px 10px;
+  border-radius: 12px 12px 4px 12px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+}
+
+.entry.kind-user .who {
+  color: var(--accent);
+}
+
+.entry.kind-assistant {
+  padding-left: 2px;
 }
 
 .entry.kind-status {
@@ -385,7 +694,7 @@ ol.log {
 
 .entry.kind-error {
   border-left: 3px solid var(--danger);
-  padding-left: 8px;
+  padding-left: 10px;
 }
 
 .entry .next {
@@ -393,9 +702,14 @@ ol.log {
 }
 
 .entry.kind-result {
-  border: 1px solid var(--ok);
-  border-radius: 8px;
-  padding: 8px;
+  border: 1px solid var(--ok-border);
+  border-radius: var(--radius-lg);
+  padding: 10px;
+  background: var(--ok-soft);
+}
+
+.entry.kind-result .who {
+  color: var(--ok);
 }
 
 details.tool > summary {
@@ -407,6 +721,10 @@ details.tool > summary {
   white-space: nowrap;
 }
 
+details.tool > summary .mono {
+  color: var(--fg);
+}
+
 details.tool[open] > summary {
   white-space: normal;
 }
@@ -416,18 +734,26 @@ details.tool > summary .text {
 }
 
 .chip {
-  font-size: 11px;
-  padding: 0 5px;
-  border-radius: 4px;
+  display: inline-block;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
   border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--muted);
 }
 
 .chip.success {
   color: var(--ok);
+  border-color: var(--ok-border);
+  background: var(--ok-soft);
 }
 
 .chip.running {
   color: var(--accent);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
 }
 
 .chip.error,
@@ -440,25 +766,72 @@ details.tool > summary .text {
 .chip.unsupported,
 .chip.stale_reference {
   color: var(--danger);
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
 }
 
 .chip.uncertain,
 .chip.needs_attention,
 .chip.cancelled {
   color: var(--warn);
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
 }
 
 /* Sections */
 
 details.section {
   border-top: 1px solid var(--border);
-  padding-top: 6px;
+  padding-top: 8px;
 }
 
 details.section > summary,
 details.page-tools > summary {
   cursor: pointer;
   font-weight: 600;
+  font-size: 12px;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  list-style: none;
+}
+
+details.section > summary::-webkit-details-marker,
+details.page-tools > summary::-webkit-details-marker {
+  display: none;
+}
+
+details.section > summary::before,
+details.page-tools > summary::before {
+  content: '';
+  flex: 0 0 auto;
+  width: 0;
+  height: 0;
+  border-left: 5px solid currentColor;
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  transition: transform 0.15s ease;
+}
+
+details.section[open] > summary::before,
+details.page-tools[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+details.section > summary:hover,
+details.page-tools > summary:hover {
+  color: var(--fg);
+}
+
+details.section > *:not(summary) {
+  margin-top: 8px;
+}
+
+.page-tools ul {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
 }
 
 .grant,
@@ -467,11 +840,72 @@ details.page-tools > summary {
   flex-wrap: wrap;
   justify-content: space-between;
   gap: 4px 8px;
-  padding: 6px 0;
+  padding: 8px 0;
   border-bottom: 1px solid var(--border);
 }
 
+.grant:first-child,
+.dataset:first-child {
+  padding-top: 0;
+}
+
+.grant:last-child,
+.dataset:last-child {
+  border-bottom: none;
+}
+
 .dataset {
+  display: block;
+}
+
+.datasets,
+li.earlier {
+  display: block;
+}
+
+li.earlier {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+li.earlier:first-child {
+  padding-top: 0;
+}
+
+li.earlier:last-child {
+  border-bottom: none;
+}
+
+/* Two-column row inside a card: what something is on the left, its control on the right. */
+.split {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+
+.split + .split {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.split .muted {
+  margin: 2px 0 0;
+  font-size: 12px;
+}
+
+/* Settings cards read as one stack of blocks: the provider name is the title, not a label. */
+.card > h2 + .muted {
+  margin-top: -2px;
+}
+
+.card .actions:last-child {
+  margin-bottom: 0;
+}
+
+.history {
   display: block;
 }
 
@@ -479,8 +913,8 @@ details.page-tools > summary {
   max-height: 260px;
   overflow: auto;
   border: 1px solid var(--border);
-  border-radius: 6px;
-  margin-top: 6px;
+  border-radius: var(--radius);
+  margin-top: 8px;
 }
 
 table {
@@ -492,7 +926,7 @@ th,
 td {
   text-align: left;
   vertical-align: top;
-  padding: 3px 6px;
+  padding: 4px 8px;
   border-bottom: 1px solid var(--border);
   max-width: 220px;
   overflow: hidden;
@@ -503,40 +937,208 @@ td {
 th {
   position: sticky;
   top: 0;
+  z-index: 1;
   background: var(--surface);
+  font-weight: 600;
 }
 
 td.missing {
   background: var(--surface);
 }
 
-/* Composer */
+/* Composer: one card holding the message and, under it, the model and the send/stop controls. */
 
 .composer {
-  position: sticky;
-  bottom: 0;
-  margin-top: auto;
-  background: var(--bg);
+  flex: 0 0 auto;
+  padding: 8px 12px 12px;
   border-top: 1px solid var(--border);
-  padding: 8px 0 10px;
+  background: var(--bg);
 }
 
-.model label {
-  margin-top: 0;
-}
-
-.compose-row {
+.compose {
   display: flex;
+  flex-direction: column;
   gap: 6px;
-  align-items: flex-end;
-  margin-top: 8px;
+  margin: 0;
+  padding: 8px 8px 6px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  background: var(--surface);
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
 }
 
-.compose-row textarea {
-  flex: 1;
+.compose:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+/* Grows with the text (field-sizing) and never shows a resize handle. */
+.compose textarea {
+  field-sizing: content;
+  min-height: 22px;
+  max-height: 180px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  resize: none;
+}
+
+.compose textarea:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.compose-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.compose-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+}
+
+.compose-actions .icon {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+}
+
+.compose-actions .icon:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+
+.compose-actions .icon.stop {
+  color: var(--danger);
+}
+
+button.send {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Resume after Stop: a word, not an arrow, since it starts a fresh run rather than sending a message. */
+button.resume {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+/* Nothing to send yet: a quiet circle, not a faded one. */
+button.send:disabled {
+  opacity: 1;
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--muted);
 }
 
 .compose .muted {
   font-size: 11px;
-  margin-top: 4px;
+  margin: 0 0 2px 2px;
+}
+
+/* The model picker sits in the composer's bottom row: quiet, one line, and the value is the label. */
+.model {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+}
+
+.model > select {
+  /* Without field-sizing a select is as wide as its widest option, which pushes the chevron far from the value. */
+  field-sizing: content;
+  width: auto;
+  max-width: 14em;
+  min-width: 0;
+  padding: 3px 4px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+}
+
+.model > select:hover {
+  color: var(--fg);
+  border-color: var(--border);
+  background: var(--bg);
+}
+
+.model-extra,
+.model > p,
+.model > button,
+.model > .notice-inline {
+  flex: 1 0 100%;
+  margin: 0;
+  font-size: 12px;
+}
+
+/* The provider picker in a panel keeps its label: there is room, and it changes more than a model does. */
+.model.provider {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 8px;
+  align-items: center;
+}
+
+.model.provider > label {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.model.provider > select {
+  width: 100%;
+  height: 28px;
+  padding: 2px 6px;
+  border-color: var(--border-strong);
+  background: var(--bg);
+  color: var(--fg);
+}
+
+.model.provider > *:not(select):not(label) {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 12px;
+}
+
+/* In the composer's model row it is one of two quiet values, split by a rule. */
+.compose .model.provider {
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.compose .model.provider > select {
+  field-sizing: content;
+  width: auto;
+  height: auto;
+  max-width: 12em;
+  min-width: 0;
+  padding: 3px 8px 3px 4px;
+  border: 0;
+  border-right: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+}
+
+.compose .model.provider > select:hover {
+  color: var(--fg);
 }

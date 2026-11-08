@@ -24,7 +24,8 @@ export type PanelCommandBody =
   /** Follow-up or, while a turn runs, steering (spec §3.6). */
   | { type: 'message'; sessionId: string; generation: number; text: string }
   | { type: 'stop'; sessionId: string; generation: number }
-  | { type: 'resume'; sessionId: string; generation: number }
+  /** Resume a stopped, failed or interrupted task: a fresh run from a fresh observation (spec §11.2). */
+  | { type: 'resume'; sessionId: string; generation: number; text?: string }
   /** Stop and close this sidebar: an extension-owned explicit close (spec §4.1). */
   | { type: 'close'; sessionId: string; generation: number }
   /** Begin a new session on this tab (e.g. a different model; spec §7.2). */

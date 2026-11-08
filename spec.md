@@ -2,7 +2,8 @@
 
 Status: Proposed implementation specification  
 Date: 2026-09-26; revised 2026-10-12 (design review decisions; Microsoft Edge support; OpenRouter and Qwen Token Plan);
-revised 2026-11-08 (Qwen Cloud Token Plan removed; OpenCode Console and Go added)  
+revised 2026-11-08 (Qwen Cloud Token Plan removed; OpenCode Console and Go added);
+revised 2026-11-08 (optional attention notifications; diagnostics that survive a worker restart and say why a run ended)  
 Initial platform: Desktop Google Chrome and Microsoft Edge, Manifest V3  
 Deployment: Browser extension; no application backend or native companion process  
 Distribution: Unpacked developer build first; Chrome Web Store release is a later milestone  
@@ -801,9 +802,11 @@ The run stops dispatching effects while awaiting a response. The service worker 
 - The sidebar lists active grants and lets the user revoke any of them. Revoking takes effect before the next dispatch.
 - Each action dispatched under a grant is recorded in the journal with the grant ID.
 
-Use an extension badge such as `!` for pending attention. A browser notification may be used after the relevant permission is granted. Notification content should omit sensitive page details by default.
+Use an extension badge such as `!` for pending attention. The optional browser notification is off until the user turns it on in Settings, which is the only place the `notifications` permission is requested (§12.1). When it is on, one fixed-text notice mirrors each transition of the badge into `!`. It says only that a task needs the user: no tab title, URL, reason, dialog text, or task text. It is shown only while the assigned tab is not the active tab of a focused window, and it is cleared when the attention ends, whether the user answers the card in the sidebar or the task stops. A notice left on screen by a service worker that has since gone away is cleared when the worker starts.
 
-Selecting a notification may activate the assigned tab and open the session in response to that user gesture. Routine progress never activates it. Closing the tab while attention is pending cancels the run. Closing the sidebar does too, subject to the fallback in §4.1.
+Selecting the notification activates the assigned tab and opens its own sidebar inside that user gesture. Routine progress never activates a tab, notifies, sounds, or takes focus. Closing the tab while attention is pending cancels the run. Closing the sidebar does too, subject to the fallback in §4.1.
+
+Known limits of the notice: it follows the badge's entry into `!` only, so a second request that queues while the badge already shows `!`, and a card that becomes pending while the user is on the assigned tab, get no notice and are not offered one later. If the browser replaces the assigned tab (prerender), a notice already on screen keeps the old tab id, and clicking it activates nothing; the badge and the sidebar still name the right tab.
 
 Ignore duplicate or stale responses. A response for a cancelled generation must not resume anything.
 
@@ -867,7 +870,7 @@ Expected initial permissions:
 
 Optional:
 
-- `notifications`, requested when enabling notification-based attention alerts.
+- `notifications`, declared as `optional_permissions: ["notifications"]` and requested from the Settings toggle "Notify me when a task needs me", inside that click's gesture (§10). The granted permission is the setting; there is no separate preference.
 - `scripting` and per-origin website host permissions, only if the WebMCP content-script fallback is needed (§9.6.2). Request them from a user click, one origin at a time.
 
 Do not request broad website host access solely to make model requests. Validate actual permissions during the prototype; API access and host permissions serve different purposes.
@@ -983,6 +986,20 @@ Capture structured, redacted diagnostics for:
 Keep diagnostics local by default. No hosted telemetry service is required. A user-triggered export should redact credentials, sensitive field values, and unnecessary page content.
 
 Diagnostics must distinguish a provider/network failure from browser action failure, cancellation, and uncertain external outcome.
+
+The service worker keeps its ring buffer (the newest 2,000 entries) in `storage.session`, so the export still explains what happened when a worker restart interrupted the task. `storage.session` ends with the browser session: nothing outlives the browser. A worker that dies inside the one-second write debounce loses the entries it logged in that last second.
+
+Every abnormal run end records why it ended, in one of these classes:
+
+- `cancelled`: the user stopped it, its tab or sidebar closed, or the debugging bar was cancelled.
+- `provider_or_network`: the model provider or the network refused, failed, or timed out.
+- `browser`: the page could not be controlled, the target was replaced, or the debugger connection was lost.
+- `limit`: a model-request, time, failure-loop, or budget limit ended the run.
+- `setup`: the provider's key was locked or missing when the run needed it.
+- `engine`: the engine turn ended in a way the host did not ask for.
+- `restart`: the service worker was replaced while the task ran.
+
+A successful run emits no run-end record: it appears in the export as the session's `status` (a completed task also has its `run.finish` record). The export also carries a `session` summary for the exporting sidebar's own tab: `status`, `failure`, `modelId`, `provider`, `engineId`, `engineVersion`, `generation`, `usage`, `createdAt`, `updatedAt`, and a `journal` count per action status. It deliberately omits the task text, the tab title and URL, the result, the pending request, the activity log, and every action's arguments and evidence. Uncertain external outcomes show up as the `uncertain` count and as `tool.outcome` entries.
 
 ## 16. Acceptance criteria
 
@@ -1107,8 +1124,8 @@ Deliver a compatibility record and explicit unsupported cases. If fx fails in th
 - Target-specific screenshots and vision fallback, if not in v1.
 - Mid-session model switching and checkpoint-based resume.
 - Passkey unlock for the remembered key.
-- Optional browser notifications.
-- Failure diagnostics, local export, and wider acceptance testing.
+- Optional browser notifications. Delivered 2026-11-08 (§10, §12.1).
+- Failure diagnostics, local export, and wider acceptance testing. The first two delivered 2026-11-08 (§15); wider acceptance testing continues.
 - Performance, memory, and storage tuning based on measurements.
 - Chrome Web Store submission (§12.4).
 

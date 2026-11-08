@@ -135,6 +135,10 @@ has not shipped. Any change from here on must bump the version and migrate in `o
   `storage.session` when the browser restarts and also when the extension is reloaded, updated or
   disabled. Both cases correctly count as a new lifetime, because debugger attachments and the
   worker are gone either way. A failed read or write clears the memo so the next call retries.
+- **Diagnostics ring** (§15) is `storage.session` key `diagnostics`: the newest 2,000 redacted entries, restored by
+  `diagRestore()` at worker start and rewritten 1,000 ms after the last `diag()`. Only a worker that called
+  `diagRestore()` writes (tests and other contexts write nothing). It dies with the browser session, like the entries
+  above; a worker that stops inside that window loses its last second of entries.
 
 ### 4.6 Vault storage layout
 

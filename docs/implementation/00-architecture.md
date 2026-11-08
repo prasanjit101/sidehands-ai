@@ -13,6 +13,7 @@ entrypoints/
   sidepanel/                    React sidebar (renders PanelState, sends PanelCommand; never owns the loop)
 lib/
   shared/types.ts protocol.ts limits.ts diag.ts   contracts (types/constants only, diag ring)
+  shared/attention-notice.ts    opt-in attention notice mirroring the `!` badge; a click opens the tab's own sidebar (spec §10, §12.1)
   engine/types.ts               AgentEngine contract (spec §6.3)
   engine/fx.ts                  the only file importing `libfx` (spec §7)
   engine/gateway-fetch.ts       destination-restricted fetch (spec §7.2, §13)

@@ -24,8 +24,9 @@ let log: string[];
 /**
  * `page`: what the real leave-page check (lib/cdp/actions.ts leaveGuard) finds through CDP. 'guarded': the main-world
  * window has a beforeunload listener; 'plain': none. Unset: the window handle can't be read, so the check fails.
+ * `inFront`: the tab is the active tab of a focused window, so the guard does not pause at all (spec §3.2).
  */
-function fakeCtx(opts: { gate?: boolean; grants?: Grant[]; pageTools?: PageToolRecord[]; answer?: string; imageResults?: boolean; page?: 'guarded' | 'plain' } = {}) {
+function fakeCtx(opts: { gate?: boolean; grants?: Grant[]; pageTools?: PageToolRecord[]; answer?: string; imageResults?: boolean; page?: 'guarded' | 'plain'; inFront?: boolean } = {}) {
   // MAIN and SAME are shop.test documents; PAY is a cross-origin (payment) frame.
   const frameTree = {
     frame: { id: 'MAIN', securityOrigin: ORIGIN },
@@ -47,6 +48,7 @@ function fakeCtx(opts: { gate?: boolean; grants?: Grant[]; pageTools?: PageToolR
       return {};
     },
     on: (l: CdpListener) => (listeners.add(l), () => void listeners.delete(l)),
+    inFront: async () => opts.inFront === true,
   } as unknown as TabTarget & { documentEpoch: number };
   const emit = (method: string, params: unknown) => listeners.forEach((l) => l(method, params));
   let grants = [...(opts.grants ?? [])];
@@ -573,6 +575,17 @@ describe('leave-page guard for scripts and page tools (regression, Phase 0 P8)',
     expect(card.reason).toMatch(/Nothing was done\.$/);
     expect(card.reason).not.toMatch(/asks before it is left/);
     expect(journal[0]!.status).toBe('cancelled');
+  });
+
+  test('a retry to leave the same guarded page is declined without a second card', async () => {
+    const { ctx } = fakeCtx({ answer: 'completed' });
+    vi.mocked(navigate).mockResolvedValue({ status: 'needs_attention', summary: 'Leaving this page would show a leave-page prompt', data: { reason: 'beforeunload', checked: true } });
+    const tool = buildHostTools(ctx, []).tools.find((t) => t.name === 'navigate')!;
+    const go = () => tool.execute({ url: 'https://shop.test/next' }, { signal: new AbortController().signal });
+    // The confirmed answer must not invite the retry that raises the same card again (spec §3.5, §10).
+    expect((await go()).hint).toMatch(/Do not retry/);
+    expect(await go()).toMatchObject({ status: 'rejected', data: { reason: 'beforeunload' }, hint: expect.stringMatching(/Do not send this again/) });
+    expect(log.filter((l) => l === 'attention:manual_step')).toHaveLength(1);
   });
 
   test('a consequential page tool is not called on a guarded page; a read-only one still is', async () => {

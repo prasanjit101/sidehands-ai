@@ -142,6 +142,23 @@ step**, **Stop task**.
   the task stops.
 - Read the **full source** of any script before allowing it. The model wrote it and the page is untrusted.
 
+**Notifications while you're on another tab.** Turn them on in **Settings → Notify me when a task needs me** and accept
+the browser's prompt; untick it to turn them off again. The granted permission is the setting, so there is nothing else
+to save.
+
+- The notification says only that a task needs you (*A task needs your attention. Click to open it.*). It never shows
+  the page, the card, or your task.
+- It appears only while the task's tab is not the active tab of the focused window, and it goes when you answer the card
+  or the task stops, whichever comes first.
+- **Click it** to bring the browser forward, switch to the task's tab, and open that tab's own sidebar with the card
+  waiting. On Edge the sidebar may not open from the notification, because the tab switch finishes slightly later; the
+  tab is still activated, and its toolbar button opens the sidebar.
+- If nothing appears, check that the browser itself may notify you: macOS **System Settings → Notifications →** your
+  browser, or Windows **Settings → System → Notifications**, and that Do Not Disturb or Focus assist is off. The card is
+  in the sidebar either way.
+- You get one notification each time the task starts needing you (the badge turns `!`). A second card that queues while
+  the badge already shows `!`, and a card that appears while you are looking at the task tab, do not notify you later.
+
 ### Stop, Resume, New session
 
 - **Stop** ends the task. Nothing more is sent, but anything already sent to the page may have taken effect.
@@ -193,7 +210,7 @@ sees only a short preview, never the whole dataset.
 - **Settings** holds the key state, **Lock**, **Forget key**, the privacy note, **Clear history** (this tab's sessions)
   and **Clear all history and settings** (everything not running).
 - **Debug** shows the tab, session, run, engine, model, usage and WebMCP status. **Export diagnostics** saves a redacted
-  JSON file with no key, field values or page text. Attach it to bug reports.
+  JSON file with no key, field values, task text, page text or URL. Attach it to bug reports.
 
 ## Page tools (WebMCP)
 
@@ -247,6 +264,7 @@ Each task's requests go only to its own provider. The extension has no backend a
 | Task is **Interrupted** | Click **Resume**. If a **Recovery needed** card appears, check the page first. |
 | The agent can't click or fill something | Pages with cross-site iframes nested more than one level, or unusual widgets, may not work. Do that step yourself and click **I've completed this step**. |
 | A file upload | You must choose the file yourself when the card appears. |
+| You need to report a problem, or a task ended unexpectedly | Open **Debug → Export diagnostics**. It saves `gentic-diagnostics-<time>.json` with the extension version, the browser, the engine, a summary of this tab's task (status, failure, model, provider, engine, usage, times, and counted actions) and the diagnostic entries — including `run.end`, which says why the run ended (`cancelled`, `provider_or_network`, `browser`, `limit`, `setup`, `engine`, or `restart`), and the entries saved before a worker restart. It holds no key, typed values, task text, page text or URL. |
 | Something else | **Debug → Export diagnostics**, and share the file. |
 
 ## Limits worth knowing

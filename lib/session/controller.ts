@@ -22,11 +22,13 @@ import { fxEngine } from '../engine/fx';
 import { createGatewayFetch } from '../engine/gateway-fetch';
 import { createRouteFetch } from '../engine/route-fetch';
 import type { AgentEngine, EngineConversation, EngineEvent, EngineTurn, EngineTurnResult } from '../engine/types';
-import { diag, diagSnapshot } from '../shared/diag';
+import { clearAttentionNotice, showAttentionNotice } from '../shared/attention-notice';
+import { diag, diagRestore, diagSnapshot } from '../shared/diag';
 import { LIMITS } from '../shared/limits';
 import { PANEL_PORT_PREFIX, type PanelCommand, type PanelEvent, type PanelState } from '../shared/protocol';
 import type {
   ActionRecord,
+  ActionStatus,
   ActivityEntry,
   AttentionCategory,
   AttentionRequest,
@@ -124,9 +126,15 @@ function buildCommand(m: Record<string, unknown>, id: string): PanelCommand | nu
     case 'message':
       return sessionId && isInt(m.generation) && isText(m.text) ? { id, type: 'message', sessionId, generation: m.generation, text: m.text } : null;
     case 'stop':
-    case 'resume':
     case 'close':
       return sessionId && isInt(m.generation) ? { id, type: m.type, sessionId, generation: m.generation } : null;
+    case 'resume': {
+      // Optional guidance the user typed before pressing Resume. Empty is the same as none.
+      const text = m.text == null ? undefined : typeof m.text === 'string' && m.text.length <= TEXT_MAX ? m.text.trim() : null;
+      return sessionId && isInt(m.generation) && text !== null
+        ? { id, type: 'resume', sessionId, generation: m.generation, ...(text && { text }) }
+        : null;
+    }
     case 'new_session':
       return isInt(m.tabId) ? { id, type: m.type, tabId: m.tabId } : null;
     case 'clear_history':
@@ -313,10 +321,18 @@ const DIALOG_REASON = {
   beforeunload: 'The page is asking whether to leave it.',
 } as const;
 
+/** Why a run ended, for the diagnostics (spec §15): the classes the user and a bug report have to tell apart. */
+type RunEndCause = 'cancelled' | 'provider_or_network' | 'browser' | 'limit' | 'setup' | 'engine' | 'restart';
+
+/** User-facing failure text with the next step, and the cause class the export reports (spec §14, §15). */
+type FailureNote = { text: string; action?: string; cause: RunEndCause };
+
 class Failure extends Error {
   constructor(
     message: string,
-    readonly action?: string,
+    readonly action: string | undefined,
+    /** Named apart from Error.cause, which would shadow it (spec §15). */
+    readonly endCause: RunEndCause,
   ) {
     super(message);
   }
@@ -337,30 +353,32 @@ function originOf(url: string): string {
 
 /** User-facing failure with a next step; provider vs browser vs engine stay distinct (spec §14, §15). */
 /** `provider` names the model provider in the message ("AI Gateway", "OpenRouter", "OpenCode Console"). */
-function failureFor(e: unknown, provider: ProviderId = 'gateway'): { text: string; action?: string } {
-  if (e instanceof Failure) return { text: e.message, action: e.action };
+function failureFor(e: unknown, provider: ProviderId = 'gateway'): FailureNote {
+  if (e instanceof Failure) return { text: e.message, action: e.action, cause: e.endCause };
+  // Everything below is the provider or the network talking; only a Failure knows another cause (spec §15).
+  const note = (text: string, action: string): FailureNote => ({ text, action, cause: 'provider_or_network' });
   const err = e as { name?: unknown; status?: unknown } | null;
   if (err?.name === 'GatewayHttpError' && typeof err.status === 'number') {
     const s = err.status;
-    if (s === 413) return { text: 'The conversation became too large for this model.', action: 'Start a new session with a narrower task.' };
+    if (s === 413) return note('The conversation became too large for this model.', 'Start a new session with a narrower task.');
     if (provider === 'gateway') {
-      if (s === 401 || s === 403) return { text: 'The AI Gateway rejected your key.', action: 'Check or re-enter your Gateway key, then Resume.' };
-      if (s === 402) return { text: 'Your AI Gateway account is out of credits.', action: 'Add credits, then Resume.' };
-      if (s === 429 || s >= 500) return { text: 'The AI Gateway is busy or unavailable.', action: 'Try again later with Resume.' };
-      return { text: `The AI Gateway refused the request (HTTP ${s}).`, action: 'Check the model ID, or start a new session with another model.' };
+      if (s === 401 || s === 403) return note('The AI Gateway rejected your key.', 'Check or re-enter your Gateway key, then Resume.');
+      if (s === 402) return note('Your AI Gateway account is out of credits.', 'Add credits, then Resume.');
+      if (s === 429 || s >= 500) return note('The AI Gateway is busy or unavailable.', 'Try again later with Resume.');
+      return note(`The AI Gateway refused the request (HTTP ${s}).`, 'Check the model ID, or start a new session with another model.');
     }
     // Other providers: 403 can also mean the model is not in the user's plan, or moderation (OpenRouter), and 402 a
     // spent balance (lib/engine/route-fetch.ts).
     const name = PROVIDERS[provider].label;
-    if (s === 401) return { text: `${name} rejected your key.`, action: `Check or re-enter your ${PROVIDERS[provider].short} key, then Resume.` };
+    if (s === 401) return note(`${name} rejected your key.`, `Check or re-enter your ${PROVIDERS[provider].short} key, then Resume.`);
     if (s === 403) {
-      return { text: `${name} refused this request: the model may not be in your plan, or the content was flagged.`, action: 'Choose another model or change the task, then Resume.' };
+      return note(`${name} refused this request: the model may not be in your plan, or the content was flagged.`, 'Choose another model or change the task, then Resume.');
     }
-    if (s === 402) return { text: `Your ${name} account is out of credits or quota.`, action: 'Add credits or wait for the quota to renew, then Resume.' };
-    if (s === 429 || s >= 500) return { text: `${name} is busy or unavailable.`, action: 'Try again later with Resume.' };
-    return { text: `${name} refused the request (HTTP ${s}).`, action: 'Check the model, or start a new session with another model.' };
+    if (s === 402) return note(`Your ${name} account is out of credits or quota.`, 'Add credits or wait for the quota to renew, then Resume.');
+    if (s === 429 || s >= 500) return note(`${name} is busy or unavailable.`, 'Try again later with Resume.');
+    return note(`${name} refused the request (HTTP ${s}).`, 'Check the model, or start a new session with another model.');
   }
-  return { text: 'The agent engine or the network failed.', action: 'Resume to try again.' };
+  return note('The agent engine or the network failed.', 'Resume to try again.');
 }
 
 export class SessionController {
@@ -382,6 +400,8 @@ export class SessionController {
   private readonly pendingActivity = new Map<string, ActivityEntry>();
   /** Last badge text set; null until the first, so a new worker clears whatever the lost one left. */
   private badgeText: string | null = null;
+  /** Tab whose notice mirrors the `!` badge, or null when no notice is up (spec §10, A15). */
+  private noticeTab: number | null = null;
   private activityTimer: ReturnType<typeof setTimeout> | undefined;
   private stateTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -448,7 +468,7 @@ export class SessionController {
           .catch((e) => diag('panel.options_failed', { error: errName(e) }));
         const run = this.runs.get(s.sessionId);
         if (run && isActive(s.status)) {
-          this.endRun(s, run, 'interrupt', { text: 'The browser replaced the tab, so the agent lost its connection.', action: 'Resume to continue.' });
+          this.endRun(s, run, 'interrupt', { text: 'The browser replaced the tab, so the agent lost its connection.', action: 'Resume to continue.', cause: 'browser' });
         } else this.dropRun(s);
         this.changed(s);
       }
@@ -490,6 +510,8 @@ export class SessionController {
   // Startup reconciliation (spec §4 browser restart / worker loss, §6.5)
 
   private async init(): Promise<void> {
+    // Spec §15: start from the ring the lost worker left behind, so the export explains a restart too.
+    await diagRestore();
     try {
       await engine.checkSupport();
     } catch (e) {
@@ -505,6 +527,8 @@ export class SessionController {
       if (s.browserSessionId === this.bsid) ours.add(s.ownerTabId);
       // Nothing from the lost worker survives, and nothing resumes on its own (spec §4, A19).
       if (!isActive(s.status) || !this.move(s, 'interrupt')) continue;
+      // Spec §15: the export shows the run ended because the worker was replaced, not because anything failed.
+      diag('run.end', { sessionId: s.sessionId, kind: 'interrupt', cause: 'restart' });
       s.generation++;
       s.pendingAttention = null;
       this.endGrants(s, 'restart');
@@ -565,7 +589,7 @@ export class SessionController {
         return this.stop(this.fenced(s, cmd.generation), 'Stopped by you.');
       }
       case 'resume':
-        return this.resume(this.fenced(this.own(tabId, cmd.sessionId), cmd.generation));
+        return this.resume(this.fenced(this.own(tabId, cmd.sessionId), cmd.generation), cmd.text);
       case 'close': {
         const s = this.fenced(this.own(tabId, cmd.sessionId), cmd.generation);
         this.stop(s, 'Stopped: you closed the sidebar.');
@@ -639,8 +663,14 @@ export class SessionController {
       case 'ack_infobar_notice':
         await prefs.set({ infobarNoticeSeen: true });
         return this.markAll();
-      case 'diagnostics_export':
+      case 'diagnostics_export': {
         // Entries are redacted at the source (spec §15): no keys, values or page text.
+        // The session summary is the exporting panel's own tab only, and its journal comes from the store: a session
+        // that is not running has no in-memory run journal. No task, tab title or URL, result, action arguments or
+        // evidence, or page content ever goes in (spec §13, §15).
+        const s = this.current(tabId);
+        const journal: Partial<Record<ActionStatus, number>> = {};
+        if (s) for (const a of await store.actions(s.sessionId).catch(() => [])) journal[a.status] = (journal[a.status] ?? 0) + 1; // a degraded store must not fail the export
         return {
           json: JSON.stringify(
             {
@@ -649,12 +679,26 @@ export class SessionController {
               userAgent: navigator.userAgent,
               engine: { id: engine.id, version: engine.version },
               environmentError: this.envError,
+              session: s && {
+                status: s.status,
+                failure: s.failure,
+                modelId: s.modelId,
+                provider: providerOf(s.modelId),
+                engineId: s.engineId,
+                engineVersion: s.engineVersion,
+                generation: s.generation,
+                usage: s.usage,
+                createdAt: s.createdAt,
+                updatedAt: s.updatedAt,
+                journal,
+              },
               diagnostics: diagSnapshot(),
             },
             null,
             2,
           ),
         };
+      }
     }
   }
 
@@ -784,7 +828,7 @@ export class SessionController {
     this.note(s, run.runId, { kind: 'user', text });
   }
 
-  private async resume(s: SessionRecord): Promise<void> {
+  private async resume(s: SessionRecord, text?: string): Promise<void> {
     if (s.status === 'needs_attention') {
       // The sidebar-closed pause only reopens the gate of the live turn (spec §4.1); other pauses need their answer.
       const run = this.runs.get(s.sessionId);
@@ -799,10 +843,13 @@ export class SessionController {
     const { summary, unsafe } = await this.recoverySummary(s);
     if (!canResume(s.status)) throw new Error('This task cannot be resumed.');
     this.assertNoActiveTask();
+    // A line the user typed with Resume guides the fresh run; it never stands in for one (spec §11.2).
+    const guidance = clip(text?.trim() ?? '', 4_000);
     const run = this.claim(s, 'resume');
     this.note(s, run.runId, { kind: 'status', text: 'Resuming from a fresh look at the page.' });
+    if (guidance) this.note(s, run.runId, { kind: 'user', text: guidance });
     // Fresh conversation, new observation, recovery summary; nothing is replayed (spec §11.2).
-    void this.setupRun(s, run, RESUME_INPUT, { summary, kind: 'resume', unsafe });
+    void this.setupRun(s, run, guidance ? `${RESUME_INPUT}\n\nThe user added:\n${guidance}` : RESUME_INPUT, { summary, kind: 'resume', unsafe });
   }
 
   private async newSession(tabId: number): Promise<{ sessionId: string }> {
@@ -1080,7 +1127,7 @@ export class SessionController {
       const provider = providerOf(s.modelId);
       const apiKey = await keyVault(provider).getKey();
       if (this.stale(s, run)) return void (await this.release(run));
-      if (!apiKey) throw new Failure(`The ${PROVIDERS[provider].label} key is locked or missing.`, 'Unlock or set your key, then Resume.');
+      if (!apiKey) throw new Failure(`The ${PROVIDERS[provider].label} key is locked or missing.`, 'Unlock or set your key, then Resume.', 'setup');
       s.webmcp = { available: found.available, apiShape: found.apiShape, toolSetHash };
       s.pageTools = listed;
       // First-class page tools are the start snapshot within the exposure limits (spec §9.6.3); the rest stay
@@ -1146,7 +1193,7 @@ export class SessionController {
     } catch (e) {
       // Spec §14: user terms only; the browser's own message goes to the diagnostics.
       diag('cdp.attach_refused', { message: errMessage(e).slice(0, 200) });
-      throw new Failure("This page can't be controlled (a browser page, another debugger, or a closed tab).", 'Make sure the tab shows a normal web page, then Resume.');
+      throw new Failure("This page can't be controlled (a browser page, another debugger, or a closed tab).", 'Make sure the tab shows a normal web page, then Resume.', 'browser');
     }
     run.target = target;
     diag('cdp.attach', { sessionId: s.sessionId });
@@ -1192,7 +1239,7 @@ export class SessionController {
         if (run.dead) return;
         s.usage.modelRequests++;
         if (run.budget.request()) {
-          this.endRun(s, run, 'fail', { text: `The task reached its limit of ${LIMITS.modelRequestsPerRun} model requests.`, action: 'Resume to continue, or narrow the task.' });
+          this.endRun(s, run, 'fail', { text: `The task reached its limit of ${LIMITS.modelRequestsPerRun} model requests.`, action: 'Resume to continue, or narrow the task.', cause: 'limit' });
         }
       },
     });
@@ -1245,7 +1292,7 @@ export class SessionController {
     // ponytail: wall-clock limit per turn; a pause for the user only defers it, re-checked each minute.
     const deadline = () => {
       if (s.status === 'needs_attention') run.timer = setTimeout(deadline, 60_000);
-      else this.endRun(s, run, 'fail', { text: 'The task reached its time limit.', action: 'Resume to continue, or narrow the task.' });
+      else this.endRun(s, run, 'fail', { text: 'The task reached its time limit.', action: 'Resume to continue, or narrow the task.', cause: 'limit' });
     };
     run.timer = setTimeout(deadline, LIMITS.runDurationMs);
     void this.consume(s, run, turn);
@@ -1285,7 +1332,7 @@ export class SessionController {
     run.queued.push(...run.steered.splice(0));
     if (failed) return void this.endRun(s, run, 'fail', failureFor(error, providerOf(s.modelId)));
     if (result?.stopReason === 'cancelled') {
-      return void this.endRun(s, run, 'interrupt', { text: 'The agent turn was cancelled unexpectedly.', action: 'Resume to continue.' });
+      return void this.endRun(s, run, 'interrupt', { text: 'The agent turn was cancelled unexpectedly.', action: 'Resume to continue.', cause: 'engine' });
     }
     if (run.finished) await this.complete(s, run);
     else await this.settle(s, run);
@@ -1315,7 +1362,7 @@ export class SessionController {
       this.note(s, run.runId, { kind: 'status', text: 'Several actions failed in a row; the agent was asked to look again and change approach.' });
       this.steerInternal(run, REPLAN_NOTE);
     } else if (verdict === 'fail') {
-      this.endRun(s, run, 'fail', { text: 'The agent kept failing, so the task stopped to avoid a loop.', action: 'Resume with more guidance, or start a narrower task.' });
+      this.endRun(s, run, 'fail', { text: 'The agent kept failing, so the task stopped to avoid a loop.', action: 'Resume with more guidance, or start a narrower task.', cause: 'limit' });
     }
   }
 
@@ -1397,7 +1444,7 @@ export class SessionController {
    * dispatch gate is closed before any async cleanup; late results and answers cannot restart anything
    * (spec §3.4, §7.5, §8.3).
    */
-  private endRun(s: SessionRecord, run: Run, kind: 'stop' | 'fail' | 'interrupt', why?: { text: string; action?: string }): boolean {
+  private endRun(s: SessionRecord, run: Run, kind: 'stop' | 'fail' | 'interrupt', why: FailureNote): boolean {
     if (run.dead || !this.move(s, kind)) return false;
     s.generation++;
     run.dead = true;
@@ -1406,8 +1453,8 @@ export class SessionController {
     this.clearAttention(s, run); // pending requests resolve 'cancelled' (spec §10)
     run.turn?.cancel();
     this.endGrants(s, kind);
-    if (why && kind === 'stop') this.note(s, run.runId, { kind: 'status', text: why.text });
-    else if (why) {
+    if (kind === 'stop') this.note(s, run.runId, { kind: 'status', text: why.text });
+    else {
       s.failure = why.text;
       this.note(s, run.runId, { kind: 'error', text: why.text, action: why.action });
     }
@@ -1415,7 +1462,7 @@ export class SessionController {
     const lost = run.queued.splice(0).length + run.steered.splice(0).length;
     if (lost) this.note(s, run.runId, { kind: 'status', text: `${lost === 1 ? 'Your last message was' : `Your last ${lost} messages were`} not delivered: the run ended first.` });
     // Spec §15 cancellation reasons: host-authored text only (stop notes, failure messages), never page content.
-    diag('run.end', { sessionId: s.sessionId, kind, reason: why?.text.slice(0, 120) });
+    diag('run.end', { sessionId: s.sessionId, kind, cause: why.cause, reason: why.text.slice(0, 120) });
     this.changed(s);
     // With a live turn, the consumer keeps draining and finalizes once the result settles (spec §7.5).
     if (!run.turn) void this.finalize(s, run);
@@ -1450,7 +1497,7 @@ export class SessionController {
 
   private stop(s: SessionRecord, note: string): void {
     const run = this.runs.get(s.sessionId);
-    if (run) this.endRun(s, run, 'stop', { text: note }); // a no-op when already stopping or not active (idempotent)
+    if (run) this.endRun(s, run, 'stop', { text: note, cause: 'cancelled' }); // a no-op when already stopping or not active (idempotent)
   }
 
   /** The summary, and the unfinished actions that are not safe to repeat (spec §11.2 steps 3–6). */
@@ -1660,7 +1707,7 @@ export class SessionController {
       return null;
     }
     diag('budget.exceeded', { sessionId: s.sessionId, tool, fatal: over.fatal });
-    if (over.fatal) this.endRun(s, run, 'fail', { text: over.reason, action: 'Resume to continue, or start a narrower task.' });
+    if (over.fatal) this.endRun(s, run, 'fail', { text: over.reason, action: 'Resume to continue, or start a narrower task.', cause: 'limit' });
     return { status: 'rejected', summary: over.reason, hint: 'Change approach, ask the user, or call finish.' };
   }
 
@@ -1928,12 +1975,12 @@ export class SessionController {
   private onDetached(s: SessionRecord, run: Run, reason: string): void {
     diag('session.detached', { sessionId: s.sessionId, reason: clip(reason, 40) });
     // Cancelling Chrome's debugging infobar is Stop (spec §4, A49).
-    if (reason === 'canceled_by_user') return void this.endRun(s, run, 'stop', { text: "Stopped: you cancelled the browser's debugging bar." });
+    if (reason === 'canceled_by_user') return void this.endRun(s, run, 'stop', { text: "Stopped: you cancelled the browser's debugging bar.", cause: 'cancelled' });
     // Anything else: the tab closed (Stop, A06) or the connection was lost (interrupted, no more actions, A20).
     void this.tabState(s.ownerTabId).then((t) =>
       t.exists
-        ? this.endRun(s, run, 'interrupt', { text: 'The agent lost its connection to the tab.', action: 'Resume to continue from a fresh look at the page.' })
-        : this.endRun(s, run, 'stop', { text: 'Stopped: the task tab was closed.' }),
+        ? this.endRun(s, run, 'interrupt', { text: 'The agent lost its connection to the tab.', action: 'Resume to continue from a fresh look at the page.', cause: 'browser' })
+        : this.endRun(s, run, 'stop', { text: 'Stopped: the task tab was closed.', cause: 'cancelled' }),
     );
   }
 
@@ -2098,6 +2145,15 @@ export class SessionController {
     this.badgeText = text;
     browser.action.setBadgeText({ text }).catch(() => {});
     if (text) browser.action.setBadgeBackgroundColor({ color: text === '!' ? '#d93025' : '#1a73e8' }).catch(() => {});
+    // One notice per entry into '!', cleared when it leaves it: routine progress never notifies (spec §10, §14).
+    if (text === '!' && a) {
+      const tabId = a.ownerTabId;
+      this.noticeTab = tabId;
+      void showAttentionNotice(tabId, () => this.noticeTab === tabId).then((result) => diag('attention.notice', { result }));
+    } else if (this.noticeTab !== null) {
+      clearAttentionNotice(this.noticeTab);
+      this.noticeTab = null;
+    }
   }
 
   private note(s: SessionRecord, runId: string | null, body: ActivityBody): void {

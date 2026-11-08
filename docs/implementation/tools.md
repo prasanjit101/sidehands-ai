@@ -52,6 +52,7 @@ tools (§9.6.3).
    | a blocking dialog was seen | none: the controller raised `dialog` from the driver signal; the next gate waits |
    | `data.popupUrl` | `popup` |
    | `data.reason === 'beforeunload'` (leave-page guard, nothing sent) | `manual_step`; with `data.checked === false` it says the check could not be done and nothing was done, not that the page has a guard |
+   | the same, a second time for a page the user was already asked about | none: `rejected`, so a retry cannot raise the card again (spec §10) |
    | `data.reason === 'user_interaction'` (set by `callTool`) | `manual_step` |
    | anything else (input not acknowledged, renderer unresponsive, stuck `wait_for`) | `foreground` (A14) |
 

@@ -965,6 +965,9 @@ export function buildHostTools(ctx: ToolContext, startTools: PageToolRecord[]): 
     return next;
   };
 
+  // Pages the user was already asked to leave during this run. A retry there can only raise the same card (spec §10).
+  const refusedLeave = new Set<string>();
+
   const wrap = (d: ToolDef): HostToolSpec => ({
     name: d.name,
     description: d.description,
@@ -995,10 +998,31 @@ export function buildHostTools(ctx: ToolContext, startTools: PageToolRecord[]): 
           off();
         }
         // Spec §3.5, A14, A17: an outcome that needs the user pauses the run here, not on the model's say-so (§13).
-        const ask = askFor(out, dialog, label);
+        let ask = askFor(out, dialog, label);
+        const leaving = (out.data as { reason?: unknown } | undefined)?.reason === 'beforeunload';
+        // A second refusal for the same page can only repeat the card: the page did not change, so the user did not
+        // leave it. It is declined instead, with a status the model must not resend unchanged (spec §10, §13).
+        if (ask && leaving && refusedLeave.has(ctx.target.url)) {
+          ask = null;
+          out = {
+            status: 'rejected',
+            summary: 'Leaving this page is still blocked by its leave-page prompt and the page has not changed; nothing was sent.',
+            hint: 'Do not send this again. Ask the user to leave the page themselves, or finish the task.',
+            data: out.data,
+          };
+        } else if (ask && leaving) refusedLeave.add(ctx.target.url);
         if (ask) {
           const r = await ctx.requestAttention({ ...ask, responses: ['completed', 'stop'] });
-          out = { ...out, hint: r.response === 'completed' ? 'The user reports it is handled. Call inspect_page before continuing.' : 'The run was stopped.' };
+          out = {
+            ...out,
+            hint:
+              r.response !== 'completed'
+                ? 'The run was stopped.'
+                : leaving
+                  ? // The user confirmed without leaving the page: retrying would only pause again (spec §3.5).
+                    'The page still guards against being left, so nothing was sent. Do not retry it: ask the user to leave the page themselves, or finish the task.'
+                  : 'The user reports it is handled. Call inspect_page before continuing.',
+          };
         }
         const datasetId = (out.data as { datasetId?: unknown } | undefined)?.datasetId;
         ctx.activityUpdate(id, { status: out.status, summary: logged(out.summary, 500), ...(typeof datasetId === 'string' && { datasetId }) });

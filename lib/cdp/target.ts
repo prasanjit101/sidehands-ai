@@ -75,6 +75,12 @@ export interface TabTarget extends CdpTarget {
   handleDialog(accept: boolean, promptText?: string): Promise<void>;
   /** Tell the driver the next main-frame navigation is agent-caused (navigate tool, clicks). */
   expectNavigation(windowMs?: number): void;
+  /**
+   * True when this tab is the active tab of a focused window: the user is looking at it. The leave-page guard needs it
+   * because Chrome activates a *background* tab to show a beforeunload prompt (Phase 0 P8, spec §3.2). Not from the
+   * page: `Emulation.setFocusEmulationEnabled` makes even a hidden tab report `visible` and `hasFocus()`.
+   */
+  inFront(): Promise<boolean>;
   /** Recent errors/warnings, oldest first, bounded. */
   consoleEntries(): ConsoleEntry[];
 }

@@ -21,6 +21,8 @@ export default defineConfig({
     name: 'Gentic Browser AI',
     minimum_chrome_version: '142',
     permissions: ['sidePanel', 'debugger', 'storage', 'tabs'],
+    // Attention notifications are opt-in from Settings (spec §10, §12.1); the toggle requests this permission.
+    optional_permissions: ['notifications'],
     // The model providers (spec §7.2, §13); lib/engine/gateway-fetch.ts limits each conversation to its own one.
     host_permissions: ['https://ai-gateway.vercel.sh/*', 'https://openrouter.ai/*', 'https://opencode.ai/*'],
     action: { default_title: 'Open agent sidebar' },

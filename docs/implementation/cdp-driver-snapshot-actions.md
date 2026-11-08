@@ -350,7 +350,7 @@ Every await on the page is bounded:
 | `Accessibility.getFullAXTree` | 10 s | `inspectPage` throws `PageTimeout` |
 | other snapshot calls | 5 s | values stay hidden, a frame becomes `[not inspectable]`, or the call throws `PageTimeout` |
 | each `wait_for` check | min(2 s, max(time left, 250 ms)), raced with the signal | the check counts as "page did not respond" |
-| leave-page guard check (`Runtime.evaluate` + `DOMDebugger.getEventListeners` + `onbeforeunload`), raced with the signal | 2 s | navigate/history: `needs_attention` with `data.checked: false` (fail closed); a leaving click/Enter/Space: the same |
+| leave-page guard: `inFront()`, then `Runtime.evaluate` + `DOMDebugger.getEventListeners` + `onbeforeunload`, raced with the signal | 2 s | navigate/history: `needs_attention` with `data.checked: false` (fail closed); a leaving click/Enter/Space: the same |
 | `press_key` focused-element check (no ref), raced with the signal | 2 s | proceed (a popup is still detected afterwards) |
 | `Page.navigate` / reload / history, then load | 30 s | `timeout` |
 | `Page.captureScreenshot` | 5 s | `unsupported` |
@@ -543,7 +543,11 @@ sent (see "Wiring" above).
 
 Chrome **activates** a background tab to show its `beforeunload` prompt, whatever starts the navigation
 (`Page.navigate`, `Page.reload`, history traversal, `location.href`, a link, a form submit). That is a focus steal
-(spec §3.2), so nothing the agent does may leave a guarded page. The check (`hasLeaveGuard`):
+(spec §3.2), so nothing the agent does may leave a guarded page. A tab the user is already looking at
+(`TabTarget.inFront()`: the active tab of a focused window) is not guarded: nothing would be brought forward, so the
+navigation is dispatched and a real prompt is answered on the `dialog` card the driver raises. Not from the page:
+`Emulation.setFocusEmulationEnabled` makes even a hidden tab report `visible` and `hasFocus()`. The check
+(`hasLeaveGuard`):
 
 1. `Runtime.evaluate({expression: 'window', returnByValue: false})` with no `contextId`: the main world's default
    context of the main frame. An isolated-world `window` handle lists none of the page's listeners (P8).

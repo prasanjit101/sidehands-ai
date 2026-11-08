@@ -132,6 +132,7 @@ function fakeTab(handlers: Record<string, Handler> = {}, page: Record<string, an
     detach: async () => {},
     handleDialog: async () => {},
     expectNavigation: vi.fn(),
+    inFront: async () => page.inFront === true,
     consoleEntries: () => [],
   };
   const refs = new RefRegistry();
@@ -336,6 +337,17 @@ describe('leave-page guard (regression, Phase 0 P8)', () => {
     const f = fakeTab({}, { onbeforeunload: true });
     expect(await navigate(f.t, { url: 'https://shop.test/next' }, live())).toMatchObject(paused);
     expect(dispatched(f)).toEqual([]);
+  });
+
+  // Spec §3.2, Phase 0 P8: the guard exists because showing the prompt ACTIVATES a background tab. A tab the user is
+  // already looking at has nothing to bring forward, so it is left; a real prompt is answered on the dialog card.
+  test('a guarded page is left when its tab is already in front, and only then', async () => {
+    const front = fakeTab({ 'Page.navigate': () => ({ errorText: 'net::ERR_ABORTED' }) }, { ...guarded, inFront: true });
+    expect(await navigate(front.t, { url: 'https://shop.test/next' }, live())).toMatchObject({ status: 'error' });
+    expect(dispatched(front)).toContain('Page.navigate');
+    const behind = fakeTab({}, guarded);
+    expect(await navigate(behind.t, { url: 'https://shop.test/next' }, live())).toMatchObject(paused);
+    expect(dispatched(behind)).toEqual([]);
   });
 
   test('navigation fails closed when the guard cannot be checked, and Stop ends a hanging check', async () => {

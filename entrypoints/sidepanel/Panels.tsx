@@ -1,10 +1,11 @@
 // Secondary sidebar sections: datasets (spec §9.5.5), task grants (§10.1), page tools (§9.6, A39),
-// and the debug view (§14: technical details live only here).
+// the debug view (§14: technical details live only here), and the notifications setting (§10, §12.1).
 
 import { useEffect, useState } from 'react';
 import type { PanelState } from '../../lib/shared/protocol';
 import type { DatasetSummary, SessionRecord } from '../../lib/shared/types';
 import { downloadText, safeFilename, useCommand, type Send } from './client';
+import { Icon, IconButton } from './ui';
 
 /** Two-step destructive button: no native confirm() dialog, keyboard friendly. */
 export function ConfirmButton(props: { label: string; prompt: string; confirmLabel: string; onConfirm(): void; disabled?: boolean }) {
@@ -102,14 +103,17 @@ function DatasetItem({ d, send }: { d: DatasetSummary; send: Send }) {
         </span>
       </div>
       <div className="actions">
-        <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
-          {open ? 'Hide preview' : 'Preview'}
+        <IconButton
+          icon="eye"
+          label={open ? 'Hide preview' : 'Preview'}
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+        />
+        <button type="button" aria-label="Export JSON" title="Export JSON" disabled={busy} onClick={() => exportAs('json')}>
+          <Icon name="download" /> JSON
         </button>
-        <button type="button" disabled={busy} onClick={() => exportAs('json')}>
-          Export JSON
-        </button>
-        <button type="button" disabled={busy} onClick={() => exportAs('csv')}>
-          Export CSV
+        <button type="button" aria-label="Export CSV" title="Export CSV" disabled={busy} onClick={() => exportAs('csv')}>
+          <Icon name="download" /> CSV
         </button>
         <ConfirmButton
           label="Delete"
@@ -182,15 +186,16 @@ function Preview({ d, send }: { d: DatasetSummary; send: Send }) {
         </table>
       </div>
       <div className="actions">
-        <button type="button" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - PAGE))}>
-          Previous
-        </button>
+        <IconButton icon="left" label="Previous" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - PAGE))} />
         <span className="muted">
           {rows.length ? `Rows ${offset + 1}–${end} of ${d.rowCount}` : 'No rows'}
         </span>
-        <button type="button" disabled={end >= d.rowCount || rows.length < PAGE} onClick={() => setOffset(offset + PAGE)}>
-          Next
-        </button>
+        <IconButton
+          icon="right"
+          label="Next"
+          disabled={end >= d.rowCount || rows.length < PAGE}
+          onClick={() => setOffset(offset + PAGE)}
+        />
       </div>
     </div>
   );
@@ -306,6 +311,49 @@ export function Debug({ state, connected, send }: { state: PanelState; connected
       </button>
       <p className="muted">Diagnostics are redacted: no key, field values, or page text.</p>
       <ErrorText error={error} />
+    </>
+  );
+}
+
+// --- Notifications (spec §10, §12.1) ---------------------------------------------------------------
+
+/**
+ * The granted optional permission is the setting: no pref, nothing sent to the worker. `request` and
+ * `remove` run straight from the change event, because the permission prompt needs that click's gesture.
+ */
+export function NotifySetting() {
+  const [on, setOn] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    void browser.permissions.contains({ permissions: ['notifications'] }).then(
+      (granted) => live && setOn(granted),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  const toggle = (want: boolean) => {
+    setOn(want); // respond to the click now; the real state follows below
+    // Nothing is awaited before this call: the permission prompt needs the click's gesture. The answer decides the
+    // box, because remove() resolves true when it *removed* them and request() resolves false when it was refused.
+    const asked = (want ? browser.permissions.request({ permissions: ['notifications'] }) : browser.permissions.remove({ permissions: ['notifications'] })).then(
+      () => browser.permissions.contains({ permissions: ['notifications'] }),
+    );
+    void asked.then(setOn, () => setOn(!want));
+  };
+
+  return (
+    <>
+      <label className="check">
+        <input type="checkbox" checked={on} onChange={(e) => toggle(e.target.checked)} /> Notify me when a task needs me
+      </label>
+      <p className="muted">
+        Shown only while you're on another tab or app. It never includes page details. If nothing appears, allow
+        notifications for your browser in your system settings.
+      </p>
     </>
   );
 }

@@ -344,6 +344,8 @@ function effects(t: CdpTarget, w: PageWatch): string {
 // Leave-page guard (spec §3.2, §4, A14, A17). Phase 0 P8: Chrome ACTIVATES a background tab to show its beforeunload
 // prompt, whatever starts the navigation (Page.navigate/reload, history, location change, link, form submit). So a
 // guarded page is never left by the agent: the outcome asks for the user instead, and nothing is dispatched.
+// A tab the user is already looking at is not guarded (`inFront`): there is nothing to bring to the front, so leaving it
+// is dispatched and a real prompt is answered on the dialog card the driver raises from its own signal.
 // ponytail: listener presence, not "will prompt": a handler that never calls preventDefault, a page without sticky
 // activation (navigate/history only: our own click or key grants activation), or a dirty-form guard the page clears
 // in its submit handler or around a router (pushState) link still pauses. Upgrade: a "proceed here" response on the
@@ -384,8 +386,10 @@ async function hasLeaveGuard(t: CdpTarget): Promise<boolean> {
  * follows or submits), since a page can make the check fail on purpose (security review; spec §3.2). Exported for the
  * other dispatchers that can leave the page (action scripts declaring navigate/submit; WebMCP calls fail open).
  */
-export async function leaveGuard(t: CdpTarget, signal: AbortSignal, failClosed: boolean, what: string): Promise<ToolOutcome | undefined> {
+export async function leaveGuard(t: TabTarget, signal: AbortSignal, failClosed: boolean, what: string): Promise<ToolOutcome | undefined> {
   try {
+    // Only a hidden tab needs the user: showing the prompt there is what activates it (spec §3.2, Phase 0 P8).
+    if (await timed(t.inFront(), CHECK_TIMEOUT_MS, signal)) return undefined;
     return (await timed(hasLeaveGuard(t), CHECK_TIMEOUT_MS, signal)) ? leaveGuardOutcome(true) : undefined;
   } catch (e) {
     if (e instanceof Aborted || !t.attached) return failure(t, e, what);

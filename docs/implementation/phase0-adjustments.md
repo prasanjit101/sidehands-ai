@@ -66,6 +66,9 @@ All four are done (see "Remaining work", now resolved).
 
 ### Guard check (`hasLeaveGuard`, wrapped by `leaveGuard`)
 
+0. `TabTarget.inFront()`: the active tab of a focused window. The user is looking at it, so nothing would be brought
+   forward: `undefined` is returned and the navigation is dispatched. Not read from the page, because
+   `Emulation.setFocusEmulationEnabled` makes even a hidden tab report `visible` and `hasFocus()`.
 1. `Runtime.evaluate({expression: 'window', returnByValue: false})` with no `contextId`. That is the main frame's main
    world, the only one that lists the page's listeners (P8).
 2. In parallel: `DOMDebugger.getEventListeners` (looking for type `beforeunload`) and `this.onbeforeunload != null`.

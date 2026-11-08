@@ -222,6 +222,50 @@ describe('App', () => {
     expect(busy).toMatch(/<button type="button" disabled="">Open here<\/button>/);
   });
 
+  // Earlier sessions have their own tab (not Settings); the History tab is one of four, and keeps them countable.
+  it('puts earlier sessions on their own History tab, not in Settings', () => {
+    const earlier = [{ sessionId: 'old', title: 'Old shop', url: 'https://old.test/', task: 'Collect the old prices', status: 'completed' as const, updatedAt: 1 }];
+    const html = renderApp(panelState({ earlier }));
+    const history = html.slice(html.indexOf('id="panel-history"'), html.indexOf('id="panel-settings"'));
+    const settings = html.slice(html.indexOf('id="panel-settings"'));
+    expect(html).toMatch(/id="tab-history"[^>]*aria-controls="panel-history"/);
+    expect(html).toContain('panel-history');
+    expect(history).toContain('Collect the old prices');
+    expect(settings).not.toContain('Collect the old prices');
+    expect(settings).toContain('Model provider keys');
+  });
+
+  // The card sits where the conversation has got to: after the log, right above the composer, not above the log.
+  it('renders the attention card after the activity log in Chat', () => {
+    const req: AttentionRequest = {
+      requestId: 'q1',
+      fence: { sessionId: 's1', runId: 'r1', generation: 1 },
+      category: 'approval',
+      reason: 'Approve an action script',
+      responses: ['allow_once', 'reject'],
+      createdAt: 1,
+    };
+    const html = renderApp(
+      panelState({
+        session: session({ status: 'needs_attention', pendingAttention: req }),
+        activity: [{ id: 'a1', sessionId: 's1', runId: 'r1', at: 1, kind: 'user', text: 'Fill the form' }],
+      }),
+    );
+    const chat = html.slice(html.indexOf('id="panel-chat"'), html.indexOf('id="panel-data"'));
+    expect(chat.indexOf('Conversation and activity')).toBeGreaterThan(-1);
+    expect(chat.indexOf('section class="card attention"')).toBeGreaterThan(chat.indexOf('Conversation and activity'));
+  });
+
+  // After Stop the box is the way on: it says Resume, takes an optional line, and sends it as guidance.
+  it('turns the composer into Resume after Stop, with an optional guidance line', () => {
+    const html = renderApp(panelState());
+    expect(resumeButton(html)).toBeDefined();
+    expect(html).toContain('id="msg"');
+    expect(html).toMatch(/Guidance for the resumed task \(optional\)/);
+    expect(html).toContain('Resume continues from a fresh look at the page.');
+    expect(html).not.toContain('aria-label="Send"');
+  });
+
   // Review findings (regressions): the shown model must be the one sent, and a session's provider is its model's.
   it('a remembered OpenRouter model that is no longer offered is not sent: the shown, offered model is', () => {
     const vision = { id: 'openrouter:acme/vision', label: 'Acme Vision', image: true, tested: false, provider: 'openrouter' as const };
@@ -244,5 +288,14 @@ describe('App', () => {
     const html = renderApp(panelState({ session: null, lastModelId: '' }));
     expect(html).toMatch(/<option value="__custom__" selected="">/);
     expect(html).toContain('id="custom-model"');
+  });
+
+  // The granted permission is the setting (spec §12.1): the fake grants nothing, so the box starts unchecked.
+  it('offers the notifications setting in Settings, unchecked while the permission is not granted', () => {
+    const html = renderApp(panelState());
+    const settings = html.slice(html.indexOf('id="panel-settings"'));
+    const box = settings.match(/<label class="check"><input type="checkbox"([^>]*)> Notify me when a task needs me<\/label>/);
+    expect(box).not.toBeNull();
+    expect(box?.[1]).not.toContain('checked');
   });
 });

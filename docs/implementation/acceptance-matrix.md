@@ -86,7 +86,7 @@ Snapshot taken 2026-10-12, around 22:45. Re-run everything before release.
 | A12 | DOM/frame changes before a click | Stale references trigger re-observation, not a guessed click. | met | `snapshot`: "a node removed from the DOM is a stale reference, not a guessed target (A12)"; `cdp-actions`: "a ref in a frame that navigated or whose child session is gone is stale…" | The host returns `stale_reference` with an `inspect_page` hint, and re-observing is the model's next step. No e2e test removes a node between observe and click. |
 | A13 | Agent requests a screenshot of background A | A is captured correctly or the tool reports unsupported; B is never captured. | met | J19, P7; `cdp-actions`: "capture_page reports unsupported when this tab cannot be captured (A13)"; `fx-engine`: "sends screenshots as image parts…" | Passes on headless Chromium 156 and Chrome for Testing 142. A background tab in a headed or occluded window is a manual check. |
 | A14 | Action requires foreground input | Run pauses and requests attention without activating A. | **partial** | J20, J16; `tools`: "a renderer timeout becomes needs_attention and pauses the run for the foreground (A14)", "input the background tab did not take pauses the run… (A14)" | Predicted foreground steps pause without activating A. Documented trade-off (B2-G6, [tools.md](tools.md)): on a page with a leave-page guard, some navigations are not predicted. Chrome then shows its prompt and brings A to the front (Phase 0 P8). These are `select_option`/`set_checked` whose change handler navigates, a click handler that sets `location`, an action script that does not declare `navigate`/`submit`, and a page tool with no risk signals. A page's own `window.open` has the same effect (J13). |
-| A15 | Human approval is needed while B is active | Badge/optional notification appears; B keeps focus until the user chooses to respond. | met | J6 (the global badge reads `!` from B and clears when the run ends) | The badge was per tab and invisible from B; it is now global (B3-G1). Notifications are not implemented (optional; Phase 2). Seeing the badge on a real pinned toolbar button is a manual check. |
+| A15 | Human approval is needed while B is active | Badge/optional notification appears; B keeps focus until the user chooses to respond. | met | J6 (the global badge reads `!` from B and clears when the run ends); `controller-attention`: "a card on a background task tab shows one notice without page details, and answering it clears it", "no notice while the user is on the task tab", "without the permission: the badge still shows and nothing throws", "routine progress never notifies", "answered before the checks finish: no notice remains"; `attention-notice`: "a click opens the task tab's own sidebar inside the gesture", "shows one fixed-text notice only with permission and when the tab is out of view", "a leftover notice from the previous worker is cleared at startup" | The badge was per tab and invisible from B; it is now global (B3-G1). Optional notifications are implemented (2026-11-08, spec §10, §12.1): opt-in from Settings, one fixed-text notice per entry into `!`, cleared when the attention ends. Seeing the badge on a real pinned toolbar button, and a notification appearing and being clicked, are manual checks 8 and 17. |
 | A16 | Approval arrives after Stop | It is ignored and cannot restart the run. | met | J3c; `state`: "A16: an approval response after Stop cannot restart the run"; `tools`: "a closed gate cancels without journaling or dispatching (A16, A32)"; `controller-attention`: "a Stop from a view still showing an earlier run is refused…" | |
 | A17 | Site displays a dialog or opens a child tab | `alert` is acknowledged and recorded; `confirm`/`prompt`/leave-page and child tabs pause for attention; no unrelated tab is controlled. | met | J6 (alert, confirm), J21 (prompt), J20 (leave-page), J13 (delayed popup), J12; `driver`: "alerts are accepted automatically and reported", "window.open with a gesture, from any frame of the tab, signals a popup; a blocked one does not"; `controller-attention`: "dialog cards", "popup cards" suites | Residuals: a popup opened without a user gesture, on a site allowed to open popups, is not signalled. Popups from cross-site iframes are unverified on real Chrome. Chrome puts a popup in front before the run pauses. |
 | A18 | Worker interruption after a submission | Resume reconciles page evidence and never blindly resubmits. | met | J11, J11b; `controller-attention`: "a recovery card lists the unsafe ones and holds the first turn until the user answers", "actions the user reconciled on a recovery card are not raised again on a later Resume"; `recovery`: "an unfinished unsafe action is marked DO NOT REPEAT…" | The host holds the resumed run until the user has checked the page (B2-G3). After that, avoiding a repeat relies on the DO NOT REPEAT instruction, not a dispatch block. A scripted stub cannot show what a real model does (A22). |
@@ -219,6 +219,21 @@ Run these on branded Chrome 142 and on current stable, with the unpacked build (
     `OPENCODE_API_KEY` (`OPENCODE_GO=1` for the Go endpoint). Then run one real task per provider in the browser, with a
     screenshot (`capture_page`), and one with an exhausted or revoked key. The open questions are listed in
     [providers.md](providers.md#not-verified-needs-real-keys).
+17. **Attention notifications** (A15, §10, §12.1). Run these on Chrome, then on Edge.
+    - Settings → turn on **Notify me when a task needs me**. The browser's permission prompt appears; accepting it keeps
+      the box checked.
+    - Start a task on A that needs an approval or a dialog, then switch to tab B. One notification appears with no page
+      details, and the badge shows `!`. Repeat with the browser window behind another app.
+    - Click the notification. The browser comes to the front, A is activated, and A's own sidebar opens with the card.
+      On Edge, also try it with B's sidebar open in that window (E2/E3) and record what shows. If the sidebar does not
+      open, the tab is still activated and the toolbar click works: record that rather than adding retries.
+    - Answer the card in the sidebar instead: the notification leaves the notification centre.
+    - Stay on A when a card appears: no notification.
+    - Turn the setting off: the next card raises no notification. Turn it on again without reloading, and a click still
+      opens the sidebar.
+    - Stop the service worker mid-task (`chrome://serviceworker-internals` → Stop), then **Export diagnostics**: the file
+      has entries from before the stop and a `run.end` with `cause: 'restart'`. With a notice on screen, restart the
+      worker and confirm the notice is cleared.
 
 ## Open risks and trade-offs
 
@@ -241,4 +256,6 @@ Run these on branded Chrome 142 and on current stable, with the unpacked build (
 - The earlier-sessions list shows the newest 20.
 - J24 `[webmcp-flag]` is intermittent (A38): one failure in eight full runs, none in 30 repeats since. Its cause is
   unknown; a failure now prints each outcome's summary.
+- The toolbar icon and the attention notification icon are the same placeholder (`public/icon/128.png`) until a real
+  logo exists.
 - Each module doc's "Known limitations" section lists its own ceilings.
