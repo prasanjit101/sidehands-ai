@@ -22,11 +22,33 @@
   --warn-bg: #fff8c5;
   --warn-border: #d4a72c;
   --focus: #0969da;
+
+  /* Type: one scale for the whole sidebar. Body, message and composer text are --fs-md; anything secondary is
+     one step down, meta one more, and the caps micro-label is the floor. A 380 px sidebar is read at arm's length
+     next to 16 px page content, so the baseline is 14 px, not 13 (spec §14). Nothing picks its own size. */
+  --fs-2xs: 11px; /* caps label, badge, chip */
+  --fs-xs: 12px; /* meta, caption, pill, tab */
+  --fs-sm: 13px; /* secondary body: cards, buttons, code, tool rows */
+  --fs-md: 14px; /* body, message and composer text */
+  --fs-lg: 15px; /* task title, card title */
+  --lh-tight: 1.35;
+  --tracking-caps: 0.06em;
+
+  /* Space: one rhythm, so panels, cards and rows line up instead of each picking its own gaps. */
+  --gap: 12px;
+  --pad: 12px;
+
+  --radius-sm: 6px;
   --radius: 8px;
   --radius-lg: 12px;
-  --shadow: 0 1px 2px rgba(16, 24, 40, 0.06);
-  font: 13px/1.5 system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+  --shadow-pop: 0 12px 28px -16px rgba(16, 24, 40, 0.55);
+
+  /* System UI on purpose: an extension page loads no remote font (spec §13), and the platform's own
+     face is the one that renders sharpest at 380 px. */
+  font: 14px/1.55 -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Text', 'Segoe UI', system-ui,
+    'Helvetica Neue', sans-serif;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -53,7 +75,7 @@
     --warn-bg: #2e2409;
     --warn-border: #9e6a03;
     --focus: #79b8ff;
-    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+    --shadow-pop: 0 12px 28px -12px rgba(0, 0, 0, 0.75);
   }
 }
 
@@ -81,7 +103,27 @@ body {
 /* The error state in main.tsx and the ShownOver notice render .app without a .body. */
 .app > .banner,
 .app > .card {
-  margin: 12px;
+  margin: var(--pad);
+}
+
+/* The plain identity line: the "shown over another tab" notice and the connecting state, which have no session
+   and therefore no menu or status to show. */
+.tab-identity {
+  min-width: 0;
+}
+
+.app > .tab-identity {
+  padding: 10px var(--pad) 0;
+}
+
+.tab-title {
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  line-height: var(--lh-tight);
+  letter-spacing: -0.01em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .body {
@@ -91,70 +133,60 @@ body {
   overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
-  padding: 10px 12px 12px;
+  padding: var(--gap) var(--pad) var(--pad);
 }
 
 /* One mounted tab panel at a time; the others stay in the DOM so drafts and expanded rows survive a switch. */
 .panel {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--gap);
 }
 
 .panel[hidden] {
   display: none;
 }
 
-/* Long explanatory paragraphs are the first thing to read past: keep them quieter than the controls. */
-.panel > p.muted {
-  font-size: 12px;
+/* A section's own heading sits directly above its card: the panel's gap is the only space it needs. */
+.panel > .label {
+  margin: 0 0 -4px;
 }
 
-.tabs {
+/* Any paragraph of secondary or help text is one step down from the text it explains: prose that
+   explains the UI never competes with the UI. */
+p.muted {
+  font-size: var(--fs-xs);
+}
+
+/* View bar: the top of a view that is not the conversation (its output, settings). Back on the left, where
+   the eye returns, and the view's name beside it. */
+.view-bar {
   display: flex;
-  gap: 2px;
-  padding: 6px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg);
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 -4px;
+  min-width: 0;
 }
 
-.tab {
-  flex: 1 1 0;
-  min-width: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  padding: 6px;
-  border: 1px solid transparent;
-  border-radius: var(--radius);
-  background: transparent;
-  color: var(--muted);
-  font-size: 11.5px;
-  font-weight: 600;
+.view-bar > h2 {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.tab:hover:not([aria-selected='true']) {
-  background: var(--surface);
-  color: var(--fg);
+.view-bar > .icon {
+  min-height: 26px;
+  width: 26px;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
 }
 
-.tab[aria-selected='true'] {
-  background: var(--surface);
-  border-color: var(--border);
+.view-bar > .icon:hover {
+  background: var(--surface-2);
   color: var(--fg);
-}
-
-.tab-badge {
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 16px;
-  min-width: 16px;
-  padding: 0 4px;
-  border-radius: 999px;
-  background: var(--accent);
-  color: var(--accent-fg);
 }
 
 /* Icon-only button: the label is the tooltip (title) and the accessible name. */
@@ -163,18 +195,21 @@ button.icon {
   align-items: center;
   justify-content: center;
   gap: 5px;
-  padding: 5px 7px;
+  padding: 0 7px;
   line-height: 0;
 }
 
 button.icon > :not(svg) {
   line-height: normal;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-weight: 600;
 }
 
+/* Titles carry weight, not size: at 380 px a bigger heading is noise, not hierarchy. */
 h2 {
-  font-size: 13px;
+  font-size: var(--fs-lg);
+  font-weight: 650;
+  line-height: var(--lh-tight);
   letter-spacing: -0.01em;
   margin: 0 0 6px;
 }
@@ -187,10 +222,11 @@ p:last-child {
   margin-bottom: 0;
 }
 
+/* A field label is a caption, not a heading: it names the control under it, which is where the value is. */
 label {
   display: block;
   font-weight: 600;
-  font-size: 12px;
+  font-size: var(--fs-xs);
   margin: 10px 0 4px;
 }
 
@@ -199,7 +235,7 @@ label.check {
   gap: 6px;
   align-items: center;
   font-weight: normal;
-  font-size: 13px;
+  font-size: var(--fs-md);
 }
 
 input,
@@ -235,14 +271,23 @@ textarea {
   resize: vertical;
 }
 
+/* One button shape for the whole sidebar. On a card (surface) the button is the lighter raised thing;
+   on the page it is defined by its border, so "Open here" and "Delete" are never a faint smudge
+   (spec §14). Accent is reserved for the one action that moves a task on. */
 button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 28px;
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
+  font-weight: 500;
   color: var(--fg);
-  background: var(--surface);
-  border: 1px solid var(--border);
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius);
-  padding: 5px 11px;
+  padding: 0 11px;
   cursor: pointer;
   white-space: nowrap;
   transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
@@ -250,11 +295,11 @@ button {
 
 button:hover:not(:disabled) {
   background: var(--surface-2);
-  border-color: var(--border-strong);
+  border-color: var(--muted);
 }
 
 button:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: default;
 }
 
@@ -270,13 +315,15 @@ button.primary:hover:not(:disabled) {
   border-color: var(--accent-hover);
 }
 
+/* Destructive: reads as destructive at rest (colour and border), not only on hover. */
 button.danger {
   color: var(--danger);
+  border-color: var(--danger-border);
 }
 
 button.danger:hover:not(:disabled) {
   background: var(--danger-soft);
-  border-color: var(--danger-border);
+  border-color: var(--danger);
 }
 
 :focus-visible {
@@ -300,7 +347,8 @@ button.danger:hover:not(:disabled) {
 .mono,
 .code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12px;
+  font-size: var(--fs-sm);
+  font-variant-ligatures: none;
 }
 
 /* Model/page text: plain text with line breaks kept; bidi kept from leaking into the UI. */
@@ -310,17 +358,19 @@ button.danger:hover:not(:disabled) {
   unicode-bidi: plaintext;
 }
 
+/* Field/group heading inside a card: the smallest step of the hierarchy, and the only place caps are
+   used besides the speaker label. */
 .label {
-  font-size: 11px;
-  font-weight: 600;
+  font-size: var(--fs-2xs);
+  font-weight: 650;
   text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: var(--tracking-caps);
   color: var(--muted);
-  margin: 8px 0 2px;
+  margin: 10px 0 3px;
 }
 
 .tag {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   text-transform: none;
   letter-spacing: 0;
@@ -333,7 +383,7 @@ button.danger:hover:not(:disabled) {
 .actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
   align-items: center;
   margin-top: 8px;
 }
@@ -341,7 +391,7 @@ button.danger:hover:not(:disabled) {
 .error {
   color: var(--danger);
   margin-top: 6px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 ul.plain {
@@ -350,54 +400,190 @@ ul.plain {
   margin: 0;
 }
 
-/* Header: identity and status on one line, then what the agent is doing, then its controls. */
+/* Header: the task's name, its status, and the two controls that are not the task (settings, and the name menu).
+   The tab's URL never appears; the task answer the question "what am I looking at" instead of repeating the
+   browser's own tab title (spec §14). */
 
 .header {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  align-items: center;
-  gap: 2px 6px;
-  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px var(--pad);
   border-bottom: 1px solid var(--border);
   background: var(--bg);
 }
 
-.header > *:not(.tab-identity):not(.status-line):not(.menu) {
-  grid-column: 1 / -1;
-}
-
-.tab-identity {
+.header-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
 }
 
-.tab-title {
+.header-top > .icon {
+  flex: 0 0 auto;
+  width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+}
+
+.header-top > .icon:hover,
+.header-top > .icon[aria-pressed='true'] {
+  background: var(--surface-2);
+  color: var(--fg);
+}
+
+/* The task's name is a menu: it is the session's identity and its switcher in one control. */
+.session-menu {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.session-menu > summary {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  margin: 0 0 0 -4px;
+  padding: 3px 4px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  list-style: none;
+}
+
+.session-menu > summary::-webkit-details-marker {
+  display: none;
+}
+
+.session-menu > summary:hover,
+.session-menu[open] > summary {
+  background: var(--surface-2);
+}
+
+.session-menu > summary > svg {
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+
+.session-title {
+  font-size: var(--fs-lg);
   font-weight: 600;
+  line-height: var(--lh-tight);
+  letter-spacing: -0.01em;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.tab-url {
-  font-size: 11px;
-  line-height: 1.3;
+.session-menu > .menu-items {
+  left: 0;
+  right: auto;
+  min-width: 270px;
+  max-width: min(330px, calc(100vw - 24px));
+  max-height: 70vh;
+  overflow-y: auto;
+}
+
+.menu-scope,
+.menu-note {
+  margin: 2px 8px 4px;
+  font-size: var(--fs-2xs);
+  line-height: 1.4;
+}
+
+.menu-label {
+  margin: 8px 8px 2px;
+  font-size: var(--fs-2xs);
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: var(--tracking-caps);
+  color: var(--muted);
+}
+
+.menu-sessions {
+  display: flex;
+  flex-direction: column;
+}
+
+.menu-session {
+  display: block;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+}
+
+.menu-session:hover {
+  background: var(--surface);
+}
+
+.menu-session .actions {
+  margin-top: 6px;
+  gap: 6px;
+}
+
+.menu-session .actions button {
+  min-height: 26px;
+  padding: 0 9px;
+}
+
+/* The task as it is: the seconds that matter while something is running. */
+.header-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 0 2px;
+}
+
+.artifact-chip {
+  flex: 0 0 auto;
+  min-height: 22px;
+  height: 22px;
+  padding: 0 8px;
+  gap: 4px;
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+  color: var(--muted);
+  border-color: var(--border);
+  border-radius: 999px;
+}
+
+.artifact-chip:hover:not(:disabled),
+.artifact-chip[aria-pressed='true'] {
+  color: var(--fg);
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+}
+
+.live-line {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--fs-xs);
+  color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .status-line {
+  flex: 0 0 auto;
   margin: 0;
-  justify-self: end;
 }
 
 .pill {
-  display: inline-block;
-  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  font-size: var(--fs-xs);
   font-weight: 600;
-  padding: 2px 9px;
+  line-height: 1;
+  padding: 4px 9px;
   border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--surface);
+  border: 1px solid transparent;
+  background: var(--surface-2);
   color: var(--muted);
   white-space: nowrap;
 }
@@ -454,98 +640,50 @@ ul.plain {
   background: var(--danger-soft);
 }
 
-.activity-desc {
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.task {
-  margin-top: 8px;
-  padding: 6px 9px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface);
-  font-size: 12px;
-}
-
-.task .label {
-  margin: 0;
-  font-size: 10px;
-  letter-spacing: 0.06em;
-}
-
-.header .actions {
-  margin-top: 4px;
-}
-
-/* "⋮" menu (native disclosure, so no click-outside JS). */
-.menu {
-  position: relative;
-  justify-self: end;
-}
-
-.menu > summary {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  border-radius: 6px;
-  color: var(--muted);
-  cursor: pointer;
-  list-style: none;
-}
-
-.menu > summary::-webkit-details-marker {
-  display: none;
-}
-
-.menu > summary:hover,
-.menu[open] > summary {
-  background: var(--surface);
-  color: var(--fg);
-}
-
+/* Menus are native disclosures (no click-outside JS): <details> in the header, .menu-items for the panel. */
 .menu-items {
   position: absolute;
   right: 0;
   top: calc(100% + 4px);
   z-index: 10;
-  min-width: 170px;
+  min-width: 176px;
   display: flex;
   flex-direction: column;
   gap: 2px;
   padding: 4px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
   background: var(--bg);
-  box-shadow: 0 10px 24px -14px rgba(0, 0, 0, 0.6);
+  box-shadow: var(--shadow-pop);
 }
 
-.menu-items button {
+/* Menu entries are rows, not buttons with chrome; the buttons *inside* a row (Open here, Delete) keep theirs. */
+.menu-items > button {
+  justify-content: flex-start;
+  min-height: 30px;
   text-align: left;
   border: 0;
   background: transparent;
-  padding: 7px 8px;
-  border-radius: 6px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
 }
 
-.menu-items button:hover:not(:disabled) {
-  background: var(--surface);
+.menu-items > button:hover:not(:disabled) {
+  background: var(--surface-2);
+  border-color: transparent;
 }
 
 .menu-items .error {
   margin: 4px 8px;
 }
 
-/* Cards and banners */
+/* Cards and banners: flat surfaces separated by a border, so the UI stays calm and nothing floats. */
 
 .card {
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
-  padding: 12px;
+  padding: var(--pad);
   background: var(--surface);
-  box-shadow: var(--shadow);
 }
 
 .card.attention {
@@ -563,7 +701,7 @@ ul.plain {
   border-radius: var(--radius);
   border-left: 3px solid var(--warn-border);
   background: var(--warn-bg);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 .banner {
@@ -571,7 +709,7 @@ ul.plain {
   padding: 8px 10px;
   background: var(--surface);
   border: 1px solid var(--border);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 .banner.error {
@@ -585,7 +723,7 @@ ul.plain {
   border: 1px solid var(--warn-border);
   background: var(--warn-bg);
   border-radius: var(--radius);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 .untrusted {
@@ -598,11 +736,15 @@ dl.facts {
   grid-template-columns: max-content minmax(0, 1fr);
   gap: 3px 12px;
   margin: 8px 0;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 dl.facts dt {
   color: var(--muted);
+}
+
+.grant .muted {
+  font-size: var(--fs-xs);
 }
 
 dl.facts dd {
@@ -635,9 +777,15 @@ pre.code.full {
 .confirm {
   display: inline-flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
   align-items: center;
-  font-size: 12px;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+
+/* The question leads; the two answers sit under it instead of squeezing the sentence. */
+.confirm > span:first-child {
+  flex: 1 0 100%;
 }
 
 /* Conversation */
@@ -648,25 +796,26 @@ pre.code.full {
   margin: 0;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--gap);
 }
 
 .log-end {
   height: 1px;
-  margin-top: -10px; /* cancels the body's gap: the sentinel sits at the log's end, not below it */
+  margin-top: calc(-1 * var(--gap)); /* cancels the body's gap: the sentinel sits at the log's end, not below it */
 }
 
 .entry {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   min-width: 0;
 }
 
+/* Who is speaking: the quietest thing in the row, so the words themselves lead. */
 .entry .who {
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
+  font-size: var(--fs-2xs);
+  font-weight: 650;
+  letter-spacing: var(--tracking-caps);
   text-transform: uppercase;
   color: var(--muted);
 }
@@ -674,8 +823,8 @@ pre.code.full {
 .entry.kind-user {
   align-self: flex-end;
   max-width: 92%;
-  padding: 7px 10px;
-  border-radius: 12px 12px 4px 12px;
+  padding: 7px 11px;
+  border-radius: var(--radius-lg) var(--radius-lg) 4px var(--radius-lg);
   background: var(--accent-soft);
   border: 1px solid var(--accent-border);
 }
@@ -689,7 +838,8 @@ pre.code.full {
 }
 
 .entry.kind-status {
-  font-size: 12px;
+  font-size: var(--fs-sm);
+  color: var(--muted);
 }
 
 .entry.kind-error {
@@ -704,7 +854,7 @@ pre.code.full {
 .entry.kind-result {
   border: 1px solid var(--ok-border);
   border-radius: var(--radius-lg);
-  padding: 10px;
+  padding: var(--pad);
   background: var(--ok-soft);
 }
 
@@ -774,31 +924,35 @@ pre.code.full {
 .md h4,
 .md h5,
 .md h6 {
-  margin: 10px 0 4px;
-  line-height: 1.3;
+  margin: 12px 0 4px;
+  line-height: var(--lh-tight);
+  font-weight: 650;
+  letter-spacing: -0.01em;
 }
 
+/* One step above the text for each level: a heading in a 380 px panel earns its rank by weight and
+   rhythm, not by shouting. */
 .md h1 {
-  font-size: 15px;
+  font-size: 17px;
 }
 
 .md h2 {
-  font-size: 14px;
+  font-size: 16px;
 }
 
 .md h3 {
-  font-size: 13px;
+  font-size: var(--fs-lg);
 }
 
 .md h4,
 .md h5,
 .md h6 {
-  font-size: 12px;
+  font-size: var(--fs-md);
 }
 
 .md code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   padding: 1px 4px;
   border: 1px solid var(--border);
   border-radius: 4px;
@@ -846,7 +1000,7 @@ pre.code.full {
   overflow-x: auto;
   border-collapse: collapse;
   margin: 6px 0;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 .md th,
@@ -864,15 +1018,23 @@ pre.code.full {
 
 details.tool > summary {
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+details.tool > summary:hover,
+details.evidence > summary:hover,
+details.section > summary:hover,
+details.page-tools > summary:hover {
+  color: var(--fg);
+}
+
 details.tool > summary .mono {
   color: var(--fg);
+  font-weight: 600;
 }
 
 details.tool[open] > summary {
@@ -885,7 +1047,7 @@ details.tool > summary .text {
 
 details.evidence > summary {
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--muted);
 }
 
@@ -893,14 +1055,15 @@ details.evidence > .text {
   margin-top: 4px;
 }
 
+/* Status word for one action: same shape as the session pill, so the two read as the same kind of fact. */
 .chip {
   display: inline-block;
-  font-size: 10.5px;
-  font-weight: 600;
+  font-size: var(--fs-2xs);
+  font-weight: 650;
   padding: 1px 7px;
   border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--bg);
+  border: 1px solid transparent;
+  background: var(--surface-2);
   color: var(--muted);
 }
 
@@ -949,7 +1112,7 @@ details.section > summary,
 details.page-tools > summary {
   cursor: pointer;
   font-weight: 600;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--muted);
   display: flex;
   align-items: center;
@@ -985,75 +1148,93 @@ details.page-tools > summary:hover {
 }
 
 details.section > *:not(summary) {
-  margin-top: 8px;
+  margin-top: 10px;
 }
 
 .page-tools ul {
   margin: 0;
   padding-left: 18px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
+/* Rows inside a card (grants, datasets, earlier sessions): a title line, then its controls. */
 .grant,
-.dataset {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 4px 8px;
-  padding: 8px 0;
-  border-bottom: 1px solid var(--border);
-}
-
-.grant:first-child,
-.dataset:first-child {
-  padding-top: 0;
-}
-
-.grant:last-child,
-.dataset:last-child {
-  border-bottom: none;
-}
-
-.dataset {
-  display: block;
-}
-
-.datasets,
+.dataset,
 li.earlier {
-  display: block;
-}
-
-li.earlier {
-  padding: 8px 0;
-  border-bottom: 1px solid var(--border);
-}
-
-li.earlier:first-child {
-  padding-top: 0;
-}
-
-li.earlier:last-child {
-  border-bottom: none;
-}
-
-/* Two-column row inside a card: what something is on the left, its control on the right. */
-.split {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 6px 10px;
+  gap: 4px 10px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.grant:first-child,
+.dataset:first-child,
+li.earlier:first-child {
+  padding-top: 0;
+}
+
+.grant:last-child,
+.dataset:last-child,
+li.earlier:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.dataset,
+li.earlier {
+  display: block;
+}
+
+.dataset-head strong,
+.earlier-task {
+  font-size: var(--fs-md);
+  font-weight: 600;
+  line-height: var(--lh-tight);
+}
+
+.dataset-head .muted,
+.earlier-meta {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+
+.dataset .actions,
+li.earlier .actions {
+  margin-top: 8px;
+  gap: 6px;
+}
+
+.dataset .actions button,
+li.earlier .actions button {
+  min-height: 26px;
+  padding: 0 9px;
+}
+
+/* Two-column row inside a card: what something is on the left, its control on the right. The control
+   keeps its column, so two rows in one card line up instead of the second one wrapping under its text. */
+.split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 10px;
+}
+
+.split .text {
+  font-weight: 600;
 }
 
 .split + .split {
-  margin-top: 10px;
-  padding-top: 10px;
+  margin-top: 12px;
+  padding-top: 12px;
   border-top: 1px solid var(--border);
 }
 
 .split .muted {
   margin: 2px 0 0;
-  font-size: 12px;
+  font-size: var(--fs-xs);
 }
 
 /* Settings cards read as one stack of blocks: the provider name is the title, not a label. */
@@ -1081,7 +1262,7 @@ li.earlier:last-child {
    markdown table in the conversation must not inherit them (it has its own .md rules). */
 .table-wrap table {
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 .table-wrap th,
@@ -1112,7 +1293,7 @@ li.earlier:last-child {
 
 .composer {
   flex: 0 0 auto;
-  padding: 8px 12px 12px;
+  padding: 10px var(--pad) var(--pad);
   border-top: 1px solid var(--border);
   background: var(--bg);
 }
@@ -1122,10 +1303,10 @@ li.earlier:last-child {
   flex-direction: column;
   gap: 6px;
   margin: 0;
-  padding: 8px 8px 6px 12px;
+  padding: 10px 8px 8px 12px;
   border: 1px solid var(--border-strong);
-  border-radius: 16px;
-  background: var(--surface);
+  border-radius: 14px;
+  background: var(--bg);
   transition: border-color 0.12s ease, box-shadow 0.12s ease;
 }
 
@@ -1169,11 +1350,13 @@ li.earlier:last-child {
   gap: 8px;
   align-items: baseline;
   width: 100%;
-  padding: 4px 6px;
+  min-height: 0;
+  padding: 5px 7px;
   border: 0;
-  border-radius: var(--radius);
+  border-radius: var(--radius-sm);
   background: transparent;
   text-align: left;
+  white-space: normal;
 }
 
 .slash-menu button:hover:not(:disabled),
@@ -1202,7 +1385,7 @@ li.earlier:last-child {
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--bg);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--muted);
 }
 
@@ -1215,7 +1398,10 @@ li.earlier:last-child {
 
 .files button.icon {
   flex: 0 0 auto;
-  padding: 2px;
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  padding: 0;
   border-color: transparent;
   background: transparent;
   color: var(--muted);
@@ -1226,11 +1412,12 @@ li.earlier:last-child {
   background: var(--surface-2);
 }
 
+/* The two values sit together on the left; the controls hug the right. Split evenly, they would look
+   like two unrelated things with a gap between them. */
 .compose-meta {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
 }
 
@@ -1238,9 +1425,20 @@ li.earlier:last-child {
   display: flex;
   flex: 0 0 auto;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
+  margin-left: auto;
 }
 
+/* Quiet actions in the composer's row: no border until hovered, and square. */
+.compose-actions .icon {
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+}
 .compose-actions .icon {
   border-color: transparent;
   background: transparent;
@@ -1256,8 +1454,9 @@ li.earlier:last-child {
 }
 
 button.send {
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
   padding: 0;
   border-radius: 999px;
   display: inline-flex;
@@ -1267,8 +1466,8 @@ button.send {
 
 /* Resume after Stop: a word, not an arrow, since it starts a fresh run rather than sending a message. */
 button.resume {
-  height: 30px;
-  padding: 0 12px;
+  height: 32px;
+  padding: 0 14px;
   border-radius: 999px;
   white-space: nowrap;
 }
@@ -1277,12 +1476,12 @@ button.resume {
 button.send:disabled {
   opacity: 1;
   background: var(--surface-2);
-  border-color: var(--border);
+  border-color: transparent;
   color: var(--muted);
 }
 
 .compose .muted {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   margin: 0 0 2px 2px;
 }
 
@@ -1305,8 +1504,13 @@ button.send:disabled {
   border-color: transparent;
   background: transparent;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-xs);
   text-overflow: ellipsis;
+}
+
+/* The model ID is the value that gives way in a 380 px row: its whole text stays in the tooltip. */
+.compose .model {
+  flex: 1 1 auto;
 }
 
 .model > select:hover {
@@ -1321,7 +1525,7 @@ button.send:disabled {
 .model > .notice-inline {
   flex: 1 0 100%;
   margin: 0;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 /* The provider picker in a panel keeps its label: there is room, and it changes more than a model does. */
@@ -1334,7 +1538,7 @@ button.send:disabled {
 
 .model.provider > label {
   margin: 0;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-weight: 500;
   color: var(--muted);
 }
@@ -1351,13 +1555,15 @@ button.send:disabled {
 .model.provider > *:not(select):not(label) {
   grid-column: 1 / -1;
   margin: 0;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
-/* In the composer's model row it is one of two quiet values, split by a rule. */
+/* In the composer's model row it is one of two quiet values, split by a rule. Both are meta: the message
+   is the thing in this card. The provider always shows in full (it is short and it changes what the model
+   list means); the model ID is the one that gives way, with the whole value in its tooltip. */
 .compose .model.provider {
   display: flex;
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   min-width: 0;
 }
 
@@ -1373,7 +1579,7 @@ button.send:disabled {
   border-radius: 0;
   background: transparent;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-xs);
   text-overflow: ellipsis;
 }
 

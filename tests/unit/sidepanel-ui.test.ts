@@ -215,24 +215,28 @@ describe('App', () => {
   it('lists earlier sessions with Open here, which waits while this tab runs a task (spec §4, §8.1)', () => {
     const earlier = [{ sessionId: 'old', title: 'Old shop', url: 'https://old.test/', task: 'Collect the old prices', status: 'interrupted' as const, updatedAt: 1 }];
     const idle = renderApp(panelState({ earlier }));
-    expect(idle).toContain('Earlier sessions (1)');
+    expect(idle).toContain('Earlier tasks (1)');
     expect(idle).toContain('Collect the old prices');
     expect(idle).toMatch(/<button type="button">Open here<\/button>/);
     const busy = renderApp(panelState({ earlier, session: session({ status: 'running' }) }));
     expect(busy).toMatch(/<button type="button" disabled="">Open here<\/button>/);
   });
 
-  // Earlier sessions have their own tab (not Settings); the History tab is one of four, and keeps them countable.
-  it('puts earlier sessions on their own History tab, not in Settings', () => {
+  // Switching session is not a destination of its own: the panel has three views (conversation, this task's output,
+  // settings), and other tasks live in the menu under the task's name. Earlier tasks are never in Settings.
+  it('switches tasks from the menu on the task name, not from a tab of its own or from Settings', () => {
     const earlier = [{ sessionId: 'old', title: 'Old shop', url: 'https://old.test/', task: 'Collect the old prices', status: 'completed' as const, updatedAt: 1 }];
     const html = renderApp(panelState({ earlier }));
-    const history = html.slice(html.indexOf('id="panel-history"'), html.indexOf('id="panel-settings"'));
+    const menu = html.slice(html.indexOf('class="session-menu"'), html.indexOf('id="panel-output"'));
     const settings = html.slice(html.indexOf('id="panel-settings"'));
-    expect(html).toMatch(/id="tab-history"[^>]*aria-controls="panel-history"/);
-    expect(html).toContain('panel-history');
-    expect(history).toContain('Collect the old prices');
+    expect(menu).toContain('Collect the old prices');
+    expect(menu).toContain('Earlier tasks (1)');
+    expect(menu).toContain('Close session');
+    expect(html).not.toContain('role="tablist"'); // no tab bar to learn: the task is the place
     expect(settings).not.toContain('Collect the old prices');
     expect(settings).toContain('Model provider keys');
+    // Deleting data is a setting, not a row in a list of tasks.
+    expect(settings).toContain('Clear everything');
   });
 
   // The card sits where the conversation has got to: after the log, right above the composer, not above the log.
@@ -251,7 +255,7 @@ describe('App', () => {
         activity: [{ id: 'a1', sessionId: 's1', runId: 'r1', at: 1, kind: 'user', text: 'Fill the form' }],
       }),
     );
-    const chat = html.slice(html.indexOf('id="panel-chat"'), html.indexOf('id="panel-data"'));
+    const chat = html.slice(html.indexOf('id="panel-chat"'), html.indexOf('id="panel-output"'));
     expect(chat.indexOf('Conversation and activity')).toBeGreaterThan(-1);
     expect(chat.indexOf('section class="card attention"')).toBeGreaterThan(chat.indexOf('Conversation and activity'));
   });
@@ -278,7 +282,7 @@ describe('App', () => {
   it("a session's provider is its model's: the picker shows it, locked, and its key state decides the composer", () => {
     const credentials = { ...panelState().credentials, 'opencode-go': { state: 'set' as const, remembered: false, passkey: null } };
     const html = renderApp(panelState({ session: session({ modelId: 'opencode-go:kimi-k3', status: 'completed' }), credentials, lastModelId: 'anthropic/claude-sonnet-5.5' }));
-    expect(html).toMatch(/<select id="provider" disabled="">/);
+    expect(html).toMatch(/<select id="provider" disabled=""[^>]*>/);
     expect(html).toMatch(/<option value="opencode-go" selected="">/);
     expect(html).toContain('id="msg"'); // the follow-up composer, with the OpenCode Go key set
     expect(html).not.toContain('Connect to Vercel AI Gateway');

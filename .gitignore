@@ -4,3 +4,4 @@ node_modules
 *env*
 .pi/tasks
 stash.md
+.pi/delegate

@@ -1,8 +1,8 @@
-// Small shared UI pieces: inline icons (no icon dependency), an icon-only button that still has an
-// accessible name, and the sidebar's tab bar. Icons carry no text; the label is the hover title and
-// the accessible name (spec §14: the sidebar stays usable with a screen reader and keyboard).
+// Small shared UI pieces: inline icons (no icon dependency) and an icon-only button that still has an
+// accessible name. Icons carry no text; the label is the hover title and the accessible name (spec §14:
+// the sidebar stays usable with a screen reader and keyboard).
 
-import type { ButtonHTMLAttributes, KeyboardEvent } from 'react';
+import type { ButtonHTMLAttributes } from 'react';
 
 // 24×24 stroke paths, so one <path> per icon with no fill dependency.
 const PATHS = {
@@ -19,6 +19,7 @@ const PATHS = {
   right: 'M9 18l6-6-6-6',
   'arrow-up': 'M12 19V5M5 12l7-7 7 7',
   attach: 'M21.4 11l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5',
+  down: 'M6 9l6 6 6-6',
   more: 'M12 5.5h.01M12 12h.01M12 18.5h.01',
 } as const;
 
@@ -49,57 +50,5 @@ export function IconButton({ icon, label, className, ...rest }: ButtonHTMLAttrib
     <button type="button" {...rest} className={className ? `icon ${className}` : 'icon'} aria-label={label} title={label}>
       <Icon name={icon} />
     </button>
-  );
-}
-
-export interface TabDef<T extends string> {
-  id: T;
-  label: string;
-  icon: IconName;
-  badge?: number;
-}
-
-/** Tab bar with the keyboard model the ARIA tabs pattern expects: arrows, Home and End move selection. */
-export function Tabs<T extends string>({ tabs, value, onChange }: { tabs: TabDef<T>[]; value: T; onChange(id: T): void }) {
-  const move = (e: KeyboardEvent<HTMLDivElement>) => {
-    const i = tabs.findIndex((t) => t.id === value);
-    const next: Record<string, number> = {
-      ArrowRight: (i + 1) % tabs.length,
-      ArrowLeft: (i - 1 + tabs.length) % tabs.length,
-      Home: 0,
-      End: tabs.length - 1,
-    };
-    const at = next[e.key];
-    const tab = at === undefined ? undefined : tabs[at];
-    if (!tab || at === undefined) return;
-    e.preventDefault();
-    onChange(tab.id);
-    (e.currentTarget.children[at] as HTMLElement | undefined)?.focus();
-  };
-
-  return (
-    <div className="tabs" role="tablist" aria-label="Sidebar sections" onKeyDown={move}>
-      {tabs.map((t) => (
-        <button
-          key={t.id}
-          type="button"
-          role="tab"
-          id={`tab-${t.id}`}
-          className="tab"
-          aria-selected={t.id === value}
-          aria-controls={`panel-${t.id}`}
-          tabIndex={t.id === value ? 0 : -1}
-          onClick={() => onChange(t.id)}
-        >
-          <Icon name={t.icon} />
-          {t.label}
-          {t.badge ? (
-            <span className="tab-badge" aria-label={`${t.badge} items`}>
-              {t.badge}
-            </span>
-          ) : null}
-        </button>
-      ))}
-    </div>
   );
 }

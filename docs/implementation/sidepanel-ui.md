@@ -8,7 +8,7 @@ The tab-specific sidebar renders the worker's `PanelState` for exactly one tab a
 | --- | --- |
 | `entrypoints/sidepanel/index.html`, `main.tsx` | Entry point. Reads `?tabId=` and refuses to render a session without a valid one. Creates the `PanelClient` and mounts `App`. |
 | `entrypoints/sidepanel/client.ts` | `PanelClient` (Port, reply correlation, reconnect), `usePanel`, `useCommand`, `UncertainError`, `upsertActivity`, `downloadText`, `safeFilename`. |
-| `entrypoints/sidepanel/App.tsx` | Layout: header (tab identity, status, the `⋮` session menu), the tab bar (Chat, Data, History, Settings), the four panels, the composer (message, attached files, Stop, Resume, slash commands, model picker). |
+| `entrypoints/sidepanel/App.tsx` | Layout: header (the task's name and its session menu, status, settings), the conversation workspace with its output and settings views, the composer (message, attached files, Stop, Resume, slash commands, model picker). |
 | `entrypoints/sidepanel/commands.ts` | `SLASH_COMMANDS`, `parseSlash`, `filterCommands` and `completeCommand`: the composer's `/help`, `/new`, `/stop`, `/resume` as existing panel commands. Pure, no React. |
 | `entrypoints/sidepanel/files.ts` | `readAttachments` and `ATTACHMENT_ACCEPT`: turns picked `File`s into `Attachment`s (images as base64, text inlined), refusing unsupported types and enforcing the limits. Pure, no React. |
 | `entrypoints/sidepanel/Conversation.tsx` | Activity log, tool rows with script details, result, and the attention card (approvals, dialogs, information, manual steps). |
@@ -16,7 +16,7 @@ The tab-specific sidebar renders the worker's `PanelState` for exactly one tab a
 | `entrypoints/sidepanel/Panels.tsx` | Datasets (preview, export, delete), task grants, page tools, the notifications toggle, debug view, `ConfirmButton`, `ErrorText`. |
 | `entrypoints/sidepanel/Credentials.tsx` | Key setup, unlock with countdown, Lock and Forget, privacy and limits notes. |
 | `entrypoints/sidepanel/reveal.ts` | Turns hidden and bidi characters in model- or page-supplied text into visible `⟨U+XXXX⟩` markers. |
-| `entrypoints/sidepanel/styles.css` | Light and dark tokens, plus the code-block rules that the approval card's safety depends on. |
+| `entrypoints/sidepanel/styles.css` | Light and dark tokens (including the one type scale and spacing rhythm every rule uses), plus the code-block rules that the approval card's safety depends on. |
 
 ## Spec sections implemented
 
@@ -31,12 +31,12 @@ The tab-specific sidebar renders the worker's `PanelState` for exactly one tab a
 | §7.7 User attachments: images as image blocks, text files inlined, refused for a text-only model, never in steering or Resume | `files.ts`, `Composer` (`carryFiles`, `readAttachments`) |
 | §14 Markdown for agent text only, a short result (the model is asked for four lines) with collapsed evidence, slash commands as existing controls | `Markdown.tsx`, `Result`, `commands.ts` |
 | §9.5.3, A43, A45 The action-script card shows purpose, full source, args, effects, world, origin and frame, and highlights the page world | `ApprovalDetails` |
-| §9.5.5 Data preview with paged reads, row and partial counts, export started by the user | `Datasets`, `Preview`, `downloadText` |
-| §9.6, A39 "This page offers N tools", a note when WebMCP is unavailable, untrusted page descriptions | `PageTools`, `ApprovalDetails` (webmcp) |
-| §10.1 Active grants, each revocable | `Grants` |
+| §9.5.5 Data preview with paged reads, row and partial counts, export started by the user | `Datasets`, `Preview`, `downloadText`, the header's output chip |
+| §9.6, A39 "This page offers N tools", untrusted page descriptions, and the WebMCP-unavailable note | `PageTools` (only what exists, in the conversation), `Debug` (the browser-capability note), `ApprovalDetails` (webmcp) |
+| §10.1 Active grants, each revocable | `Grants` (one collapsed line, each grant revocable inside) |
 | §10, §12.1 Notifications off by default; the granted permission is the setting, requested from the toggle's click | `NotifySetting` |
 | §13, §13.1 The key is never shown or kept (field cleared on submit), passkey unlock, Lock, Forget, privacy note | `Credentials.tsx` |
-| §14 Tab identity, status, short activity description, expandable history, one-time infobar note, errors in user terms, debug kept separate, keyboard access, no token-by-token live region | throughout, `Debug` |
+| §14 Tab identity, status, short activity, expandable history, one-time infobar note, errors in user terms, debug kept separate, keyboard access, no token-by-token live region | throughout, `Debug` |
 | §15 User-triggered export of redacted diagnostics, with the run-end causes and the session summary | `Debug` |
 
 ## Public API and protocol surface
@@ -131,18 +131,41 @@ Malformed events and events from a superseded Port are ignored.
 
 `useCommand` reports `uncertain` so callers never resend uncertain commands as-is.
 
-**Tabs.** Chat, Data (badge: datasets), History (badge: earlier sessions) and Settings. All four panels stay mounted, so a
-draft, an open preview, or a card's local state survives a switch; the unselected ones are `hidden`. The bar follows the
-ARIA tabs pattern: arrows, Home and End move selection, and Enter/Space activate. Switching to another tab because a
-request arrived is the one automatic move (`pendingAttention.requestId` → Chat), so an answer is never left in a hidden
-panel.
+**Views, not tabs.** The panel is a workspace for the task it is bound to, so its name is the header and the conversation
+is the page. Beside it there are exactly two views, and neither is a peer of the work: **this task's output** (the header
+chip, only when the task collected something) and **settings** (the header gear). All three stay mounted, so a draft, an
+open preview, or a card's local state survives a switch; the unselected ones are `hidden`, and the composer is hidden
+rather than unmounted so a half-typed message survives a look at the output. Each non-conversation view opens with a
+`ViewBar`: a back button named "Back to conversation" and the view's name.
+
+There is no tab bar and no `role="tablist"`: a task's output is part of the task, and settings are the extension's, so
+neither earns a permanent slot next to the conversation. Switching views because a request arrived is the one automatic
+move (`pendingAttention.requestId` → conversation), so an answer is never left in a hidden view.
+
+**The session menu** (the task's name in the header) is the one place session-level actions live: `New session` (an
+inactive session with a task), the **earlier tasks** list, and `Close session` / `Stop and close`. It is closed by
+picking an action (the confirm step of a delete keeps it open) and is a native `<details>`, so there is no click-outside
+JS. Earlier tasks are sessions no open tab shows — from before a browser restart, of a closed tab, or replaced by New
+session (spec §4 "restore history"). Each row shows the task, status, tab title and time, with **Open here** (binds it to
+this tab at the user's request, spec §8.1; disabled while this tab's task is active; it does not resume) and **Delete**
+(two-step, `ConfirmButton`). `Open here` is disabled while this tab's task runs, with a line saying why. The menu also
+states the scope of "here": `This tab · <tab title>`.
+
+**Look and hierarchy.** One type scale (`--fs-2xs` 11 caps label and badge, `--fs-xs` 12 meta/pill/tab, `--fs-sm` 13 secondary, buttons and code, `--fs-md` 14 body, message and composer text, `--fs-lg` 15 task and card titles; markdown headings step up to 16–17 only) and one spacing rhythm (`--gap`, `--pad`). No rule picks its own size, so "somewhere too big, somewhere too small" cannot come back one rule at a time. The baseline is 14 px, not 13: a 380 px sidebar is read at arm's length beside 16 px page content, and 13 px made the conversation and the composer read as fine print. Weight and colour carry the hierarchy that size cannot: a card title is 15 px/650 in `--fg`, a field label is 12 px/600 above its input, and prose that explains the UI is `p.muted` at 12 px. Accent is reserved for the one action that moves a task on (send, Resume, Allow, Save key); `button.danger` has its own colour and border at rest, so a destructive control never hides as grey text beside a neutral one; every other control is a bordered surface button, legible on a card without hovering it. Cards and banners are flat bordered surfaces — the only shadow is the `⋮` popup — and the selected tab is the one raised segment, not another outline.
 
 **Conversation.** Assistant messages and the result render as markdown (`Markdown.tsx`: `react-markdown` with `remark-gfm`), after `reveal()` so hidden characters still show as `⟨U+…⟩`. Raw HTML in model output is never parsed — there is no `rehype-raw` and no `dangerouslySetInnerHTML` — so a `<script>` in the text stays text; links keep react-markdown's default URL sanitization and open in a new tab with `rel="noopener noreferrer"`. The result card shows the model's short summary (the prompt asks for at most four lines) as markdown, and its supporting evidence inside a collapsed `details.evidence` (summary "Evidence"). Everything else stays plain text in `.text`: user messages, status, errors, evidence, tool summaries, and the attention card's fields. A user entry that carried files shows them under the message as one muted line, `Attached: a.md, b.csv`, taken from the entry's `files` names.
 
-**Header.**
-- Status pill. The single live region (`aria-live="polite"`) announces status changes and the reason for an attention request.
-- `describe()` gives a short activity line.
-- The `⋮` menu holds the session's secondary actions: New session (inactive sessions with a task) and Close / Stop and close. It closes when one is taken.
+**Header.** Two lines at most, and the first is the task.
+- **The task's name**, which is also the session menu's trigger: it answers "which task am I in" — the one thing a
+  tab-specific panel could not say before — and the tab's own title is stated inside the menu, where it explains what
+  "Open here" means. Before there is a task it falls back to the tab's title. The URL is never shown.
+- **The status pill**: the single live region (`aria-live="polite"`), announcing status changes and the reason for an
+  attention request. Outside a run, `describe()` is its `title` ("Stopped. Resume continues…").
+- **The gear** opens settings; **the output chip** (`1 output` / `N outputs`, only when datasets exist) opens the output.
+  Both toggle back to the conversation and carry `aria-pressed`.
+- **One live activity line**, only while a task is running or stopping: `describe()` in words ("Filling the shipping
+  address…", the last tool summary). While waiting, it is the one line the eye returns to; when the run settles, it is
+  gone. `describe()` is not shown as a paragraph, and the task is never repeated in the header.
 
 **Composer.** Stop lives here, next to the message it interrupts, and so does Resume once the run has ended: the same box
 is the way on, so a line typed after a Stop is guidance for the resumed task instead of a silent dead end. `mode` is `start` when the session has no task. Otherwise it is `acceptsMessage(status)`: `steer`, `follow_up`, or `reject`. Sending is blocked, with the reason shown as the hint, in these cases, checked in this order:
@@ -210,18 +233,21 @@ panel is selected automatically if the user was in another tab.
 - Action script: purpose, world (page world shown as a warning with `worldReason`), effects (flagged as declared, not verified), origin, frame, args, and full source. The note says what the host does with undeclared effects: under "Allow this tool for this task", navigation, a network request, or a dialog the script did not declare end the allowance and pause the task; it no longer claims every script is stopped (spec §9.5.3, §14).
 - WebMCP: tool name, origin, frame, args, the page's description (marked untrusted), and the risk signals in plain words.
 
-**Data.**
+**Output of this task** (the header chip). It is the datasets of the current session and nothing else, which is why it is
+not a destination of its own: it appears when the task collected something and disappears with the session. It opens
+with a `ViewBar` (back to the conversation, "Output of this task").
 - Each dataset shows its label, row count, partial flag, and batch count. "partial" means truncated (row or page limit) or `incomplete` (the job that filled it was interrupted, or is still running).
 - Preview reads 25 rows per `dataset_page`. It reloads when `updatedAt` changes, so new batches appear. A failed read shows the error with a Retry button.
 - Export JSON or CSV asks the worker for the text, then saves it through a temporary `<a download>` blob URL. This needs no downloads permission and the save is triggered by the user's click.
 - Delete uses `ConfirmButton`.
 - A tool row whose dataset was deleted shows "Deleted".
 
-**Settings.** One card per provider whose key is set: its state (remembered or session-only), Lock and Forget, and what
-Lock does — it clears the key from memory until the passkey unlocks it again, keeps the encrypted copy on this device,
-and happens by itself when the browser closes. Then a card naming any provider whose remembered key is only locked (it is
-unlocked on its own card in Chat, where the task that needs it starts), the **Notifications** card, the privacy note, and
-the Debug section.
+**Settings** (the header gear). One card per provider whose key is set: its state (remembered or session-only), Lock and
+Forget, and what Lock does — it clears the key from memory until the passkey unlocks it again, keeps the encrypted copy on
+this device, and happens by itself when the browser closes. Then a card naming any provider whose remembered key is only
+locked (it is unlocked on its own card in the conversation, where the task that needs it starts), the **Notifications**
+card, the privacy note, **Delete** (spec §13), and the Debug section. Deleting data is a setting: it used to sit inside
+the list of earlier tasks, where a destructive action sat as one row among many.
 
 The notifications card holds one checkbox, **Notify me when a task needs me** (`NotifySetting`). The granted optional
 `notifications` permission *is* the setting: the box reads `permissions.contains()` on mount, checking it calls
@@ -231,11 +257,9 @@ click's gesture. The help text says the notice shows only while the user is on a
 details, and points at the operating system's own notification settings when nothing appears (macOS and Windows can block
 an app's notifications without telling the page).
 
-**Clear** (History tab). Clear history deletes this tab's conversation and datasets (disabled while the task is active,
+**Delete** (Settings). Clear history deletes this tab's conversation and datasets (disabled while the task is active,
 including at the confirm step); Clear everything deletes every session that is not running, in every browser lifetime,
 plus prefs (spec §13).
-
-**Earlier sessions** (History tab, with a badge counting them; shown when `state.earlier` is not empty). Sessions no open tab shows: from before a browser restart, of a closed tab, or replaced by New session (spec §4 "restore history"). Each lists the task, status, tab title, and time, with **Open here** (binds it to this tab at the user's request, spec §8.1; disabled while this tab's task is active; it does not resume) and **Delete**.
 
 **Debug.** Shows the tab ID, connection, session, run and generation, engine, model, usage, WebMCP shape, and the environment error. It also offers the redacted diagnostics export: it sends `diagnostics_export`, saves the returned `json` as `gentic-diagnostics-<timestamp>.json` through `downloadText`, and falls back to pretty-printing whatever came back. The file holds `exportedAt`, `extensionVersion`, `userAgent`, the engine id and version, the environment error, the `session` summary for this tab (`status`, `failure`, model, provider, engine, generation, usage, timestamps, and a journal count per action status), and the diagnostics entries, each with a `kind` such as `run.end` (which carries its `cause`, plus a `reason` except for a worker restart), `attention.notice`, `tool.outcome`, or `grant.revoke`. It carries no key, typed field value, page text, task text, tab title, or URL.
 
@@ -317,7 +341,7 @@ pnpm exec vitest run tests/unit/commands.test.ts tests/unit/panel-client.test.ts
   - The approval card shows no hidden characters, marks them, and warns, for both action-script and WebMCP fields. Clean code shows verbatim with no warning.
   - Resume is the composer's action when the slot is free and is disabled while another tab runs.
   - After Stop the composer reads "Resume" with an optional guidance line, and the box is not a dead end.
-  - The attention card renders after the activity log, and earlier sessions live on the History tab rather than in Settings.
+  - The attention card renders after the activity log; earlier tasks live in the menu under the task's name, and Settings holds no session list.
   - The Settings section contains the "Notify me when a task needs me" checkbox, unchecked while the fake browser has no permission, so a broken render is caught without a permission prompt.
   - An empty model choice shows the custom-ID field.
 - `tests/unit/sidepanel-files.test.ts` covers what the sidebar makes of picked files, with real `File` objects: a markdown file becomes a text attachment with its text, an extension-only match still reads as text (empty type, `application/json`), a PNG becomes an image with canonical base64 and no `data:` prefix, `image/jpg` is stored as `image/jpeg`, the bytes decide the image type (PNG saved as `.jpg`, GIF, WebP, and a RIFF file that is not WebP), a non-image named `.png` and an empty or BOM-only file are refused, a PDF and an unsupported extension are refused with a message each, a file that cannot be read is a message rather than a thrown error, an image is refused for a text-only model while a text file is still accepted, the per-image and per-file text limits refuse cleanly, the count limit stops at `LIMITS.attachmentFilesMax` with one message, and already-attached files count toward the count, the text total and the images total.

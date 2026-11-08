@@ -8,11 +8,19 @@ import { downloadText, safeFilename, useCommand, type Send } from './client';
 import { Icon, IconButton } from './ui';
 
 /** Two-step destructive button: no native confirm() dialog, keyboard friendly. */
-export function ConfirmButton(props: { label: string; prompt: string; confirmLabel: string; onConfirm(): void; disabled?: boolean }) {
+export function ConfirmButton(props: {
+  label: string;
+  prompt: string;
+  confirmLabel: string;
+  /** `danger` where the action destroys something; the confirm step is destructive either way. */
+  className?: string;
+  onConfirm(): void;
+  disabled?: boolean;
+}) {
   const [asking, setAsking] = useState(false);
   if (!asking) {
     return (
-      <button type="button" disabled={props.disabled} onClick={() => setAsking(true)}>
+      <button type="button" className={props.className} disabled={props.disabled} onClick={() => setAsking(true)}>
         {props.label}
       </button>
     );
@@ -94,7 +102,7 @@ function DatasetItem({ d, send }: { d: DatasetSummary; send: Send }) {
 
   return (
     <li className="dataset">
-      <div>
+      <div className="dataset-head">
         <strong className="text">{d.label}</strong>{' '}
         <span className="muted">
           {d.rowCount} {d.rowCount === 1 ? 'row' : 'rows'}
@@ -103,20 +111,18 @@ function DatasetItem({ d, send }: { d: DatasetSummary; send: Send }) {
         </span>
       </div>
       <div className="actions">
-        <IconButton
-          icon="eye"
-          label={open ? 'Hide preview' : 'Preview'}
-          aria-expanded={open}
-          onClick={() => setOpen(!open)}
-        />
-        <button type="button" aria-label="Export JSON" title="Export JSON" disabled={busy} onClick={() => exportAs('json')}>
+        <button type="button" aria-expanded={open} disabled={busy} onClick={() => setOpen(!open)}>
+          <Icon name="eye" /> {open ? 'Hide' : 'Preview'}
+        </button>
+        <button type="button" disabled={busy} onClick={() => exportAs('json')}>
           <Icon name="download" /> JSON
         </button>
-        <button type="button" aria-label="Export CSV" title="Export CSV" disabled={busy} onClick={() => exportAs('csv')}>
+        <button type="button" disabled={busy} onClick={() => exportAs('csv')}>
           <Icon name="download" /> CSV
         </button>
         <ConfirmButton
           label="Delete"
+          className="danger"
           prompt="Delete this dataset?"
           confirmLabel="Delete"
           disabled={busy}
@@ -205,10 +211,15 @@ function Preview({ d, send }: { d: DatasetSummary; send: Send }) {
 
 export function Grants({ session, send }: { session: SessionRecord; send: Send }) {
   const { run, busy, error } = useCommand(send);
-  if (!session.grants.length) return null;
+  const n = session.grants.length;
+  if (!n) return null;
+  // One line until the detail is wanted: a standing permission is a fact about the task, not the first thing to read
+  // above the conversation (spec §10.1). Every grant stays individually revocable inside.
   return (
-    <section className="card" aria-labelledby="grants-h">
-      <h2 id="grants-h">Allowed for this task</h2>
+    <details className="section grants">
+      <summary>
+        {n} {n === 1 ? 'allowance' : 'allowances'} for this task
+      </summary>
       <ul className="plain">
         {session.grants.map((g) => (
           <li key={g.grantId} className="grant">
@@ -229,7 +240,7 @@ export function Grants({ session, send }: { session: SessionRecord; send: Send }
         ))}
       </ul>
       <ErrorText error={error} />
-    </section>
+    </details>
   );
 }
 
@@ -237,13 +248,12 @@ export function Grants({ session, send }: { session: SessionRecord; send: Send }
 
 export function PageTools({ session }: { session: SessionRecord }) {
   if (!session.task) return null; // nothing detected before the first observation
-  if (!session.webmcp.available) {
-    return <p className="muted">Page tools (WebMCP) aren't available here, so the agent uses the page's regular controls.</p>;
-  }
   const n = session.pageTools.length;
   if (!n) return null;
+  // Only what exists earns a line in the conversation. WebMCP being unavailable is a fact about the browser, not about
+  // this task, so it is stated once under Settings › Debug (spec §14) rather than at the top of every task.
   return (
-    <details className="page-tools">
+    <details className="section page-tools">
       <summary>
         This page offers {n} {n === 1 ? 'tool' : 'tools'}
       </summary>
@@ -296,7 +306,11 @@ export function Debug({ state, connected, send }: { state: PanelState; connected
               {s.usage.outputTokens} out tokens
             </dd>
             <dt>WebMCP</dt>
-            <dd>{s.webmcp.available ? `available (${s.webmcp.apiShape ?? 'unknown API'})` : 'unavailable'}</dd>
+            <dd>
+              {s.webmcp.available
+                ? `available (${s.webmcp.apiShape ?? 'unknown API'})`
+                : 'unavailable in this browser, so the agent uses the page’s regular controls'}
+            </dd>
           </>
         )}
         {state.environmentError && (

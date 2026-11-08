@@ -1,7 +1,7 @@
 // Tab-specific sidebar (spec §3, §6.1, §14). Renders the worker's PanelState and sends commands; it
 // never owns the agent loop. The tab comes only from ?tabId= (main.tsx), never the active tab.
 
-import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { CURATED_MODELS, isOpencode, isValidModelId, modelOption, PROVIDERS, providerOf } from '../../lib/agent/models';
 import { acceptsMessage, canResume, isActive } from '../../lib/session/state';
 import { LIMITS } from '../../lib/shared/limits';
@@ -14,10 +14,14 @@ import { ActivityLog, AttentionCard, Result } from './Conversation';
 import { ATTACHMENT_ACCEPT, readAttachments } from './files';
 import { KeySettings, KeySetup, LimitsNote, PrivacyNote, Unlock } from './Credentials';
 import { ConfirmButton, Datasets, Debug, ErrorText, Grants, NotifySetting, PageTools } from './Panels';
-import { Icon, IconButton, Tabs, type TabDef } from './ui';
+import { Icon, IconButton } from './ui';
 
-/** The sidebar's sections: the conversation, what it collected, earlier sessions, and everything set once. */
-type Section = 'chat' | 'data' | 'history' | 'settings';
+/**
+ * The panel's views. The conversation is the workspace for the task this sidebar is bound to; its output is
+ * a look at what that task collected, and settings are the extension's own, not the task's. Nothing else is a
+ * place: other tasks are reached through the session menu, because switching session is not a destination.
+ */
+type View = 'chat' | 'output' | 'settings';
 
 const STATUS: Record<SessionStatus, string> = {
   idle: 'Idle',
@@ -30,21 +34,21 @@ const STATUS: Record<SessionStatus, string> = {
   interrupted: 'Interrupted',
 };
 
-/** Live title/URL of the assigned tab (read-only; never activates it). */
+/** Live title of the assigned tab (read-only; never activates it). */
 function useTabInfo(tabId: number) {
-  const [tab, setTab] = useState<{ title?: string; url?: string }>({});
+  const [title, setTitle] = useState<string | undefined>(undefined);
   useEffect(() => {
     browser.tabs.get(tabId).then(
-      (t) => setTab({ title: t.title, url: t.url }),
+      (t) => setTitle(t.title),
       () => {},
     );
-    const onUpdated = (id: number, _info: unknown, t: { title?: string; url?: string }) => {
-      if (id === tabId) setTab({ title: t.title, url: t.url });
+    const onUpdated = (id: number, _info: unknown, t: { title?: string }) => {
+      if (id === tabId) setTitle(t.title);
     };
     browser.tabs.onUpdated.addListener(onUpdated);
     return () => browser.tabs.onUpdated.removeListener(onUpdated);
   }, [tabId]);
-  return tab;
+  return { title };
 }
 
 /**
@@ -101,7 +105,7 @@ function ShownOver({ over, tabId }: { over: { id: number; title?: string; ownTab
   const tab = useTabInfo(tabId);
   return (
     <div className="app">
-      <TabIdentity title={tab.title} url={tab.url} tabId={tabId} />
+      <TabIdentity title={tab.title} tabId={tabId} />
       <section className="card notice" aria-labelledby="over-h">
         <h2 id="over-h">This sidebar belongs to another tab</h2>
         <p>
@@ -130,17 +134,17 @@ function Sidebar({ client, tabId }: { client: PanelClient; tabId: number }) {
   const [choice, setChoice] = useState<string | null>(null);
   const [providerChoice, setProviderChoice] = useState<ProviderId | null>(null);
   // Hooks must all run on every render: the first one has no state yet, so nothing may come after the early return.
-  const [section, setSection] = useState<Section>('chat');
-  // A request that needs an answer is answered in the conversation: show it even if the user was in another tab.
+  const [view, setView] = useState<View>('chat');
+  // A request that needs an answer is answered in the conversation: show it even if the user was elsewhere.
   const attentionId = state?.session?.pendingAttention?.requestId ?? null;
   useEffect(() => {
-    if (attentionId) setSection('chat');
+    if (attentionId) setView('chat');
   }, [attentionId]);
 
   if (!state) {
     return (
       <div className="app">
-        <TabIdentity title={tab.title} url={tab.url} tabId={tabId} />
+        <TabIdentity title={tab.title} tabId={tabId} />
         <p className="muted" role="status">
           Connecting to the extension…
         </p>
@@ -167,23 +171,16 @@ function Sidebar({ client, tabId }: { client: PanelClient; tabId: number }) {
   const lockedProviders = (Object.keys(PROVIDERS) as ProviderId[]).filter((p) => state.credentials[p].state === 'locked');
   const fresh = !s?.task;
   const hasResult = state.activity.some((e) => e.kind === 'result');
-  // Chat is where the work happens, so it is what the panel opens on.
+  // The conversation is where the work happens, so it is what the panel opens on (spec §6.1, §14).
   const providerLocked = !!(s && isActive(s.status));
   const resumable = !!s && canResume(s.status, null);
-  const tabs: TabDef<Section>[] = [
-    { id: 'chat', label: 'Chat', icon: 'chat' },
-    { id: 'data', label: 'Data', icon: 'data', badge: state.datasets.length },
-    { id: 'history', label: 'History', icon: 'history', badge: state.earlier.length },
-    { id: 'settings', label: 'Settings', icon: 'settings' },
-  ];
 
   return (
     <div className="app">
-      <Header state={state} tab={tab} send={send} />
-      <Tabs tabs={tabs} value={section} onChange={(id) => setSection(id as Section)} />
-      {/* The only scrolling region: header, tabs and composer stay put while this scrolls. */}
+      <Header state={state} tab={tab} send={send} view={view} onView={setView} />
+      {/* The only scrolling region: header and composer stay put while this scrolls. */}
       <main className="body">
-      <div className="panel" role="tabpanel" id="panel-chat" aria-labelledby="tab-chat" hidden={section !== 'chat'}>
+      <div className="panel" id="panel-chat" hidden={view !== 'chat'}>
       {!connected && (
         <p className="banner" role="status">
           Reconnecting to the extension…
@@ -228,49 +225,34 @@ function Sidebar({ client, tabId }: { client: PanelClient; tabId: number }) {
       {keyReady && fresh && !state.infobarNoticeSeen && <InfobarNotice send={send} />}
       </div>
 
-      <div className="panel" role="tabpanel" id="panel-data" aria-labelledby="tab-data" hidden={section !== 'data'}>
+      <div className="panel" id="panel-output" hidden={view !== 'output'}>
+        <ViewBar title="Output of this task" onBack={() => setView('chat')} />
         {state.datasets.length > 0 ? (
-          <Datasets datasets={state.datasets} send={send} />
+          <section className="card">
+            <Datasets datasets={state.datasets} send={send} />
+          </section>
         ) : (
           <p className="muted">Nothing collected yet. Ask the agent to extract something and it is kept here to preview or export.</p>
         )}
       </div>
 
-      <div className="panel" role="tabpanel" id="panel-history" aria-labelledby="tab-history" hidden={section !== 'history'}>
-        <div className="label">Earlier sessions ({state.earlier.length})</div>
-        {state.earlier.length > 0 ? (
-          <section className="card">
-            <EarlierSessions state={state} send={send} />
-          </section>
-        ) : (
-          <section className="card">
-            <p className="muted">
-              Nothing yet. A session appears here when its tab is closed, when you start a new one, or after a browser restart.
-            </p>
-          </section>
-        )}
-        <div className="label">Clear</div>
-        <section className="card">
-          <ClearHistory state={state} send={send} />
-        </section>
-      </div>
-
-      <div className="panel" role="tabpanel" id="panel-settings" aria-labelledby="tab-settings" hidden={section !== 'settings'}>
+      <div className="panel" id="panel-settings" hidden={view !== 'settings'}>
+        <ViewBar title="Settings" onBack={() => setView('chat')} />
         <div className="label">Model provider keys</div>
         {keyProviders.length > 0 ? (
           keyProviders.map((p) => <KeySettings key={p} provider={p} credential={state.credentials[p]} send={send} />)
         ) : (
           <section className="card">
-            <p className="muted">No key yet. Choose a provider in Chat and add its key there.</p>
+            <p className="muted">No key yet. Choose a provider in the conversation and add its key there.</p>
           </section>
         )}
-        {/* A locked key is unlocked on its own card in Chat, where the task that needs it starts. */}
+        {/* A locked key is unlocked on its own card in the conversation, where the task that needs it starts. */}
         {lockedProviders.length > 0 && (
           <section className="card">
             <h2>Locked</h2>
             <p className="muted">
               {lockedProviders.map((p) => PROVIDERS[p].short).join(', ')}: the key is saved on this device but not unlocked.
-              Pick this provider in Chat to unlock it with your passkey.
+              Pick this provider in the conversation to unlock it with your passkey.
             </p>
           </section>
         )}
@@ -283,6 +265,11 @@ function Sidebar({ client, tabId }: { client: PanelClient; tabId: number }) {
           <PrivacyNote />
           {Object.values(state.credentials).some((c) => c.remembered) && <LimitsNote />}
         </section>
+        {/* Deleting data is a setting, not a place in a list of tasks (spec §13). */}
+        <div className="label">Delete</div>
+        <section className="card">
+          <ClearHistory state={state} send={send} />
+        </section>
         <details className="section">
           <summary>Debug</summary>
           <Debug state={state} connected={connected} send={send} />
@@ -291,9 +278,10 @@ function Sidebar({ client, tabId }: { client: PanelClient; tabId: number }) {
       </main>
 
       {/* Steering stays usable for the whole run (spec §3.6, A47), even if the key is locked meanwhile; after a run ends
-          the same box offers Resume. */}
+          the same box offers Resume. It belongs to the conversation: hidden (not unmounted) in the other views, so a
+          half-typed message survives a look at the output or the settings. */}
       {(keyReady || (s && isActive(s.status)) || resumable) && (
-        <footer className="composer">
+        <footer className="composer" hidden={view !== 'chat'}>
           <Composer state={state} send={send} modelId={modelId} imageCapable={modelOption(modelId, state.models).image}>
             {/* Where requests go is part of choosing a model, so it sits next to it. */}
             <ProviderPicker
@@ -313,17 +301,12 @@ function Sidebar({ client, tabId }: { client: PanelClient; tabId: number }) {
   );
 }
 
-function TabIdentity({ title, url, tabId }: { title?: string; url?: string; tabId: number }) {
+function TabIdentity({ title, tabId }: { title?: string; tabId: number }) {
   return (
     <div className="tab-identity">
       <div className="tab-title" title={title}>
         {title || `Tab ${tabId}`}
       </div>
-      {url && (
-        <div className="tab-url muted" title={url}>
-          {url}
-        </div>
-      )}
     </div>
   );
 }
@@ -354,64 +337,154 @@ function describe(s: SessionRecord | null, state: PanelState): string {
   }
 }
 
-function Header({ state, tab, send }: { state: PanelState; tab: { title?: string; url?: string }; send: Send }) {
+function Header({ state, tab, send, view, onView }: { state: PanelState; tab: { title?: string }; send: Send; view: View; onView(v: View): void }) {
   const s = state.session;
   const status: SessionStatus = s?.status ?? 'idle';
   const attention = s?.pendingAttention?.reason;
+  // What the agent is doing, in words, only while it is doing it (spec §14: a short activity description). The log
+  // below carries the detail; this line is the one thing a user reads while waiting.
+  const live = status === 'running' || status === 'stopping' ? describe(s, state) : null;
+  const outputs = state.datasets.length;
   return (
     <header className="header">
-      <TabIdentity title={tab.title || s?.tabTitle} url={tab.url || s?.tabUrl} tabId={state.tabId} />
-      {/* The one live region: status changes and attention arrival, never streamed text (spec §14). */}
-      <p className="status-line" aria-live="polite">
-        <span className={`pill ${status}`}>{STATUS[status]}</span>
-        {status === 'needs_attention' && attention && <span className="sr-only">: {attention}</span>}
-      </p>
-      {/* Stop lives in the composer with the message it interrupts; Resume is the composer's send action once the run has
-          ended. The rest is one menu, not a button row. */}
-      {s && <ActionsMenu state={state} send={send} />}
-      <p className="activity-desc text">{describe(s, state)}</p>
-      {s?.task && (
-        <p className="task text">
-          <span className="label">Task </span>
-          {s.task}
+      <div className="header-top">
+        <SessionMenu state={state} tab={tab} send={send} />
+        {/* The one live region: status changes and attention arrival, never streamed text (spec §14). */}
+        <p className="status-line" aria-live="polite" title={live ? undefined : describe(s, state)}>
+          <span className={`pill ${status}`}>{STATUS[status]}</span>
+          {status === 'needs_attention' && attention && <span className="sr-only">: {attention}</span>}
         </p>
+        <IconButton
+          icon="settings"
+          label="Settings"
+          aria-pressed={view === 'settings'}
+          onClick={() => onView(view === 'settings' ? 'chat' : 'settings')}
+        />
+      </div>
+      {(outputs > 0 || live) && (
+        <div className="header-meta">
+          {/* The task's output is part of the task, so it is a chip on the task, not a destination of its own. */}
+          {outputs > 0 && (
+            <button
+              type="button"
+              className="artifact-chip"
+              aria-pressed={view === 'output'}
+              onClick={() => onView(view === 'output' ? 'chat' : 'output')}
+            >
+              <Icon name="data" /> {outputs === 1 ? '1 output' : `${outputs} outputs`}
+            </button>
+          )}
+          {live && <span className="live-line">{live}</span>}
+        </div>
       )}
     </header>
   );
 }
 
-/** "⋮": the session's secondary actions, closed again as soon as one is taken. */
-function ActionsMenu({ state, send }: { state: PanelState; send: Send }) {
+/**
+ * The task's name, and the one place every session-level action lives: start another task, switch to an earlier
+ * one (spec §4 "restore history", §8.1), or end this one. The name is the trigger because "which task am I in" is
+ * the question the panel could not answer before; the tab is named inside, where it explains what "Open here" means.
+ */
+function SessionMenu({ state, tab, send }: { state: PanelState; tab: { title?: string }; send: Send }) {
   const { run, busy, error } = useCommand(send);
   const s = state.session;
-  if (!s) return null;
-  const active = isActive(s.status);
-  const pick = (fn: () => void) => (e: MouseEvent<HTMLButtonElement>) => {
-    (e.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open');
+  const active = !!s && isActive(s.status);
+  const earlier = state.earlier;
+  const menu = useRef<HTMLDetailsElement>(null);
+  const close = () => menu.current?.removeAttribute('open');
+  // Each action that acts on the session closes the menu; the confirm step of a delete must keep it open.
+  const pick = (fn: () => void) => () => {
+    close();
     fn();
   };
+  const label = s?.task || tab.title || `Tab ${state.tabId}`;
   return (
-    <details className="menu">
-      <summary aria-label="More actions" title="More actions">
-        <Icon name="more" />
+    <details className="session-menu" ref={menu}>
+      <summary title={label}>
+        <span className="session-title">{label}</span>
+        <Icon name="down" size={12} />
       </summary>
-      <div className="menu-items" role="group" aria-label="Session actions">
-        {!active && s.task && (
+      <div className="menu-items" role="group" aria-label="Sessions">
+        {s?.task && (
+          <p className="menu-scope muted text">
+            This tab · {tab.title || s.tabTitle || `Tab ${state.tabId}`}
+          </p>
+        )}
+        {!active && s?.task && (
           <button type="button" disabled={busy} onClick={pick(() => void run({ type: 'new_session', tabId: state.tabId }))}>
             New session
           </button>
         )}
-        <button
-          type="button"
-          className="danger"
-          disabled={busy}
-          onClick={pick(() => void run({ type: 'close', sessionId: s.sessionId, generation: s.generation }))}
-        >
-          {active ? 'Stop and close' : 'Close session'}
-        </button>
+        {earlier.length > 0 && (
+          <>
+            <div className="menu-label">Earlier tasks ({earlier.length})</div>
+            <ul className="plain menu-sessions">
+              {earlier.map((e) => (
+                <li key={e.sessionId} className="menu-session">
+                  <div className="earlier-task text">{e.task}</div>
+                  <div className="earlier-meta muted text">
+                    {STATUS[e.status]} · {e.title || e.url || 'Tab'} · {new Date(e.updatedAt).toLocaleString()}
+                  </div>
+                  <div className="actions">
+                    <button
+                      type="button"
+                      disabled={busy || active}
+                      onClick={pick(() => void run({ type: 'open_session', tabId: state.tabId, sessionId: e.sessionId }))}
+                    >
+                      Open here
+                    </button>
+                    <ConfirmButton
+                      label="Delete"
+                      className="danger"
+                      prompt="Delete this task and its data?"
+                      confirmLabel="Delete"
+                      disabled={busy}
+                      onConfirm={() => {
+                        close();
+                        void run({ type: 'delete_session', sessionId: e.sessionId });
+                      }}
+                    />
+                  </div>
+                </li>
+              ))}
+            </ul>
+            <p className="menu-note muted">
+              {active
+                ? 'Stop the running task to open another task here.'
+                : 'Open one here to see its history and output, or to resume it from a fresh look at this tab.'}
+            </p>
+          </>
+        )}
+        {!s && earlier.length === 0 && (
+          <p className="menu-note muted">
+            No earlier tasks. One appears here when its tab is closed, when you start a new task, or after a browser
+            restart.
+          </p>
+        )}
+        {s && (
+          <button
+            type="button"
+            className="danger"
+            disabled={busy}
+            onClick={pick(() => void run({ type: 'close', sessionId: s.sessionId, generation: s.generation }))}
+          >
+            {active ? 'Stop and close' : 'Close session'}
+          </button>
+        )}
         <ErrorText error={error} />
       </div>
     </details>
+  );
+}
+
+/** The bar of a view that is not the conversation: how to get back, and what you are looking at. */
+function ViewBar({ title, onBack }: { title: string; onBack(): void }) {
+  return (
+    <div className="view-bar">
+      <IconButton icon="left" label="Back to conversation" onClick={onBack} />
+      <h2>{title}</h2>
+    </div>
   );
 }
 
@@ -473,6 +546,7 @@ function ClearHistory({ state, send }: { state: PanelState; send: Send }) {
         </div>
         <ConfirmButton
           label="Clear history"
+          className="danger"
           prompt="Delete this tab’s conversation and datasets?"
           confirmLabel="Clear"
           disabled={busy || active}
@@ -487,57 +561,13 @@ function ClearHistory({ state, send }: { state: PanelState; send: Send }) {
         </div>
         <ConfirmButton
           label="Clear everything"
+          className="danger"
           prompt="Delete every conversation and dataset in this browser, and reset settings? A running task is kept."
           confirmLabel="Delete everything"
           disabled={busy}
           onConfirm={() => void run({ type: 'clear_history', tabId: state.tabId, all: true })}
         />
       </div>
-      <ErrorText error={error} />
-    </>
-  );
-}
-
-/**
- * Sessions no open tab shows: from before a browser restart, of a closed tab, or replaced by New session (spec §4
- * "restore history"). Opening one here is the user's explicit choice of tab (spec §8.1); it does not resume.
- */
-function EarlierSessions({ state, send }: { state: PanelState; send: Send }) {
-  const { run, busy, error } = useCommand(send);
-  const active = !!state.session && isActive(state.session.status);
-  return (
-    <>
-      <ul className="plain history">
-        {state.earlier.map((e) => (
-          <li key={e.sessionId} className="earlier">
-            <div className="text">{e.task}</div>
-            <div className="muted text">
-              {STATUS[e.status]} · {e.title || e.url || 'Tab'} · {new Date(e.updatedAt).toLocaleString()}
-            </div>
-            <div className="actions">
-              <button
-                type="button"
-                disabled={busy || active}
-                onClick={() => void run({ type: 'open_session', tabId: state.tabId, sessionId: e.sessionId })}
-              >
-                Open here
-              </button>
-              <ConfirmButton
-                label="Delete"
-                prompt="Delete this session and its data?"
-                confirmLabel="Delete"
-                disabled={busy}
-                onConfirm={() => void run({ type: 'delete_session', sessionId: e.sessionId })}
-              />
-            </div>
-          </li>
-        ))}
-      </ul>
-      <p className="muted">
-        {active
-          ? 'Stop the running task to open another session here.'
-          : 'Open one here to see its history and data, or to resume it from a fresh look at this tab.'}
-      </p>
       <ErrorText error={error} />
     </>
   );
@@ -559,10 +589,17 @@ function ProviderPicker(props: {
       <label htmlFor="provider" className={compact ? 'sr-only' : undefined}>
         Provider
       </label>
-      <select id="provider" disabled={locked} value={value} onChange={(e) => onChange(e.target.value as ProviderId)}>
+      <select
+        id="provider"
+        disabled={locked}
+        value={value}
+        title={PROVIDERS[value].label}
+        onChange={(e) => onChange(e.target.value as ProviderId)}
+      >
         {(Object.keys(PROVIDERS) as ProviderId[]).map((p) => (
+          // In the composer's one-line row the short name is the value: the full one would truncate next to the model.
           <option key={p} value={p}>
-            {PROVIDERS[p].label}
+            {compact ? PROVIDERS[p].short : PROVIDERS[p].label}
           </option>
         ))}
       </select>
@@ -622,6 +659,7 @@ function ModelPicker(props: {
       </label>
       <select
         id="model"
+        title={value}
         value={custom ? CUSTOM : value}
         onChange={(e) => {
           const v = e.target.value;
@@ -798,7 +836,7 @@ function Composer({
         ? 'Describe a task for this tab…'
         : 'Send a follow-up…';
   // What is worth saying about this message box, if anything: why it is blocked, what it will do (spec §3.4, §3.6).
-  const hint = blocked ?? (resumeMode ? 'Resume continues from a fresh look at the page.' : mode === 'steer' ? 'Messages now steer the running task.' : null);
+  const hint = blocked ?? (resumeMode ? 'Resume continues from a fresh look at the page.' : null);
   // The menu shows while the box holds one word starting with "/"; never in Resume mode, whose box is a guidance line.
   const menu = resumeMode ? [] : filterCommands(text);
 

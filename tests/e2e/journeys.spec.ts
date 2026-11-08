@@ -123,16 +123,26 @@ async function openSection(sb: Page, name: string): Promise<void> {
   if (!(await summary.evaluate((el) => (el.parentElement as HTMLDetailsElement).open))) await summary.click();
 }
 
-/** Select a sidebar tab (Chat, Data, Settings). The panels stay mounted, so a switch loses nothing. */
-async function selectTab(sb: Page, name: string): Promise<void> {
+/**
+ * The sidebar has one workspace and two views beside it: this task's output (the chip in the header) and the
+ * extension's settings (the header's gear). Both are entered from the header and left from their own bar, and all
+ * three stay mounted, so switching loses nothing.
+ */
+async function showView(sb: Page, view: 'conversation' | 'output' | 'settings'): Promise<void> {
   await goTo(sb); // a hidden page never paints, so its clicks never become "stable"
-  const tab = sb.getByRole('tab', { name });
-  if ((await tab.getAttribute('aria-selected')) !== 'true') await tab.click();
+  const panel = view === 'conversation' ? '#panel-chat' : `#panel-${view}`;
+  if (!(await sb.locator(panel).isVisible())) {
+    if (view === 'output') await sb.locator('.artifact-chip').click();
+    else if (view === 'settings') await sb.getByRole('button', { name: 'Settings', exact: true }).click();
+    else await sb.locator('.panel:not([hidden]) .view-bar button').click();
+  }
+  await expect(sb.locator(panel)).toBeVisible();
 }
+
 
 /** Diagnostics export through the Debug section, entries since `since` (the ring lives as long as the worker). */
 async function diagnosticsSince(sb: Page, since: number): Promise<{ text: string; kinds: string[] }> {
-  await selectTab(sb, 'Settings');
+  await showView(sb, 'settings');
   await openSection(sb, 'Debug');
   const { text } = await exported(sb, 'Export diagnostics');
   const all = (JSON.parse(text) as { diagnostics: { at: number; kind: string }[] }).diagnostics;
@@ -388,18 +398,18 @@ test('J2 scrape two pages into one dataset, report bad scripts honestly, preview
 
   // Sidebar preview (A35).
   const item = sb.locator('li.dataset', { hasText: 'products' });
-  await selectTab(sb, 'Data');
+  await showView(sb, 'output');
   await expect(item).toContainText('100 rows · 3 batches');
   await expect(item).not.toContainText('partial');
   expect(await activations(ext)).not.toContain(a.tabId);
   await goTo(sb);
-  await selectTab(sb, 'Chat');
+  await showView(sb, 'conversation');
   // Spec §14: extraction runs without a card, but its script details are one click away in the activity log.
   const row = activityLog(sb).locator('details.tool', { hasText: 'Collect the product rows' }).first();
   await row.locator('summary').click();
   await expect(row).toContainText('Extract (read-only)');
   await expect(row.getByLabel('Script source')).toHaveText(code);
-  await selectTab(sb, 'Data');
+  await showView(sb, 'output');
   await item.getByRole('button', { name: 'Preview' }).click();
   const preview = item.getByRole('region', { name: 'Preview of products' });
   await expect(preview.getByRole('row')).toHaveCount(26); // header + 25
@@ -720,7 +730,7 @@ test('J7 a message sent while a turn runs steers it and reaches the next model r
   await startTask(sb, TASK);
   await expect(activityLog(sb).getByText('Waiting for the page')).toBeVisible({ timeout: 20_000 });
   const box = sb.getByRole('textbox', { name: 'Steering message' });
-  await expect(sb.getByText('Messages now steer the running task.')).toBeVisible();
+  await expect(sb.getByRole('button', { name: 'Steer', exact: true })).toBeVisible();
   await box.fill(STEER);
   await sb.getByRole('button', { name: 'Steer', exact: true }).click();
 
@@ -740,7 +750,7 @@ test('J7 a message sent while a turn runs steers it and reaches the next model r
 
 /** Sends a steering message through A's sidebar while its turn runs (spec §3.6). */
 async function steer(sb: Page, text: string): Promise<void> {
-  await expect(sb.getByText('Messages now steer the running task.')).toBeVisible();
+  await expect(sb.getByRole('textbox', { name: 'Steering message' })).toBeVisible();
   await sb.getByRole('textbox', { name: 'Steering message' }).fill(text);
   await sb.getByRole('button', { name: 'Steer', exact: true }).click();
   await expect(activityLog(sb).locator('li', { hasText: text })).toContainText('You · steering');
@@ -873,10 +883,10 @@ test('J9 a key never appears in storage, journal, or diagnostics; Remember needs
   await expect(keyField.or(sb.locator('#msg')).or(sb.getByRole('heading', { name: 'Unlock your Gateway key' })).first()).toBeVisible();
   if (!(await keyField.isVisible())) {
     // Start from no key: Forget (from Settings, or from the unlock form).
-    if (await sb.locator('#msg').isVisible()) await selectTab(sb, 'Settings');
+    if (await sb.locator('#msg').isVisible()) await showView(sb, 'settings');
     await sb.getByRole('button', { name: 'Forget key' }).first().click();
     await sb.getByRole('button', { name: 'Forget', exact: true }).click();
-    await selectTab(sb, 'Chat'); // the key form is part of starting a task
+    await showView(sb, 'conversation'); // the key form is part of starting a task
   }
   await keyField.fill(SECRET);
 
@@ -964,10 +974,10 @@ test('J9 a key never appears in storage, journal, or diagnostics; Remember needs
   for (const n of [SECRET, 'Key Holder']) expect(diag).not.toContain(n);
 
   // Leave no key behind for the other journeys.
-  await selectTab(sb, 'Settings');
+  await showView(sb, 'settings');
   await sb.getByRole('button', { name: 'Forget key' }).click();
   await sb.getByRole('button', { name: 'Forget', exact: true }).click();
-  await selectTab(sb, 'Chat');
+  await showView(sb, 'conversation');
   await expect(keyField).toBeVisible();
   expect(await ext.sw.evaluate(() => chrome.storage.session.get('gatewayKey'))).toEqual({});
 });
@@ -1889,12 +1899,12 @@ test('J26 the toolbar button on tab B gives B its own sidebar while A\'s task ru
     if (ext.edge) {
       expect(await sidePanelLoaded(ext, b.tabId, 1_500)).toBe(false);
       await expect.poll(() => panelText(panelA)).toContain(NOTICE);
-      expect(await panelText(panelA)).not.toMatch(/Ready for a task|\bStart\b|\bSend\b|\bStop\b/);
+      expect(await panelText(panelA)).not.toMatch(/\bStart\b|\bSend\b|\bStop\b|\bSteer\b/);
       await panelA.evaluate(`[...document.querySelectorAll('button')].find((x) => x.textContent === 'Open the sidebar for this tab').click()`, 5_000, true);
     }
     const panelB = await attachSidePanel(ext, b.tabId);
     try {
-      await expect.poll(() => panelText(panelB)).toContain('Ready for a task on this tab.');
+      await expect.poll(() => panelText(panelB)).toContain('Idle');
       expect(await panelText(panelB)).not.toContain(NOTICE);
     } finally {
       await panelB.detach();
