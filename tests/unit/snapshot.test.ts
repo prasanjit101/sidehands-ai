@@ -292,6 +292,18 @@ describe('extractContent', () => {
     expect(part).toMatchObject({ status: 'success', data: { text: 'Order #42\nTotal: $10', truncated: false } });
     expect(await extractContent(t, refs, { ref: 'e999' })).toMatchObject({ status: 'not_found' });
   });
+
+  // The page function runs in the page's own world, where the page can redefine String.prototype.slice: the bound is
+  // the host's, not the page's (spec §9.1, §9.6.6).
+  test('text beyond maxChars is cut by the host even when the page returns more', async () => {
+    const t = fakeTarget();
+    const send = t.send.bind(t);
+    t.send = async (method: string, params?: any) =>
+      method === 'Runtime.evaluate' ? { result: { value: { text: 'x'.repeat(200_000), total: 5 } } } : send(method, params);
+    const out = await extractContent(t, new RefRegistry(), { maxChars: 1_000 });
+    expect((out.data as { text: string }).text).toHaveLength(1_000);
+    expect(out.data).toMatchObject({ truncated: true, totalChars: 200_000 });
+  });
 });
 
 describe('renderTree', () => {

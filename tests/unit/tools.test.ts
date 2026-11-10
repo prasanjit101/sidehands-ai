@@ -12,6 +12,7 @@ import type { ToolContext } from '../../lib/tools/context';
 import { callPageTool } from '../../lib/webmcp/bridge';
 import { validateArgs } from '../../lib/webmcp/policy';
 import { diagSnapshot } from '../../lib/shared/diag';
+import { LIMITS } from '../../lib/shared/limits';
 
 vi.mock('../../lib/cdp/actions', async (orig) => ({ ...(await orig<typeof import('../../lib/cdp/actions')>()), click: vi.fn(), fill: vi.fn(), navigate: vi.fn() }));
 vi.mock('../../lib/cdp/snapshot', async (orig) => ({ ...(await orig<typeof import('../../lib/cdp/snapshot')>()), inspectPage: vi.fn() }));
@@ -177,6 +178,24 @@ describe('validation and the run fence', () => {
     vi.mocked(click).mockImplementation(dispatched({ status: 'uncertain', summary: 'Clicked, effect unknown' }));
     await run(ctx, 'click', { ref: 'e1' });
     expect(log.at(-1)).toBe('settle:uncertain');
+  });
+
+  // Spec §11.2: recovery repeats only `safe` actions. A second "back" goes one page further, so back and forward are
+  // not safe to repeat blindly (regression).
+  test('history moves are journaled for reconciliation, not as safe to repeat', async () => {
+    const { ctx, journal } = fakeCtx();
+    for (const action of ['back', 'forward', 'reload']) await run(ctx, 'navigate_history', { action });
+    expect(journal.map((j) => j.entry.retry)).toEqual(['reconcile', 'reconcile', 'unsafe']);
+  });
+
+  // Spec §9.1: what reaches the model is bounded, whatever page text an outcome carries (regression).
+  test('an oversized outcome is cut before it reaches the model and keeps its status', async () => {
+    const { ctx } = fakeCtx();
+    vi.mocked(click).mockResolvedValue({ status: 'uncertain', summary: 'Clicked', evidence: 'x'.repeat(1_000_000) });
+    const out = await run(ctx, 'click', { ref: 'e1' });
+    expect(out.status).toBe('uncertain');
+    expect(JSON.stringify(out).length).toBeLessThan(LIMITS.toolResultMaxChars + 2_000);
+    expect(out.summary).toMatch(/too large/);
   });
 
   test('fill values and secret-named arguments never reach the journal or the activity log', async () => {

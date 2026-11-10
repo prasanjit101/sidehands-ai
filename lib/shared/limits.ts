@@ -15,6 +15,8 @@ export const LIMITS = {
   extractMaxChars: 16_000,
   consoleEntries: 100,
   screenshotMaxBytes: 3_500_000,
+  /** Backstop for one tool outcome as the model reads it (JSON text, images aside). Above every bound in this file. */
+  toolResultMaxChars: 160_000,
 
   // Scripts (spec §9.5.4)
   scriptSourceMaxBytes: 32 * 1024,

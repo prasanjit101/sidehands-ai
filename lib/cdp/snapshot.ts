@@ -625,8 +625,10 @@ export async function extractContent(t: CdpTarget, refs: RefRegistry, opts: { re
       res = await ask(t, 'Runtime.evaluate', { expression: `(${EXTRACT_FN}).call(document, ${max})`, returnByValue: true });
     }
     if (res?.exceptionDetails) return { status: 'error', summary: 'The page threw while reading its text' };
-    const text = defang(String(res?.result?.value?.text ?? ''));
-    const total = Number(res?.result?.value?.total ?? text.length);
+    // Cut here too: the page function runs in the page's own world, where its slice() can be redefined (spec §9.1).
+    const all = defang(String(res?.result?.value?.text ?? ''));
+    const text = all.slice(0, max);
+    const total = Math.max(Number(res?.result?.value?.total) || 0, all.length);
     const truncated = total > text.length;
     return {
       status: 'success',

@@ -132,6 +132,23 @@ function redactResult(v: unknown, depth = 0): unknown {
   return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, SECRET_NAME.test(k) || SECRET_KEY.test(k) ? '[redacted]' : redactResult(x, depth + 1)]));
 }
 
+/**
+ * The last bound on what reaches the model (spec §9.1): each module bounds its own output, but page code answers some
+ * of them from the page's own world, where the page can defeat an in-page limit. Status and images are kept.
+ */
+function bounded(out: ToolOutcome): ToolOutcome {
+  const { images, ...rest } = out;
+  const json = JSON.stringify(rest) ?? '';
+  if (json.length <= LIMITS.toolResultMaxChars) return out;
+  return {
+    status: out.status,
+    summary: `${clip(out.summary, 500)} (The result was too large and was cut.)`,
+    ...(out.hint !== undefined && { hint: clip(out.hint, 500) }),
+    data: { truncatedResult: clip(json, LIMITS.toolResultMaxChars) },
+    ...(images && { images }),
+  };
+}
+
 function thrown(ctx: ToolContext, e: unknown): ToolOutcome {
   if (!ctx.target.attached) return { status: 'error', summary: 'The debugger is no longer attached to the tab.' };
   // cdp doc: a renderer that does not answer is not a failure of the action itself.
@@ -682,8 +699,8 @@ export function buildHostTools(ctx: ToolContext, startTools: PageToolRecord[]): 
       description: 'Go back, go forward, or reload the assigned tab. A reload of a page produced by a form submission is refused (it could submit again).',
       inputSchema: obj({ action: { type: 'string', enum: ['back', 'forward', 'reload'] } }, ['action']),
       label: (i) => (i.action === 'reload' ? 'Reloading the page' : `Going ${i.action}`),
-      // Spec §11.2: a reload re-runs whatever produced the page.
-      run: act('navigate_history', (i) => (i.action === 'reload' ? 'unsafe' : 'safe'), (i, s) => navigateHistory(ctx.target, { action: i.action }, s)),
+      // Spec §11.2: a reload re-runs whatever produced the page; a repeated back or forward moves one page further.
+      run: act('navigate_history', (i) => (i.action === 'reload' ? 'unsafe' : 'reconcile'), (i, s) => navigateHistory(ctx.target, { action: i.action }, s)),
     },
     {
       name: 'click',
@@ -1034,7 +1051,7 @@ export function buildHostTools(ctx: ToolContext, startTools: PageToolRecord[]): 
         ctx.activityUpdate(id, { status: out.status, summary: logged(out.summary, 500), ...(typeof datasetId === 'string' && { datasetId }) });
         // Spec §15: uncertain vs success vs cancelled for every tool (the engine's tool_end has only isError).
         diag('tool.outcome', { tool: d.name, status: out.status });
-        return out;
+        return bounded(out);
       }),
   });
 

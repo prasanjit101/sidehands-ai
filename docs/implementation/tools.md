@@ -65,6 +65,9 @@ unchanged.
 
 7. Activity updated with a redacted summary and any `datasetId`, and `diag('tool.outcome', {tool, status})`, so the
    diagnostics tell `uncertain` from `success` for every tool (the engine's `tool_end` has only `isError`, spec §15).
+8. `bounded()`: an outcome whose JSON is over `LIMITS.toolResultMaxChars` (160,000) reaches the model cut, with its
+   status, a clipped summary and hint, and `data.truncatedResult`. Every module bounds its own output; this is the
+   backstop for page functions that run in the page's own world, where the page can defeat an in-page limit.
 
 ### Effects (`admit` → `journaled`)
 
@@ -89,9 +92,9 @@ dispatches and settles with `settledAs(out)`:
 A18). `data.dispatched` comes from `lib/cdp/actions.ts` (cdp doc, "Wiring"), from the runner for an action script that
 threw, and from `callTool` for a bridge `error` (the bridge returns `error` only after the call reached the page).
 
-Retry classes: `navigate`, `navigate_history` back/forward, `hover`, `scroll`, `wait_for`, extraction, and unflagged
-page-tool calls are `safe`; `navigate_history` reload is `unsafe`; clicks, fills, keys, selects, checks, action scripts, and risky page-tool calls
-are `reconcile`.
+Retry classes: `navigate`, `hover`, `scroll`, `wait_for`, extraction, and unflagged page-tool calls are `safe`;
+`navigate_history` reload is `unsafe`; back/forward (a repeat moves one page further), clicks, fills, keys, selects,
+checks, action scripts, and risky page-tool calls are `reconcile`.
 
 Read tools (`inspect_page`, `extract`, `read_console`, `capture_page`, `webmcp_list`, `webmcp_describe`) pass the gate
 but are not journaled.
