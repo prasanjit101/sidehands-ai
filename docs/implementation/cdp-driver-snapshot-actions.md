@@ -255,10 +255,12 @@ The tree comes from `Accessibility.getFullAXTree`, one call per frame document, 
 - **States:** `disabled`, `checked`/`unchecked`/`mixed`, `expanded`/`collapsed`, `selected`, `pressed`, `required`,
   `readonly`, `invalid`, `focused`, `level=N`.
 - **Values:** only for value controls, and only when proven non-secret.
-- **Link destinations:** from the AX `url` property, `→ /path?query#hash` when the link is on the top page's origin
-  (`navigate` resolves a path against the tab's URL), the full URL otherwise. Only http(s) URLs without credentials;
-  values of secret-named query parameters (`token`, `session`, `code`, `sig`, …) become `redacted`, a `#fragment` with
-  `=` is dropped, and the text is defanged and cut at 150 characters.
+- **Link destinations:** from the AX `url` property, `→ /path?query` when the link is on the top page's origin
+  (`navigate` resolves a path against the tab's URL), the full URL otherwise. No secrets by default (security review):
+  only http(s) URLs without credentials; only benign query parameters keep their values (`page`, `q`, `sort`,
+  `offset`, `limit`, `category`, `tab`, `lang`, …), every other value and any opaque path segment (20+ characters of
+  letters and digits that is not a hyphenated slug, e.g. a reset or magic-link token) reads `redacted`, so such a
+  link is clicked rather than navigated to; no `#fragment`. The text is defanged and cut at 150 characters.
 - **Native select:** the first 25 options, then `… N more options`.
 
 **Refs** go to interactive nodes and to region containers:

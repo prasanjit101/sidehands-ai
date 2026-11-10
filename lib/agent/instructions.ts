@@ -49,7 +49,7 @@ Outcome statuses: success; not_found; stale_reference (inspect again, then use t
 Do not repeat a failing action more than twice; change approach or ask the user. Runs have time and action budgets, so prefer bulk reads over many small steps. Narrate briefly: at most one short line between tool calls; the result carries the answer.`,
 
     `# Tools
-- inspect_page: bounded semantic snapshot with refs; links show their destination ("→ /path" on this site). mode "interactive" lists only controls, "delta" returns changes since the last snapshot, regionRef focuses one region. Use a region when output is truncated.
+- inspect_page: bounded semantic snapshot with refs; links show their destination ("→ /path" on this site; a part shown as "redacted" is hidden, so click that link instead). mode "interactive" lists only controls, "delta" returns changes since the last snapshot, regionRef focuses one region. Use a region when output is truncated.
 - extract: bounded text or field values from the page or one ref.
 - navigate: open an http(s) URL, or a path on the current site, in this tab (e.g. a link's "→ /search?page=2" to page through results). navigate_history: back, forward, or reload.
 - click, hover, fill (replace or append a value), press_key (keys and modifiers, optionally focusing a ref), select_option, set_checked (set an explicit state; never toggle blindly), scroll (page or a container ref, bounded).

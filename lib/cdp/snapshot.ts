@@ -164,10 +164,15 @@ const finite = (v: unknown, dflt: number) => (typeof v === 'number' && Number.is
 const isIframe = (role: string) => role === 'Iframe' || role === 'IframePresentational';
 const TEXT_LINE = /^\s*- text: /;
 
-// Query parameters whose values are hidden in a link's destination, like secret fields (spec §9.1, §13).
-const SECRET_PARAM = /^(auth|code|key|sid|sig|signature|state)$|pass|pwd|secret|token|session|otp|api[-_]?key/i;
+// A link's destination carries no secrets by default (spec §9.1, §13): only these query parameters keep their values,
+// and an opaque path segment (a reset or magic-link token: long, letters and digits, not a hyphenated slug) is hidden.
+const SHOWN_PARAM = /^(p|pg|page|q|query|search|s|sort|order|dir|offset|start|limit|per_?page|size|category|cat|tab|view|lang|hl|filter|type|year|month)$/i;
+const opaque = (seg: string) => seg.length >= 20 && /\d/.test(seg) && /[a-z]/i.test(seg) && !/^[a-z0-9]+(?:-[a-z0-9]+)+$/.test(seg);
 
-/** A link's destination for the snapshot: http(s) only, a path on the page's own origin, secrets hidden, bounded. */
+/**
+ * A link's destination for the snapshot: http(s) only, a path on the page's own origin, bounded. Hidden parts read
+ * "redacted", so a link that needs them is clicked rather than navigated to. No fragment (it can hold a token).
+ */
 function linkTarget(raw: string, origin: string | undefined): string {
   let u: URL;
   try {
@@ -176,9 +181,10 @@ function linkTarget(raw: string, origin: string | undefined): string {
     return '';
   }
   if ((u.protocol !== 'http:' && u.protocol !== 'https:') || u.username || u.password) return '';
-  for (const k of new Set(u.searchParams.keys())) if (SECRET_PARAM.test(k)) u.searchParams.set(k, 'redacted');
-  if (u.hash.includes('=')) u.hash = ''; // e.g. #access_token=…
-  return clip(norm(u.origin === origin ? `${u.pathname}${u.search}${u.hash}` : u.href), 150);
+  for (const k of new Set(u.searchParams.keys())) if (!SHOWN_PARAM.test(k)) u.searchParams.set(k, 'redacted');
+  u.pathname = u.pathname.split('/').map((seg) => (opaque(seg) ? 'redacted' : seg)).join('/');
+  u.hash = '';
+  return clip(norm(u.origin === origin ? `${u.pathname}${u.search}` : u.href), 150);
 }
 
 function props(n: AXNode): Record<string, unknown> {

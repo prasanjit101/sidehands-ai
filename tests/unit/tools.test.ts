@@ -793,6 +793,20 @@ describe('the page after an action', () => {
     expect(inspectPage).not.toHaveBeenCalled();
   });
 
+  // Spec §8.3, §10: no reads while the run is paused for the user or fenced off (security review).
+  test('nothing is observed once the run may not dispatch, as for every other read', async () => {
+    const { ctx, target } = fakeCtx();
+    vi.mocked(inspectPage).mockResolvedValue(snap('page'));
+    vi.mocked(click).mockImplementation(async () => {
+      (target as { dispatchOpen?: () => boolean }).dispatchOpen = () => false; // the sidebar closed during the click
+      return { status: 'success', summary: 'Clicked button "Add" (e1)' };
+    });
+    const out = await run(ctx, 'click', { ref: 'e1' });
+    expect(out.status).toBe('success');
+    expect(out.data).toBeUndefined();
+    expect(inspectPage).not.toHaveBeenCalled();
+  });
+
   test('an action whose page cannot be read still returns its own outcome', async () => {
     const { ctx } = fakeCtx();
     vi.mocked(inspectPage).mockRejectedValue(new PageTimeout());

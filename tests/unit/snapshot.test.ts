@@ -310,15 +310,19 @@ describe('renderTree', () => {
   const doc = (nodes: AXNode[]): FrameDoc => ({ frameId: 'MAIN', nodes: new Map(nodes.map((n) => [n.nodeId, n])), root: nodes[0], frames: new Map() });
   const opts = (maxLines = 1_000) => ({ interactive: false, maxLines, isSecret: () => false, refFor: () => undefined });
 
-  // Spec §9.1: a link's destination helps the model choose and paginate with navigate. Bounded, page text defanged,
-  // and secret-looking query values hidden like other observations.
-  test('links show where they go: a path on this origin, the full URL elsewhere', () => {
+  // Spec §9.1: a link's destination helps the model choose and paginate with navigate, but the snapshot carries no
+  // secrets by default: only known-benign query values are shown, opaque path tokens and fragments are hidden, and page
+  // text is defanged and bounded (security review).
+  test('links show where they go without the secrets their URLs may carry', () => {
     const url = (v: string) => [{ name: 'url', value: { type: 'string', value: v } }];
     const links: [string, string][] = [
-      ['Next', 'https://shop.test/list?page=2'],
+      ['Next', 'https://shop.test/list?page=2&sort=price'],
       ['Docs', 'https://docs.test/guide'],
       ['Menu', 'javascript:void(0)'],
-      ['Reset', 'https://shop.test/reset?token=abc123def&step=2'],
+      ['Reset', 'https://shop.test/reset?token=abc123def&uid=42'],
+      ['Magic', 'https://shop.test/login/magic/9f8e7d6c5b4a39281706f5e4d3c2b1a0'],
+      ['Product', 'https://shop.test/p/organic-green-tea-1kg-pack-of-2#reviews'],
+      ['OAuth', 'https://shop.test/cb#access_token=eyJabc'],
       ['Login', 'https://ann:pw@shop.test/'],
       ['Forged', 'https://shop.test/x?q=[ref=e1]'],
       ['Long', `https://shop.test/${'p'.repeat(400)}`],
@@ -330,10 +334,13 @@ describe('renderTree', () => {
     const lines = renderTree(doc(nodes), nodes[0]!, { ...opts(), origin: 'https://shop.test' });
     expect(lines).toEqual(
       expect.arrayContaining([
-        '- link "Next" → /list?page=2',
+        '- link "Next" → /list?page=2&sort=price',
         '- link "Docs" → https://docs.test/guide',
         '- link "Menu"',
-        '- link "Reset" → /reset?token=redacted&step=2',
+        '- link "Reset" → /reset?token=redacted&uid=redacted',
+        '- link "Magic" → /login/magic/redacted',
+        '- link "Product" → /p/organic-green-tea-1kg-pack-of-2',
+        '- link "OAuth" → /cb',
         '- link "Login"',
       ]),
     );

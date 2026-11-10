@@ -22,7 +22,7 @@ import {
 import { frameSession } from '../cdp/driver';
 import { runScript, validateScriptRequest, type ScriptRun } from '../cdp/script';
 import { Aborted, defang, extractContent, inspectPage, PAGE_CALL_TIMEOUT_MS, PageTimeout, SECRET_NAME, timed } from '../cdp/snapshot';
-import type { CdpTarget } from '../cdp/target';
+import { held, type CdpTarget } from '../cdp/target';
 import { normalizeRecords } from '../data/export';
 import type { HostToolSpec, JsonSchema } from '../engine/types';
 import { actionGrantCovers, actionScriptGrantable, webmcpGrantCovers } from '../session/grants';
@@ -332,8 +332,12 @@ async function approve(
 
 const OBSERVATION_MAX_CHARS = 4_000;
 
-/** A bounded delta snapshot (spec §9.1), or undefined when the page can't be read now. */
-async function observe(ctx: ToolContext): Promise<string | undefined> {
+/**
+ * A bounded delta snapshot (spec §9.1), or undefined when the page can't be read now. Not while the run is paused or
+ * fenced off: like every other read, it waits on the fence (spec §8.3, §10), and the host skips it rather than wait.
+ */
+async function observe(ctx: ToolContext, signal: AbortSignal): Promise<string | undefined> {
+  if (held(ctx.target, signal)) return undefined;
   try {
     return (await inspectPage(ctx.target, ctx.refs, { mode: 'delta', maxChars: OBSERVATION_MAX_CHARS })).text;
   } catch {
@@ -349,7 +353,7 @@ const OBSERVED_HINT = 'data.observation is the page now (changes since your last
  */
 async function withObservation(ctx: ToolContext, out: ToolOutcome, signal: AbortSignal): Promise<ToolOutcome> {
   if ((out.status !== 'success' && out.status !== 'uncertain') || signal.aborted || !ctx.target.attached) return out;
-  const seen = await observe(ctx);
+  const seen = await observe(ctx, signal);
   if (seen === undefined) return out;
   const hint = out.status === 'uncertain' && out.hint ? `${OBSERVED_HINT} ${out.hint}` : OBSERVED_HINT;
   return { ...out, data: { ...(out.data as object | undefined), observation: seen }, hint };
@@ -463,7 +467,7 @@ async function runScriptTool(ctx: ToolContext, i: Input, signal: AbortSignal): P
     // A43, spec §3.5: after an approved action the host observes the page again; the model gets it with the result.
     const ran = out.status === 'success' || out.status === 'uncertain';
     // Not while a dialog the script opened blocks the page: the snapshot would only wait it out.
-    const seen = ran && !run?.observed.dialog && !signal.aborted && ctx.target.attached ? await observe(ctx) : undefined;
+    const seen = ran && !run?.observed.dialog && !signal.aborted && ctx.target.attached ? await observe(ctx, signal) : undefined;
     if (seen !== undefined) out = { ...out, data: { ...(out.data as object | undefined), observation: seen }, hint: 'data.observation is the page after the script; verify the result there.' };
     else if (run) out = { ...out, hint: out.hint ?? RE_OBSERVE }; // any outcome of a script that reached the runner
     if (!undeclared) return out;

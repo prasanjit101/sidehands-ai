@@ -107,8 +107,8 @@ Spec §9.2 step 5. Every `act()` tool except `scroll` (extraction loops scroll o
 snapshot, taken by the host after the action settled. A new document has no earlier snapshot, so it shows the top of
 the new page with fresh refs and the truncation footer. The hint points at the observation (an `uncertain` outcome
 keeps its own hint after it). Nothing is observed after an outcome that did not happen (`stale_reference`, `rejected`,
-…) or that pauses for the user, after Stop, or on a detached tab; a page that can't be read returns the outcome
-unchanged. The observation becomes the registry's last snapshot, so the model's next delta is relative to it.
+…) or that pauses for the user, after Stop, while the run is paused or fenced off (`held()`: like every other read,
+spec §8.3, §10; security review), or on a detached tab; a page that can't be read returns the outcome unchanged. The observation becomes the registry's last snapshot, so the model's next delta is relative to it.
 
 ### run_script
 
