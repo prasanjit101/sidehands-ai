@@ -1,6 +1,6 @@
 # Project status
 
-Updated 2026-11-08. `spec.md` §17 has the phase plan. `docs/implementation/acceptance-matrix.md` has the detailed test
+Updated 2026-11-10. `spec.md` §17 has the phase plan. `docs/implementation/acceptance-matrix.md` has the detailed test
 evidence.
 
 ## Done
@@ -41,6 +41,17 @@ evidence.
   tests 655 of 655; type check clean; build clean. **Verified on real hardware (2026-11-08):** a key saved with Remember
   enrolled a passkey, survived a browser restart as `locked`, and unlocked with the passkey. The platform authenticator
   used and its PRF support were not recorded, and the Linux and no-PRF fallback paths are still unchecked.
+- **Tools and navigation review (2026-11-10)**, commits `41c1610`…`e0f3371`:
+  - Actions return the page after them (`data.observation`, a bounded delta), so the model needs no `inspect_page`
+    request per step. A click or Enter that loads another page waits for it first. This also covers V3.
+  - Snapshot links show their destination (`→ /path`, secrets redacted); `navigate` accepts a path on the current site.
+  - Tool outcomes are capped host-side; `extract` text is cut on the host; back/forward are no longer journaled as safe
+    to repeat.
+  - V2: a guarded page nobody interacted with is left without a pause (Chrome shows no prompt there; probed).
+  - F1: `wait_for` text and whole-page `extract` read same- and cross-origin iframes. F2: file choosers in cross-origin
+    iframes are intercepted. F3: regions without a native scroll range get a mouse wheel.
+  - Five e2e tests left behind by the sidebar redesign and the libfx 0.0.16 upgrade were fixed (J2, J4, J8, J24, P12).
+  - Unit tests 786 of 786; type check clean; e2e 57 passed, 0 failed (new: J16b, J18b, J20b, J22b).
 
 ## Waiting on you
 
@@ -49,13 +60,13 @@ evidence.
 
    | # | Item | Size | Pick |
    | --- | --- | --- | --- |
-   | F1 | Waiting for text and whole-page reading also look inside iframes | M | ✅ |
-   | F2 | File pickers inside iframes are intercepted, so they don't take focus | S | ✅ |
-   | F3 | Wheel scrolling for lists and maps that ignore normal scrolling | S | ✅ |
+   | F1 | Waiting for text and whole-page reading also look inside iframes | M | done |
+   | F2 | File pickers inside iframes are intercepted, so they don't take focus | S | done |
+   | F3 | Wheel scrolling for lists and maps that ignore normal scrolling | S | done |
    | F4 | Clicking controls in a cross-origin iframe nested inside another | M | skip (rare) |
    | V1 | "Proceed here" button on the leave-page pause; the tab may come to the front | M | ✅ needs your OK |
-   | V2 | Don't pause on the leave-page warning when Chrome wouldn't show it | S | ✅ |
-   | V3 | Report what a click changed on the page (menu opened, error shown) | M | ✅ |
+   | V2 | Don't pause on the leave-page warning when Chrome wouldn't show it | S | done |
+   | V3 | Report what a click changed on the page (menu opened, error shown) | M | done (`data.observation`) |
    | V4 | Record form submits sent in the background, so recovery knows if one went out | M | ✅ |
 
 3. **Manual checks**: the 16 in `docs/implementation/acceptance-matrix.md`, deferred by you to later. You run them by
