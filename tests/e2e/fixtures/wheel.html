@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Wheel fixture</title>
+<style>
+  #grid { height: 300px; overflow: hidden; border: 1px solid #888; }
+  #rows div { height: 30px; }
+</style>
+</head>
+<body>
+<h1>Wheel-only grid</h1>
+<!-- No native scroll range: the grid moves its rows in its own wheel handler, as virtualized grids and canvases do. -->
+<div id="grid" role="grid" aria-label="Rows"><div id="rows"></div></div>
+<p>Offset: <output id="offset">0</output></p>
+<script>
+  const grid = document.getElementById('grid');
+  const rows = document.getElementById('rows');
+  const out = document.getElementById('offset');
+  for (let i = 1; i <= 100; i++) {
+    const r = document.createElement('div');
+    r.setAttribute('role', 'row');
+    r.textContent = 'Row ' + i;
+    rows.appendChild(r);
+  }
+  let y = 0;
+  grid.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    y = Math.max(0, y + e.deltaY);
+    rows.style.transform = `translateY(${-y}px)`;
+    out.textContent = String(Math.round(y));
+  }, { passive: false });
+</script>
+</body>
+</html>

@@ -160,6 +160,7 @@ const byValue = (v: unknown) => (v === undefined ? undefined : JSON.parse(JSON.s
 function pageTab(doc: FakeDoc, nodes: Record<number, El>) {
   const objects = new Map<string, unknown>();
   const mouse: string[] = [];
+  const wheels: { x: number; y: number; deltaX: number; deltaY: number }[] = [];
   let focused: El | null = null;
   const handle = (v: unknown) => {
     const id = `o${objects.size + 1}`;
@@ -198,6 +199,7 @@ function pageTab(doc: FakeDoc, nodes: Record<number, El>) {
           return {};
         case 'Input.dispatchMouseEvent':
           mouse.push(p.type);
+          if (p.type === 'mouseWheel') wheels.push({ x: p.x, y: p.y, deltaX: p.deltaX, deltaY: p.deltaY });
           return {};
         case 'DOM.getContentQuads':
           return { quads: [[100, 100, 200, 100, 200, 140, 100, 140]] };
@@ -217,7 +219,7 @@ function pageTab(doc: FakeDoc, nodes: Record<number, El>) {
   const refs = new RefRegistry();
   refs.sync(1);
   const ref = (backendNodeId: number, role: string, name: string) => refs.assign({ backendNodeId, frameId: 'MAIN', epoch: 1, snapshotId: 's1', role, name });
-  return { t, refs, ref, mouse };
+  return { t, refs, ref, mouse, wheels };
 }
 const live = () => new AbortController().signal;
 
@@ -344,13 +346,46 @@ describe('scroll without a ref', () => {
     const out = await scroll(tab.t, tab.refs, { direction: 'down' }, live());
     expect(out).toMatchObject({ status: 'success', summary: 'Scrolled main#feed down by 560px', data: { moved: true, atEnd: false } });
     expect(feed.scrollTop).toBe(560);
+    expect(tab.mouse).toEqual([]); // it scrolls natively: no wheel
   });
 
-  test('does not claim the end of the content when nothing can scroll', async () => {
+  // status.md F3: lists, grids, and canvases that scroll in their own wheel handler have no native scroll range, so
+  // scrollBy does nothing there. The host then sends one mouse wheel over the target, and claims nothing it can't see.
+  test('a page that cannot scroll natively gets one mouse wheel at the viewport center, and no claim about its end', async () => {
     const tab = pageTab(app('visible').doc, {});
     const out = await scroll(tab.t, tab.refs, { direction: 'down' }, live());
+    expect(tab.wheels).toEqual([{ x: 640, y: 400, deltaX: 0, deltaY: 640 }]);
+    expect(out).toMatchObject({ status: 'success', summary: expect.stringContaining('mouse wheel'), data: { scrollable: false, wheel: true } });
     expect(out.summary).not.toContain('already at the end');
-    expect(out.data).toMatchObject({ moved: false, scrollable: false });
     expect(out.data).not.toHaveProperty('atEnd');
+    expect(out.data).not.toHaveProperty('moved'); // a wheel handler's effect is not measurable here
+  });
+
+  test('a region given by ref that cannot scroll natively gets the wheel over its own center', async () => {
+    const grid = new El('DIV', { id: 'grid' });
+    Object.assign(grid, { style: { overflowX: 'hidden', overflowY: 'hidden' } });
+    const doc = new FakeDoc(grid);
+    Object.assign(doc.documentElement, { scrollHeight: 800, clientHeight: 800 });
+    doc.hit = grid;
+    const tab = pageTab(doc, { 9: grid });
+    const out = await scroll(tab.t, tab.refs, { ref: tab.ref(9, 'grid', 'Rows'), direction: 'up', amount: 300 }, live());
+    expect(tab.wheels).toEqual([{ x: 150, y: 120, deltaX: 0, deltaY: -300 }]);
+    expect(out).toMatchObject({ status: 'success', data: { wheel: true } });
+  });
+
+  // A region that clips overflowing content (overflow hidden) only moves for a user through its own wheel handler.
+  // Scrolling the page around it instead would miss what the model asked for (regression, J18b).
+  test('a ref that clips its content gets the wheel even when the page around it scrolls', async () => {
+    const grid = new El('DIV', { id: 'grid' });
+    Object.assign(grid, { scrollHeight: 3_000, clientHeight: 300, style: { overflowX: 'hidden', overflowY: 'hidden' } });
+    const doc = new FakeDoc(grid);
+    Object.assign(doc.documentElement, { scrollHeight: 2_000, clientHeight: 800 }); // the page itself scrolls
+    doc.hit = grid;
+    const tab = pageTab(doc, { 9: grid });
+    const out = await scroll(tab.t, tab.refs, { ref: tab.ref(9, 'grid', 'Rows'), direction: 'down' }, live());
+    expect(tab.wheels).toEqual([{ x: 150, y: 120, deltaX: 0, deltaY: 240 }]); // 80% of the grid's own height
+    expect(out).toMatchObject({ status: 'success', data: { wheel: true, container: 'div#grid' } });
+    expect(doc.documentElement.scrollTop).toBe(0);
+    expect(grid.scrollTop).toBe(0);
   });
 });

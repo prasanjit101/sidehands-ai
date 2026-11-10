@@ -1079,6 +1079,15 @@ const SCROLL_FN = `function (dir, amount) {
   var up = function (e) { return e.parentElement || (e.getRootNode && e.getRootNode().host) || null; };
   var range = function (e) { return vertical ? e.scrollHeight - e.clientHeight : e.scrollWidth - e.clientWidth; };
   var el = this.nodeType === 9 ? root : (this.nodeType === 1 ? this : this.parentElement);
+  var nameOf = function (e) { return e === root ? 'the page' : e.nodeName.toLowerCase() + (e.id ? '#' + e.id : ''); };
+  // A region that clips overflowing content (overflow hidden/clip) moves for a user only through its own wheel handler:
+  // report it as not scrollable, so the host sends that wheel, rather than scroll the page around it (status.md F3).
+  if (el && el !== root && this.nodeType !== 9) {
+    var own = win.getComputedStyle(el), clip = vertical ? own.overflowY : own.overflowX;
+    if (/^(hidden|clip)$/.test(clip) && range(el) > 0) {
+      return { before: 0, after: 0, max: 0, container: nameOf(el), scrollable: false, size: Math.round(vertical ? el.clientHeight : el.clientWidth) };
+    }
+  }
   while (el && !can(el)) el = up(el);
   if (!el) el = root;
   // Many apps keep html/body fixed and scroll an inner region: use the scroller under the viewport center.
@@ -1096,8 +1105,8 @@ const SCROLL_FN = `function (dir, amount) {
   el.scrollBy({ left: vertical ? 0 : delta, top: vertical ? delta : 0, behavior: 'instant' });
   var after = pos();
   var max = range(el);
-  var name = isRoot ? 'the page' : el.nodeName.toLowerCase() + (el.id ? '#' + el.id : '');
-  return { before: Math.round(before), after: Math.round(after), max: Math.max(0, Math.round(max)), container: name, scrollable: max > 0 };
+  var name = nameOf(el);
+  return { before: Math.round(before), after: Math.round(after), max: Math.max(0, Math.round(max)), container: name, scrollable: max > 0, size: Math.round(size) };
 }`;
 
 interface ScrollResult {
@@ -1107,6 +1116,8 @@ interface ScrollResult {
   container: string;
   /** False when the container has no scroll range on that axis: "did not move" then says nothing about the content's end. */
   scrollable: boolean;
+  /** The container's extent on that axis (the viewport for the page): the default distance is 80% of it. */
+  size: number;
 }
 
 export async function scroll(
@@ -1140,14 +1151,40 @@ export async function scroll(
       data: { ...r, container, moved: moved !== 0, atEnd: r.after >= r.max, atStart: r.after <= 0 },
     };
   };
+  // status.md F3: lists, grids, and canvases that scroll in their own wheel handler have no native scroll range, so
+  // scrollBy does nothing there. One mouse wheel over the target instead; its effect is not measurable from here.
+  const wheel = async (r: ScrollResult, at: { x: number; y: number }, where: string): Promise<ToolOutcome> => {
+    if (held(t, signal)) return cancelled();
+    const vertical = i.direction === 'up' || i.direction === 'down';
+    const px = Math.max(1, Math.round(amount ?? r.size * 0.8));
+    const delta = (i.direction === 'up' || i.direction === 'left' ? -1 : 1) * px;
+    await input(t.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: at.x, y: at.y, deltaX: vertical ? 0 : delta, deltaY: vertical ? delta : 0, pointerType: 'mouse' }));
+    await sleep(SETTLE_MS);
+    return {
+      status: 'success',
+      summary: `${where} has no native scroll range, so a mouse wheel ${i.direction} (${px}px) was sent over it`,
+      evidence: 'a wheel handler on the page may scroll, zoom, or ignore it; the effect is not measured here',
+      hint: 'Call inspect_page (mode "delta") to see what changed.',
+      data: { ...r, container: defang(String(r.container)), wheel: true },
+    };
+  };
   if (i.ref) {
-    return withRef(t, refs, i.ref, signal, 'Scroll', async (el, objectId) => outcome(await call<ScrollResult>(t, objectId, SCROLL_FN, [i.direction, amount], el.sessionId)));
+    return withRef(t, refs, i.ref, signal, 'Scroll', async (el, objectId) => {
+      const r = await call<ScrollResult>(t, objectId, SCROLL_FN, [i.direction, amount], el.sessionId);
+      if (r?.scrollable !== false) return outcome(r);
+      const p = await pointerAt(t, el, objectId, false);
+      return 'error' in p ? outcome(r) : wheel(r, p, describe(el));
+    });
   }
   if (held(t, signal)) return cancelled();
   try {
     const r = await ask(t, 'Runtime.evaluate', { expression: `(${SCROLL_FN}).call(document, ${JSON.stringify(i.direction)}, ${JSON.stringify(amount)})`, returnByValue: true });
     if (r?.exceptionDetails || !r?.result?.value) return { status: 'error', summary: 'Scroll failed in the page' };
-    return outcome(r.result.value as ScrollResult);
+    const res = r.result.value as ScrollResult;
+    if (res.scrollable) return outcome(res);
+    const vp = (await ask(t, 'Page.getLayoutMetrics', {}))?.cssLayoutViewport ?? {};
+    const [w, h] = [Number(vp.clientWidth), Number(vp.clientHeight)];
+    return w > 0 && h > 0 ? wheel(res, { x: w / 2, y: h / 2 }, 'The page') : outcome(res);
   } catch (e) {
     return failure(t, e, 'Scroll');
   }

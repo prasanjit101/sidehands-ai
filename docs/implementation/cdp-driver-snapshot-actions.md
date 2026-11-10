@@ -511,10 +511,16 @@ sent (see "Wiring" above).
   scrolling `<main>`.
 - **Amount:** the default is 80 % of the container's viewport. `amount` must be greater than 0 and is capped at
   20,000 px.
-- **Result:** `data: {before, after, max, container, scrollable, moved, atStart, atEnd}`.
+- **Result:** `data: {before, after, max, container, scrollable, size, moved, atStart, atEnd}`.
   - Not moving while `scrollable` is "already at the end/start" (`success`).
-  - When nothing on that axis can scroll, the result is `success` with `scrollable:false`, no `atEnd`/`atStart`, and
-    a hint to pass the scrolling region's ref. It never claims the end of the content.
+  - **Wheel fallback** (status.md F3, J18b). When the target has no native scroll range, one
+    `Input.dispatchMouseEvent` `mouseWheel` goes over it (the ref's visible center from the click geometry, or the
+    viewport center), with the same distance, then a 250 ms settle. That covers grids, maps, and canvases that move in
+    their own wheel handler. A ref that clips overflowing content (`overflow: hidden|clip` on that axis) counts as such
+    a region even when the page around it scrolls: a user could only move it with the wheel. The result is `success`
+    with `data.wheel: true`, `scrollable:false`, no `moved`/`atEnd`/`atStart` (a wheel handler may scroll, zoom, or
+    ignore it), and a hint to check with `inspect_page`. A ref whose geometry can't be read gets the old "Nothing
+    scrolled" result with a hint to pass the scrolling region's ref. It never claims the end of the content.
 
 ### `wait_for` (spec §9.3)
 
@@ -640,7 +646,6 @@ check whether leaving this page would show a leave-page prompt…".
 | New-tab check: frames named in other documents of the tab count as new tabs; `window.open` from a click handler is only detected afterwards (`needs_attention`, and the driver's `popup` signal for one that comes later), by which time Chrome has made the new tab active. The run pauses, but the foreground is already lost (spec §3.2 residual) | Search the whole frame tree for named targets; nothing can stop a page's own `window.open` without blocking popups for the user |
 | Reload refuses every `form_submit` entry, including GET forms (`NavigationEntry` has no method field) | `navigate` to the current URL instead |
 | Scroll's inner-region fallback only finds the scroller under the viewport center | The model passes the region's ref |
-| `scrollBy` doesn't drive wheel-only virtualized lists | Fall back to `Input.dispatchMouseEvent` `mouseWheel` |
 | `select_option` on `<select multiple>` adds to the selection without clearing | Add a `clear` flag if needed |
 | `inspectPage` has no `AbortSignal` (contract); Stop waits at most for its bounded calls (AX tree 10 s) | Add an optional signal to the contract |
 | A `resolveNode` that answers after its timeout inside `resolveRef` leaves one unreleased remote object until navigation | Use object groups and `Runtime.releaseObjectGroup` |

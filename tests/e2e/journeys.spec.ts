@@ -1613,6 +1613,31 @@ test('J18 hover, back, forward and reload act on background A only (A50)', async
   ]);
 });
 
+// J18b — status.md F3: a region with no native scroll range (it scrolls in its own wheel handler) gets one mouse wheel
+// on background A, and B stays the active tab.
+test('J18b a wheel-only grid on background A scrolls through a mouse wheel; B stays in front (A50)', async ({ ext }) => {
+  const a = await tab(ext, 'wheel.html');
+  const sb = track(await sidebarFor(ext, a.tabId));
+  await ensureReady(sb);
+  const seen: ReturnType<typeof lastOutcome>[] = [];
+  stub!.script(
+    callTool('inspect_page', {}),
+    async (req) => {
+      await expect.poll(() => activeTabId(ext), { timeout: 20_000 }).not.toBe(a.tabId);
+      return callTool('scroll', { ref: ref(req, /grid "Rows"/), direction: 'down', amount: 300 });
+    },
+    (req) => (seen.push(lastOutcome(req)), callTool('finish', { status: 'success', summary: 'Scrolled the grid.', evidence: 'Offset 300.' })),
+    done(),
+  );
+  await startTask(sb, 'Scroll the grid down.');
+  const b = track(await userTab(ext));
+  await expect(statusOf(sb)).toHaveText(/Completed/, { timeout: 20_000 });
+  stub!.rethrow();
+  expect(seen[0]).toMatchObject({ status: 'success', data: { wheel: true, scrollable: false } });
+  expect(await activeTabId(ext)).toBe(b.tabId);
+  await expect(a.page.locator('#offset')).toHaveText('300');
+});
+
 // J19 — A13: capture_page on background A reaches the model as an image of A (solid red), never of B (solid blue).
 test('J19 capture_page on background A sends A’s pixels to the model, never B’s (A13)', async ({ ext }) => {
   const a = await tab(ext, 'capture.html');

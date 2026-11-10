@@ -784,7 +784,7 @@ export function buildHostTools(ctx: ToolContext, startTools: PageToolRecord[]): 
     },
     {
       name: 'scroll',
-      description: 'Scroll the page, or the scrolling region given by ref, by a bounded distance (default: most of one screen). Reports whether it moved and whether the end was reached.',
+      description: 'Scroll the page, or the scrolling region given by ref, by a bounded distance (default: most of one screen). Reports whether it moved and whether the end was reached. A region with no native scroll range (a grid or canvas that scrolls in its own handler) gets a mouse wheel instead; check its effect with inspect_page.',
       inputSchema: obj(
         { ref: REF, direction: { type: 'string', enum: ['up', 'down', 'left', 'right'] }, amount: { type: 'number', minimum: 1, maximum: 20_000, description: 'Pixels.' } },
         ['direction'],
