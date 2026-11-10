@@ -177,7 +177,7 @@ Guidance only; enforcement stays in code (spec §13). The prompt is about 7.2 Ki
 
 | Ceiling | Upgrade path |
 | --- | --- |
-| The check finds listener presence, not "will prompt". A handler that never calls `preventDefault` still pauses, and so does navigate/history on a page without sticky activation. A click or key grants activation itself | For navigate/history only, also require `navigator.userActivation.hasBeenActive` |
+| The check finds listener presence, not "will prompt". A handler that never calls `preventDefault` still pauses. A page without sticky activation no longer does for dispatches without a gesture of their own (done: `hasBeenActive` in an isolated world, J20b) | — |
 | A dirty-form guard pauses every top-level submit or link click, even when the page clears the guard in its submit handler, saves with `fetch` + `preventDefault`, or routes the link with pushState. On those sites the "fill and submit" journey ends in a `manual_step` | A "proceed here (the tab may come to the front)" response on the card (spec §3.5: explicit user action), plus a bypass flag on the actions that re-dispatches without the check |
 | Only the top-level `window` is checked. An iframe's own guard is missed, also for `frame`-scoped navigations | Check the navigating frame's main world |
 | Navigation from arbitrary handlers (`javascript:` links, router code, `select` change) isn't predicted, nor is Enter without a ref while focus is inside an iframe | Check before every click/key on a guarded page (more pauses) |
@@ -215,8 +215,9 @@ dispatch through; the modules' last check, `held(t, signal)`, now stops it (tool
   tab. Do they open tabs that take focus? The code refuses all three either way.
 - **Iframe navigation.** Confirm that a link inside a same-origin iframe and one inside an OOPIF navigate only the
   frame, with no top-level prompt. Check whether an iframe's own guard also activates the tab.
-- **Sticky activation.** Does `Input.insertText`, which `fill` uses, grant sticky activation? It decides whether the
-  `hasBeenActive` upgrade helps after fill-only flows.
+- **Sticky activation.** Answered (Chromium 158 probe): `Input.insertText`, CDP clicks, and CDP key presses all grant
+  sticky activation, and Chrome showed the prompt exactly when `hasBeenActive` was true (also after a same-origin
+  navigation from an activated page). So after a fill the guard still pauses, as it must.
 
 ## Tests
 

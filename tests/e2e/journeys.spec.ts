@@ -1691,6 +1691,31 @@ test('J20 navigating away from a guarded page pauses for the user instead of bri
   expect((await journal(ext, session.sessionId)).map((x) => [x.tool, x.status])).toEqual([['navigate', 'cancelled']]);
 });
 
+// J20b — status.md V2 (probed on Chromium 158): Chrome shows a leave-page prompt only on a page with sticky user
+// activation. A guarded page nobody interacted with is left by navigate without a pause and without bringing A forward.
+test('J20b a guarded page that was never interacted with is left without a pause or a focus change (A14 A17)', async ({ ext }) => {
+  const a = await tab(ext, 'dialogs.html?guard'); // armed on load, no gesture; nothing in this test touches A's page
+  const sb = track(await sidebarFor(ext, a.tabId));
+  await ensureReady(sb);
+  const seen: ReturnType<typeof lastOutcome>[] = [];
+  stub!.script(
+    async () => {
+      await expect.poll(() => activeTabId(ext), { timeout: 20_000 }).not.toBe(a.tabId);
+      return callTool('navigate', { url: fixtureUrl('form.html') });
+    },
+    (req) => (seen.push(lastOutcome(req)), callTool('finish', { status: 'success', summary: 'On the contact form.', evidence: 'form.html' })),
+    done(),
+  );
+  await startTask(sb, 'Go to the contact form.');
+  const b = track(await userTab(ext));
+  await expect(statusOf(sb)).toHaveText(/Completed/, { timeout: 20_000 });
+  stub!.rethrow();
+  expect(seen[0]).toMatchObject({ status: 'success' });
+  expect(a.page.url()).toContain('form.html');
+  expect(await activeTabId(ext)).toBe(b.tabId);
+  expect(await activations(ext)).not.toContain(a.tabId);
+});
+
 // J21 — A17: a prompt() on background A is answered with the user's text from the sidebar card.
 test('J21 a prompt dialog on background A is answered with text from the sidebar (A17)', async ({ ext }) => {
   const a = await tab(ext, 'dialogs.html');

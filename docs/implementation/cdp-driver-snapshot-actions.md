@@ -566,7 +566,13 @@ navigation is dispatched and a real prompt is answered on the `dialog` card the 
    context of the main frame. An isolated-world `window` handle lists none of the page's listeners (P8).
 2. In parallel: `DOMDebugger.getEventListeners({objectId})`, looking for type `beforeunload`, and
    `this.onbeforeunload != null` on the same handle.
-3. `Runtime.releaseObject` on the handle, always.
+3. Only when a guard is found and the dispatch brings no gesture of its own (navigate, history, action scripts, page
+   tools; not a click or key press, `leaveGuard(…, activates = true)`): the page's sticky user activation,
+   `navigator.userActivation.hasBeenActive`, read in an isolated world (`Page.createIsolatedWorld` + `Runtime.evaluate`
+   with its `contextId`, no user gesture), where the page cannot redefine it. Chrome shows the prompt only on an
+   activated page (Chromium 158 probe: never without a gesture or from script; always after a CDP click, key press, or
+   `insertText`), so a definite `false` lets the dispatch through (J20b). Unknown counts as activated.
+4. `Runtime.releaseObject` on the handle, always.
 
 The whole check is bounded by `timed()` (2 s) and the signal (Stop gives `cancelled`). A guard gives:
 
@@ -639,7 +645,7 @@ check whether leaving this page would show a leave-page prompt…".
 | `inspectPage` has no `AbortSignal` (contract); Stop waits at most for its bounded calls (AX tree 10 s) | Add an optional signal to the contract |
 | A `resolveNode` that answers after its timeout inside `resolveRef` leaves one unreleased remote object until navigation | Use object groups and `Runtime.releaseObjectGroup` |
 | Frame bounds and the WebMCP summary are not in the snapshot | The tools layer appends the WebMCP summary from `listPageTools()` |
-| Leave-page guard checks listener presence, not "will prompt". It still pauses for a handler that never calls `preventDefault`, and for a navigate/history on a page without sticky activation, where Chrome shows no prompt. A click or key grants activation itself | For navigate/history, also require `navigator.userActivation.hasBeenActive` |
+| Leave-page guard checks listener presence, not "will prompt": it still pauses for a handler that never calls `preventDefault`. (A page without sticky activation, where Chrome shows no prompt, is left by navigate, history, scripts, and page tools: `navigator.userActivation.hasBeenActive`, read in an isolated world; a click or key grants activation itself, so it always checks) | None planned |
 | Leave-page guard pauses every top-level submit or link click on a page with a dirty-form guard, even when the page clears the guard in its submit handler, saves through `fetch` with `preventDefault`, or routes the link with pushState. Chrome would show no prompt there | Add a "proceed here (the tab may come to the front)" response to the card (spec §3.5 allows an explicit user action) that re-dispatches with the check skipped |
 | Leave-page guard checks the top-level `window` only. An iframe's own guard is missed, including for `frame`-scoped navigations, which skip the check | Check the navigating frame's main world |
 | Navigation from arbitrary click/key handlers (`javascript:` links, router code, `select` change handlers) is not predicted, so it can still raise the prompt. So can Enter with focus inside an iframe when no ref is given (`activeElement` is the frame) | Check the guard before every click/key on a guarded page, at the cost of more pauses |

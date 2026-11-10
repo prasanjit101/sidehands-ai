@@ -23,6 +23,8 @@
   document.getElementById('prompt').addEventListener('click', () => {
     out.textContent = 'prompt:' + prompt('Your name?', 'default name');
   });
+  // ?guard arms the guard on load, with no user gesture: Chrome then shows no prompt when the page is left.
+  if (new URLSearchParams(location.search).has('guard')) window.onbeforeunload = (ev) => { ev.preventDefault(); ev.returnValue = ''; };
   document.getElementById('guard').addEventListener('change', (e) => {
     window.onbeforeunload = e.target.checked
       ? (ev) => { ev.preventDefault(); ev.returnValue = ''; }

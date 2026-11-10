@@ -394,6 +394,44 @@ describe('leave-page guard (regression, Phase 0 P8)', () => {
     expect(f.sent.find((s) => s.method === 'Runtime.releaseObject')?.params).toEqual({ objectId: 'window-1' });
   });
 
+  // Chrome shows a beforeunload prompt only on a page with sticky user activation (probed on Chromium 158: no gesture,
+  // or script without one, never prompts; a CDP click, key, or insertText does). A navigation from a guarded page that
+  // nobody interacted with therefore cannot bring the tab forward, and is sent (status.md V2).
+  const isolated = (active: unknown) => ({
+    'Page.createIsolatedWorld': () => ({ executionContextId: 77 }),
+    'Runtime.evaluate': (p: any) =>
+      p.contextId === 77 ? { result: { value: active } } : p.expression === 'window' ? { result: { type: 'object', objectId: 'window-1' } } : {},
+    'Page.navigate': () => ({ errorText: 'net::ERR_ABORTED' }),
+    'Page.navigateToHistoryEntry': () => Promise.reject(new Error('net::ERR_ABORTED')), // sent, then ends at once
+    'Page.getNavigationHistory': () => history,
+  });
+
+  test('navigate and history leave a guarded page that was never interacted with: Chrome shows no prompt there', async () => {
+    const f = fakeTab(isolated(false), guarded);
+    expect(await navigate(f.t, { url: 'https://shop.test/next' }, live())).not.toMatchObject({ status: 'needs_attention' });
+    await navigateHistory(f.t, { action: 'back' }, live());
+    expect(dispatched(f)).toEqual(['Page.navigate', 'Page.navigateToHistoryEntry']);
+    const read = f.sent.find((s) => s.params?.contextId === 77);
+    expect(read?.params).toMatchObject({ expression: 'navigator.userActivation.hasBeenActive', returnByValue: true });
+    expect(read?.params.userGesture).not.toBe(true); // reading it must not grant it
+  });
+
+  test('activation is read only where the page cannot fake it; unknown or true still pauses', async () => {
+    for (const handlers of [isolated(true), isolated('yes'), { ...isolated(false), 'Page.createIsolatedWorld': () => ({}) }]) {
+      const f = fakeTab(handlers, guarded);
+      expect(await navigate(f.t, { url: 'https://shop.test/next' }, live())).toMatchObject(paused);
+      expect(dispatched(f)).toEqual([]);
+      // Never the page's own world, where navigator.userActivation can be redefined.
+      expect(f.sent.filter((s) => s.method === 'Runtime.evaluate' && /userActivation/.test(s.params.expression) && s.params.contextId !== 77)).toEqual([]);
+    }
+  });
+
+  test("a leaving click on such a page still pauses: the click's own gesture lets the prompt show", async () => {
+    const f = fakeTab(isolated(false), { ...guarded, hit: { ok: true, navigates: true } });
+    expect(await click(f.t, f.refs, { ref: f.ref('link', 'Next page') }, live())).toMatchObject(paused);
+    expect(dispatched(f)).toEqual([]);
+  });
+
   test('a window.onbeforeunload property alone also counts as a guard', async () => {
     const f = fakeTab({}, { onbeforeunload: true });
     expect(await navigate(f.t, { url: 'https://shop.test/next' }, live())).toMatchObject(paused);

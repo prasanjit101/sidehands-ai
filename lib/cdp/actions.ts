@@ -349,9 +349,12 @@ function effects(t: CdpTarget, w: PageWatch): string {
 // guarded page is never left by the agent: the outcome asks for the user instead, and nothing is dispatched.
 // A tab the user is already looking at is not guarded (`inFront`): there is nothing to bring to the front, so leaving it
 // is dispatched and a real prompt is answered on the dialog card the driver raises from its own signal.
-// ponytail: listener presence, not "will prompt": a handler that never calls preventDefault, a page without sticky
-// activation (navigate/history only: our own click or key grants activation), or a dirty-form guard the page clears
-// in its submit handler or around a router (pushState) link still pauses. Upgrade: a "proceed here" response on the
+// Chrome shows the prompt only on a page with sticky user activation (probed on Chromium 158: no gesture, or script
+// without one, never prompts; a CDP click, key press, or insertText grants it). So a dispatch that brings no gesture of
+// its own (navigate, history, scripts, page tools) leaves a guarded page nobody interacted with; a click or key press
+// (`activates`) always checks, since it grants activation itself.
+// ponytail: listener presence, not "will prompt": a handler that never calls preventDefault, or a dirty-form guard the
+// page clears in its submit handler or around a router (pushState) link, still pauses. Upgrade: a "proceed here" response on the
 // card (spec §3.5: an explicit user action may bring the tab forward) that re-dispatches without this check.
 // ponytail: only the top-level window is checked; a guard inside an iframe is missed.
 // `checked: false`: the check itself failed, so whether a prompt would show is unknown (the card must not claim one).
@@ -365,7 +368,24 @@ const leaveGuardOutcome = (checked: boolean): ToolOutcome => ({
   hint: 'The run pauses for the user to do this step on the tab. When it resumes, call inspect_page and continue; do not ask again.',
 });
 
-async function hasLeaveGuard(t: CdpTarget): Promise<boolean> {
+/**
+ * The top document's sticky user activation, read in an isolated world, where the page cannot redefine
+ * navigator.userActivation; undefined when it can't be read that way. Reading it grants nothing (no userGesture).
+ * ponytail: a new isolated world per read (they go with the document); cache it per document epoch if reads get hot.
+ */
+async function stickyActivation(t: CdpTarget): Promise<boolean | undefined> {
+  try {
+    const world = await t.send('Page.createIsolatedWorld', { frameId: t.mainFrameId, worldName: 'gentic-activation' });
+    const contextId = world?.executionContextId;
+    if (typeof contextId !== 'number') return undefined;
+    const r = await t.send('Runtime.evaluate', { expression: 'navigator.userActivation.hasBeenActive', contextId, returnByValue: true, silent: true });
+    return typeof r?.result?.value === 'boolean' ? r.result.value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function hasLeaveGuard(t: CdpTarget, activates: boolean): Promise<boolean> {
   // The main world's default context: an isolated-world `window` handle lists none of the page's listeners (P8).
   const r = await t.send('Runtime.evaluate', { expression: 'window', returnByValue: false, silent: true });
   const objectId: string | undefined = r?.result?.objectId;
@@ -375,7 +395,9 @@ async function hasLeaveGuard(t: CdpTarget): Promise<boolean> {
       t.send('DOMDebugger.getEventListeners', { objectId }),
       t.send('Runtime.callFunctionOn', { objectId, functionDeclaration: 'function () { return this.onbeforeunload != null; }', returnByValue: true }),
     ]);
-    return (l?.listeners ?? []).some((x: { type?: string }) => x.type === 'beforeunload') || prop?.result?.value === true;
+    const guarded = (l?.listeners ?? []).some((x: { type?: string }) => x.type === 'beforeunload') || prop?.result?.value === true;
+    // Only a definite "never activated" lets a gesture-less dispatch through; unknown counts as activated.
+    return guarded && (activates || (await stickyActivation(t)) !== false);
   } finally {
     t.send('Runtime.releaseObject', { objectId }).catch(noop);
   }
@@ -388,12 +410,13 @@ async function hasLeaveGuard(t: CdpTarget): Promise<boolean> {
  * every caller that knows it leaves the top-level page (navigate/history, a link or submit click, Enter/Space that
  * follows or submits), since a page can make the check fail on purpose (security review; spec §3.2). Exported for the
  * other dispatchers that can leave the page (action scripts declaring navigate/submit; WebMCP calls fail open).
+ * `activates`: the dispatch is itself a user gesture (a click or key press), so the page's own activation is moot.
  */
-export async function leaveGuard(t: TabTarget, signal: AbortSignal, failClosed: boolean, what: string): Promise<ToolOutcome | undefined> {
+export async function leaveGuard(t: TabTarget, signal: AbortSignal, failClosed: boolean, what: string, activates = false): Promise<ToolOutcome | undefined> {
   try {
     // Only a hidden tab needs the user: showing the prompt there is what activates it (spec §3.2, Phase 0 P8).
     if (await timed(t.inFront(), CHECK_TIMEOUT_MS, signal)) return undefined;
-    return (await timed(hasLeaveGuard(t), CHECK_TIMEOUT_MS, signal)) ? leaveGuardOutcome(true) : undefined;
+    return (await timed(hasLeaveGuard(t, activates), CHECK_TIMEOUT_MS, signal)) ? leaveGuardOutcome(true) : undefined;
   } catch (e) {
     if (e instanceof Aborted || !t.attached) return failure(t, e, what);
     return failClosed ? leaveGuardOutcome(false) : undefined;
@@ -609,7 +632,7 @@ function mouse(t: CdpTarget, type: 'mouseMoved' | 'mousePressed' | 'mouseRelease
 async function pointerClick(t: TabTarget, el: ElementRef, p: Point, signal: AbortSignal, d: Sent): Promise<ToolOutcome> {
   if (signal.aborted) return cancelled();
   if (p.navigates) {
-    const guard = await leaveGuard(t, signal, true, 'Click');
+    const guard = await leaveGuard(t, signal, true, 'Click', true);
     if (guard) return guard;
   }
   if (held(t, signal)) return cancelled(); // a pause during the checks above (spec §10)
@@ -837,7 +860,7 @@ export async function pressKey(
     if (nav?.to === 'new') return keyNewTab(combo, nav);
   }
   if (nav?.to === 'top') {
-    const guard = await leaveGuard(t, signal, true, `Press ${combo}`);
+    const guard = await leaveGuard(t, signal, true, `Press ${combo}`, true);
     if (guard) return guard;
   }
   if (held(t, signal)) return cancelled(); // a pause during the checks above (spec §10)
