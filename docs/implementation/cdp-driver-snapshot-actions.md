@@ -194,8 +194,10 @@ bound to it would otherwise pass its epoch check on another document (spec §8.1
   the ceiling.
 - **File choosers** are intercepted (`Page.setInterceptFileChooserDialog`), so a script calling `input.click()` from
   a handler shows nothing and takes no foreground. `Page.fileChooserOpened` signals `{ type: 'file_chooser' }` once and
-  turns interception off for the rest of the attachment, so the user's own upload on the tab works; the next turn's
-  re-attach turns it on again. Main session only (`ponytail:`); a chooser from an OOPIF is not intercepted.
+  turns interception off for the rest of the attachment, on the main session and every OOPIF session, so the user's
+  own upload on the tab works; the next turn's re-attach turns it on again. Each OOPIF session gets interception at
+  its setup while it is still on (status.md F2, J16b): a chooser opened in a cross-origin frame belongs to that frame's
+  own session, out of the main session's reach.
 
 `userInitiated` is a heuristic (`ponytail:`). A navigation counts as agent- or page-caused in either case:
 

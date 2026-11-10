@@ -1541,6 +1541,39 @@ test('J16 a file chooser the page opens on background A pauses for the user and 
 
 // J17 — A21, spec §14: a Gateway refusal ends the run with the mapped message and a next step, not raw provider text; a
 // transient outage is retried and the run recovers. (A 429/5xx that lasts is cut off after the engine's 60 s retry
+// J16b — status.md F2: a chooser opened inside a cross-origin (out-of-process) iframe belongs to that frame's own
+// session. It is intercepted there too, so it pauses for the user and never takes the foreground (A02).
+test('J16b a file chooser opened in a cross-origin iframe on background A pauses for the user (A02)', async ({ ext }) => {
+  const a = await tab(ext, 'frames.html?child=upload.html');
+  const sb = track(await sidebarFor(ext, a.tabId));
+  await ensureReady(sb);
+  // The cross-origin frame's button: the first "Attach a file" after its iframe line.
+  const crossButton = (req: ModelRequest) => {
+    const text = snapshotText(req);
+    return refIn(text.slice(text.indexOf('iframe "Cross-origin frame"')), /button "Attach a file"/);
+  };
+  stub!.script(
+    callTool('inspect_page', { mode: 'interactive' }),
+    (req) => callTool('click', { ref: crossButton(req) }),
+    () => callTool('inspect_page', { mode: 'interactive' }), // a read: it waits for the user's answer
+    () => callTool('finish', { status: 'partial', summary: 'The upload needs you.', evidence: 'The frame asked for a file.' }),
+    done(),
+  );
+  await startTask(sb, 'Attach my CV in the embedded form.');
+  const b = track(await userTab(ext));
+  const c = card(sb);
+  await expect(c.getByRole('heading', { name: 'Your action is needed on the page' })).toBeVisible({ timeout: 20_000 });
+  await expect(c).toContainText('file to upload');
+  await expect(a.page.frameLocator('#cross').locator('#result')).toHaveText('chooser:requested');
+  await expect(a.page.frameLocator('#same').locator('#result')).toHaveText('');
+  expect(await activeTabId(ext)).toBe(b.tabId);
+  expect(await activations(ext)).not.toContain(a.tabId);
+  await goTo(sb);
+  await c.getByRole('button', { name: 'I’ve completed this step' }).click();
+  await expect(statusOf(sb)).toHaveText(/Completed/, { timeout: 20_000 });
+  stub!.rethrow();
+});
+
 // window: tests/unit/fx-engine.test.ts; a body that stalls mid-stream: tests/unit/gateway-fetch.test.ts.)
 test('J17 a rejected key fails with a clear message and next step; a transient outage is retried (A21)', async ({ ext }) => {
   const a = await tab(ext, 'form.html');

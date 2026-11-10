@@ -173,6 +173,23 @@ describe('file choosers (spec §3.2)', () => {
     expect(signals).toEqual([{ type: 'file_chooser' }]);
     expect(dbg.sent.filter((s) => s.method === 'Page.setInterceptFileChooserDialog').map((s) => s.params)).toEqual([{ enabled: true }, { enabled: false }]);
   });
+
+  // status.md F2: a chooser opened in a cross-origin iframe belongs to that frame's own session, where the main
+  // session's interception does not reach; it took the foreground. Interception ends everywhere once one opened.
+  test('are intercepted in cross-origin iframes too, and the first one ends interception on every session', async () => {
+    const intercepts = () => dbg.sent.filter((s) => s.method === 'Page.setInterceptFileChooserDialog').map((s) => [s.target.sessionId, s.params.enabled]);
+    const oopif = (sessionId: string, targetId: string) =>
+      dbg.emit({ tabId: TAB }, 'Target.attachedToTarget', { sessionId, targetInfo: { type: 'iframe', targetId }, waitingForDebugger: false });
+    await attach();
+    oopif('S1', 'F1');
+    await vi.waitFor(() => expect(intercepts()).toContainEqual(['S1', true]));
+    dbg.emit({ tabId: TAB, sessionId: 'S1' }, 'Page.fileChooserOpened', { frameId: 'F1', mode: 'selectSingle' });
+    expect(signals).toEqual([{ type: 'file_chooser' }]);
+    await vi.waitFor(() => expect(intercepts()).toEqual(expect.arrayContaining([[undefined, false], ['S1', false]])));
+    oopif('S2', 'F2'); // a frame that loads later: the user's own upload there must work
+    await new Promise((r) => setTimeout(r, 0));
+    expect(intercepts()).not.toContainEqual(['S2', true]);
+  });
 });
 
 describe('detach (A20, A49)', () => {

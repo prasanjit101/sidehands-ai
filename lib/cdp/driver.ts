@@ -53,6 +53,8 @@ async function attachOnce(tabId: number, onSignal: (s: TargetSignal) => void, di
   const ring: ConsoleEntry[] = [];
   let attached = false;
   let closed = false;
+  /** File choosers are intercepted, on the main session and every OOPIF session, until one opens (spec §3.2). */
+  let intercepting = false;
   let epoch = (lastEpoch.get(tabId) ?? -1) + 1;
   lastEpoch.set(tabId, epoch);
   let mainFrameId: string | null = null;
@@ -126,6 +128,8 @@ async function attachOnce(tabId: number, onSignal: (s: TargetSignal) => void, di
           ['Emulation.setFocusEmulationEnabled', { enabled: true }],
           ['Target.setAutoAttach', AUTO_ATTACH],
         ];
+        // A chooser opened in this frame belongs to its own session, out of the main session's reach (status.md F2).
+        if (intercepting) setup.push(['Page.setInterceptFileChooserDialog', { enabled: true }]);
         if (p.waitingForDebugger) setup.push(['Runtime.runIfWaitingForDebugger']);
         for (const [m, prm] of setup) send(m, prm, p.sessionId).catch(() => {});
         return;
@@ -152,7 +156,8 @@ async function attachOnce(tabId: number, onSignal: (s: TargetSignal) => void, di
       // rest of this attachment, or their own click on the task tab would be swallowed too.
       // ponytail: a second chooser in the same attachment is not intercepted; the next turn's re-attach restores it.
       case 'Page.fileChooserOpened':
-        send('Page.setInterceptFileChooserDialog', { enabled: false }, sid).catch(() => {});
+        intercepting = false;
+        for (const s of [undefined, ...sessions.keys()]) send('Page.setInterceptFileChooserDialog', { enabled: false }, s).catch(() => {});
         signal({ type: 'file_chooser' });
         return;
       case 'Log.entryAdded':
@@ -291,9 +296,12 @@ async function attachOnce(tabId: number, onSignal: (s: TargetSignal) => void, di
     attached = true;
     await Promise.all([send('Page.enable'), send('Runtime.enable'), send('DOM.enable'), send('Log.enable')]);
     await send('Page.setLifecycleEventsEnabled', { enabled: true });
-    // A file chooser would take the foreground from the user's tab (spec §3.2): intercept it and report it instead.
-    // ponytail: the tab's main session only; a chooser opened from an OOPIF is not intercepted.
-    await send('Page.setInterceptFileChooserDialog', { enabled: true }).catch((e) => diag('cdp.file_chooser_unavailable', { error: String(e).slice(0, 200) }));
+    // A file chooser would take the foreground from the user's tab (spec §3.2): intercept it and report it instead, here
+    // and in each OOPIF session as it attaches.
+    await send('Page.setInterceptFileChooserDialog', { enabled: true }).then(
+      () => void (intercepting = true),
+      (e) => diag('cdp.file_chooser_unavailable', { error: String(e).slice(0, 200) }),
+    );
     // Focus-dependent widgets behave as if focused without focusing the window (spec §9.4).
     await send('Emulation.setFocusEmulationEnabled', { enabled: true });
     // ponytail: unfreezes once at attach; re-assert before actions if Phase 0 shows tabs freeze mid-run.
