@@ -1804,6 +1804,37 @@ test('J21 a prompt dialog on background A is answered with text from the sidebar
 });
 
 // J22 — spec §9.6.1 (regression), flag off: a declarative WebMCP form shows its tool name and description in the
+// J22b — status.md F1: text inside iframes counts. wait_for sees text appear in a cross-origin (out-of-process) frame,
+// and a whole-page extract includes the same-origin and the cross-origin frame's text.
+test('J22b wait_for and a whole-page extract read text inside same- and cross-origin iframes', async ({ ext }) => {
+  const a = await tab(ext, 'frames.html');
+  const sb = track(await sidebarFor(ext, a.tabId));
+  await ensureReady(sb);
+  const seen: ReturnType<typeof lastOutcome>[] = [];
+  const crossButton = (req: ModelRequest) => {
+    const text = snapshotText(req);
+    return refIn(text.slice(text.indexOf('iframe "Cross-origin frame"')), /button "Frame button"/);
+  };
+  stub!.script(
+    callTool('inspect_page', { mode: 'interactive' }),
+    (req) => callTool('click', { ref: crossButton(req) }),
+    (req) => (seen.push(lastOutcome(req)), callTool('wait_for', { text: 'clicked:', timeoutMs: 5_000 })),
+    (req) => (seen.push(lastOutcome(req)), callTool('extract', {})),
+    (req) => (seen.push(lastOutcome(req)), callTool('finish', { status: 'success', summary: 'Read the frames.', evidence: 'clicked:' })),
+    done(),
+  );
+  await startTask(sb, 'Press the button in the embedded frame and read the page.');
+  await expect(statusOf(sb)).toHaveText(/Completed/, { timeout: 20_000 });
+  stub!.rethrow();
+  expect(seen[0]).toMatchObject({ status: 'success' });
+  expect(seen[1]).toMatchObject({ status: 'success', summary: expect.stringContaining('clicked:') });
+  const text = String(seen[2]?.data?.text ?? '');
+  expect(text).toContain('Frames'); // the top document
+  expect(text).toContain(`Frame content from ${new URL(fixtureUrl('x')).origin}`); // same-origin frame
+  expect(text).toContain(`Frame content from ${new URL(fixtureUrl('x', true)).origin}`); // cross-origin frame
+  expect(text).toContain('clicked:');
+});
+
 // snapshot, the only place the agent can see them when WebMCP is unavailable.
 test('J22 a declarative WebMCP form is annotated in the page snapshot (spec §9.6.1)', async ({ ext }) => {
   test.skip(ext.webmcp, 'runs with the WebMCP flag off');

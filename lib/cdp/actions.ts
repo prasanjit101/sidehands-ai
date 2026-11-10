@@ -4,7 +4,8 @@
 
 import { LIMITS } from '../shared/limits';
 import type { ToolOutcome } from '../shared/types';
-import { Aborted, defang, PAGE_CALL_TIMEOUT_MS, PAGE_IS_SECRET, PageTimeout, resolveRef, timed, type ElementRef, type RefRegistry } from './snapshot';
+import { frameSessionIds } from './driver';
+import { Aborted, defang, DOCUMENT_TEXT_FN, PAGE_CALL_TIMEOUT_MS, PAGE_IS_SECRET, PageTimeout, resolveRef, timed, type ElementRef, type RefRegistry } from './snapshot';
 import { held, type CdpTarget, type TabTarget } from './target';
 
 type Modifier = 'Alt' | 'Control' | 'Meta' | 'Shift';
@@ -1199,11 +1200,14 @@ const VISIBLE_FN = `function () {
     (typeof el.checkVisibility !== 'function' || el.checkVisibility({ visibilityProperty: true }));
 }`;
 
+// The document and its same-origin frames; each out-of-process frame answers through its own session (status.md F1).
 const textCheckExpr = (want: string | null, gone: string | null) => `(function (want, gone) {
-  var b = document.body ? document.body.innerText : '';
+  var b = (${DOCUMENT_TEXT_FN})(window, 0);
   b = b.replace(/\\s+/g, ' ').toLowerCase();
   return { has: want === null || b.indexOf(want) !== -1, gone: gone === null || b.indexOf(gone) === -1 };
 })(${JSON.stringify(want)}, ${JSON.stringify(gone)})`;
+
+const OOPIFS_CHECKED = 10;
 
 const normText = (s: unknown) => (typeof s === 'string' && s.trim() ? s.replace(/\s+/g, ' ').trim().toLowerCase() : null);
 
@@ -1259,13 +1263,18 @@ export async function waitFor(
       const misses: string[] = [];
       if (urlPart !== null && !t.url.includes(urlPart)) misses.push(`the URL is ${defang(t.url)}`);
       if (want !== null || gone !== null) {
-        const r = await probe(t.send('Runtime.evaluate', { expression: textCheckExpr(want, gone), returnByValue: true }).catch(() => null));
+        const expression = textCheckExpr(want, gone);
+        const [r, ...inFrames] = await Promise.all(
+          [undefined, ...frameSessionIds(t).slice(0, OOPIFS_CHECKED)].map((sid) => probe(t.send('Runtime.evaluate', { expression, returnByValue: true }, sid).catch(() => null))),
+        );
         const v = r?.result?.value;
+        // A frame that doesn't answer (detaching, busy) neither shows nor hides the text.
+        const frames = inFrames.map((f) => f?.result?.value).filter((f): f is { has: boolean; gone: boolean } => !!f);
         if (r === undefined) misses.push(unresponsive);
         else if (!v) misses.push('the page text is not readable yet');
         else {
-          if (!v.has) misses.push(`text ${JSON.stringify(i.text)} is not present`);
-          if (!v.gone) misses.push(`text ${JSON.stringify(i.textGone)} is still present`);
+          if (!v.has && !frames.some((f) => f.has)) misses.push(`text ${JSON.stringify(i.text)} is not present`);
+          if (!v.gone || frames.some((f) => !f.gone)) misses.push(`text ${JSON.stringify(i.textGone)} is still present`);
         }
       }
       if (ref !== null) {

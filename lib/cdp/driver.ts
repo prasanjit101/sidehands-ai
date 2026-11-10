@@ -29,6 +29,11 @@ export function frameSession(t: object, frameId: string): string | undefined {
   return frameSessions.get(t)?.get(frameId);
 }
 
+/** Every OOPIF child session of this tab: frames in other processes, which the main session's page code can't read. */
+export function frameSessionIds(t: object): string[] {
+  return [...(frameSessions.get(t)?.values() ?? [])];
+}
+
 /** `dispatchOpen`: the run's dispatch fence, exposed on the target for the action modules (spec §10). */
 export function attachTabTarget(tabId: number, onSignal: (s: TargetSignal) => void, dispatchOpen?: () => boolean): Promise<TabTarget> {
   // Overlapping attaches (start vs. resume, reattach racing a new run) would both pass the `live` check, and the

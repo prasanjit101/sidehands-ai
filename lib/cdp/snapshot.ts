@@ -4,7 +4,7 @@
 
 import { LIMITS } from '../shared/limits';
 import type { ToolOutcome } from '../shared/types';
-import { frameSession } from './driver';
+import { frameSession, frameSessionIds } from './driver';
 import type { CdpTarget } from './target';
 
 export interface ElementRef {
@@ -620,13 +620,28 @@ export async function inspectPage(
 // ---------------------------------------------------------------------------------------------------
 // Extraction
 
+/**
+ * innerText of a window's document and of the same-origin frames inside it (status.md F1), 3 levels deep. A cross-origin
+ * frame throws on access and is skipped: one in another process (OOPIF) is read through its own session.
+ * ponytail: a cross-origin frame of the same site shares this process and has no session, so its text is missed.
+ */
+export const DOCUMENT_TEXT_FN = `function docText(w, depth) {
+  var d;
+  try { d = w.document; } catch (e) { return ''; }
+  var t = d && d.body ? String(d.body.innerText || '') : '';
+  if (depth < 3) for (var i = 0; i < w.frames.length; i++) { var c = docText(w.frames[i], depth + 1); if (c) t += '\\n\\n' + c; }
+  return t;
+}`;
+
 const EXTRACT_FN = `function (max) {
   var isSecret = ${PAGE_IS_SECRET};
   var root = this && this.nodeType === 9 ? (this.body || this.documentElement) : this;
   if (root && root.nodeType !== 1) root = root.parentElement;
   if (!root) return { text: '', total: 0 };
-  var tag = root.nodeName, text;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+  var tag = root.nodeName, text, win = this && this.nodeType === 9 ? this.defaultView : null;
+  if (win && win.document === this) {
+    text = (${DOCUMENT_TEXT_FN})(win, 0);
+  } else if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
     text = isSecret(root) ? '[value hidden]' : tag === 'SELECT'
       ? Array.prototype.map.call(root.selectedOptions, function (o) { return o.label; }).join(', ')
       : String(root.value);
@@ -636,6 +651,23 @@ const EXTRACT_FN = `function (max) {
   text = text.replace(/[ \\t\\u00a0]+\\n/g, '\\n').replace(/\\n{3,}/g, '\\n\\n').trim();
   return { text: text.slice(0, max), total: text.length };
 }`;
+
+const OOPIFS_READ = 10;
+
+/** The text of each out-of-process frame of the tab (at most OOPIFS_READ, in parallel); a frame that doesn't answer is left out. */
+async function oopifTexts(t: CdpTarget, max: number): Promise<{ origin: string; text: string; total: number }[]> {
+  const expression = `({ origin: location.origin, r: (${EXTRACT_FN}).call(document, ${max}) })`;
+  const read = await Promise.all(
+    frameSessionIds(t)
+      .slice(0, OOPIFS_READ)
+      .map((sid) => ask(t, 'Runtime.evaluate', { expression, returnByValue: true }, sid).catch(() => undefined)),
+  );
+  return read.flatMap((res) => {
+    const v = res?.result?.value;
+    const text = String(v?.r?.text ?? '').slice(0, max);
+    return text.trim() ? [{ origin: clip(String(v?.origin ?? 'another site'), 100), text, total: Number(v?.r?.total) || text.length }] : [];
+  });
+}
 
 export async function extractContent(t: CdpTarget, refs: RefRegistry, opts: { ref?: string; maxChars?: number }): Promise<ToolOutcome> {
   const max = Math.min(Math.max(Math.floor(finite(opts.maxChars, LIMITS.extractMaxChars)), 100), LIMITS.extractMaxChars);
@@ -653,10 +685,19 @@ export async function extractContent(t: CdpTarget, refs: RefRegistry, opts: { re
       res = await ask(t, 'Runtime.evaluate', { expression: `(${EXTRACT_FN}).call(document, ${max})`, returnByValue: true });
     }
     if (res?.exceptionDetails) return { status: 'error', summary: 'The page threw while reading its text' };
+    let all = String(res?.result?.value?.text ?? '');
+    let total = Number(res?.result?.value?.total) || 0;
+    // The whole page includes frames in other processes, each read through its own session (status.md F1).
+    if (!opts.ref) {
+      for (const f of await oopifTexts(t, max)) {
+        all += `\n\n[embedded frame from ${f.origin}]\n${f.text}`;
+        total += f.total;
+      }
+    }
     // Cut here too: the page function runs in the page's own world, where its slice() can be redefined (spec §9.1).
-    const all = defang(String(res?.result?.value?.text ?? ''));
+    all = defang(all);
     const text = all.slice(0, max);
-    const total = Math.max(Number(res?.result?.value?.total) || 0, all.length);
+    total = Math.max(total, all.length);
     const truncated = total > text.length;
     return {
       status: 'success',

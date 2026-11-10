@@ -324,7 +324,11 @@ Refs are opaque `eN` ids bound to `{backendNodeId, frameId, sessionId, epoch, sn
 
 ### `extractContent`
 
-- **Whole page:** `Runtime.evaluate` on the main frame reads `body.innerText`.
+- **Whole page:** `Runtime.evaluate` on the main frame reads `body.innerText` of the document and of its same-origin
+  frames (`DOCUMENT_TEXT_FN`, 3 levels; status.md F1). Each out-of-process frame (at most 10) is read through its own
+  session and appended as `[embedded frame from <origin>]` text, so the model can tell embedded content (ads, widgets)
+  from the page's own. The host cuts the joined text at `maxChars`. A cross-origin frame of the same site shares the
+  page's process and has no session, so its text is missed (`ponytail:`).
 - **Ref:** `Runtime.callFunctionOn` reads `innerText`. A ref to an input, textarea, or select returns its value, or
   `[value hidden]` for a secret field.
 - The text is whitespace-normalized, sliced in the page to `maxChars` (non-finite means the default; floor 100,
@@ -527,7 +531,9 @@ sent (see "Wiring" above).
 ### `wait_for` (spec §9.3)
 
 - **Conditions** are ANDed:
-  - `text` / `textGone`: case-insensitive, whitespace-normalized substring of the main frame's `body.innerText`
+  - `text` / `textGone`: case-insensitive, whitespace-normalized substring of the page's text: the document and its
+    same-origin frames, plus each out-of-process frame (at most 10) checked in its own session. `text` holds when any
+    of them has it, `textGone` when none does; a frame that doesn't answer counts for neither (status.md F1, J22b).
   - `urlIncludes`: checked against the driver-tracked URL
   - `ref`: the element is visible
   - `refGone`: the element is stale, removed, or hidden
@@ -644,7 +650,7 @@ check whether leaving this page would show a leave-page prompt…".
 | `Page.setWebLifecycleState('active')` runs once at attach | Re-assert before each action if Phase 0 shows tabs freezing mid-run |
 | Pointer actions reach one cross-process level only; nested OOPIFs are `not_interactable` | Chain `DOM.getFrameOwner` offsets through each parent session |
 | Page functions run in the page's main world; a hostile page can lie about hit tests or `innerText` | Run them in a dedicated isolated world like the script runner |
-| `wait_for` text and whole-page `extract` read the main frame only | Use a ref inside the frame, or iterate frames |
+| `wait_for` text and whole-page `extract` miss a cross-origin frame of the same site (same process, no session of its own, unreadable from the page) | Read it through `Page.createIsolatedWorld` on its frame id |
 | New-tab check: frames named in other documents of the tab count as new tabs; `window.open` from a click handler is only detected afterwards (`needs_attention`, and the driver's `popup` signal for one that comes later), by which time Chrome has made the new tab active. The run pauses, but the foreground is already lost (spec §3.2 residual) | Search the whole frame tree for named targets; nothing can stop a page's own `window.open` without blocking popups for the user |
 | Reload refuses every `form_submit` entry, including GET forms (`NavigationEntry` has no method field) | `navigate` to the current URL instead |
 | Scroll's inner-region fallback only finds the scroller under the viewport center | The model passes the region's ref |
