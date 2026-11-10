@@ -23,14 +23,17 @@ const SCROLL_MAX_PX = 20_000;
 // ---------------------------------------------------------------------------------------------------
 // Pure helpers (unit-tested)
 
-/** http(s) only: rejects javascript:, data:, file:, chrome:, extension and other schemes (spec §9). */
-export function validateNavigationUrl(raw: unknown): { ok: true; url: string } | { ok: false; error: string } {
+/**
+ * http(s) only: rejects javascript:, data:, file:, chrome:, extension and other schemes (spec §9). With `base` (the
+ * tab's URL), a path like "/search?page=2" resolves against it, as the snapshot shows same-origin links.
+ */
+export function validateNavigationUrl(raw: unknown, base?: string): { ok: true; url: string } | { ok: false; error: string } {
   if (typeof raw !== 'string' || !raw.trim() || raw.length > 8_192) return { ok: false, error: 'Provide an absolute http(s) URL' };
   let u: URL;
   try {
-    u = new URL(raw.trim());
+    u = new URL(raw.trim(), base || undefined);
   } catch {
-    return { ok: false, error: 'Not a valid absolute URL (include https://)' };
+    return { ok: false, error: 'Not a valid URL (include https://, or give a path on the current site)' };
   }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return { ok: false, error: `Only http and https URLs are allowed (got ${u.protocol})` };
   if (u.username || u.password) return { ok: false, error: 'URLs with embedded credentials are not allowed' };
@@ -486,6 +489,23 @@ function attentionAfter(t: CdpTarget, w: PageWatch, done: string): ToolOutcome |
   return undefined;
 }
 
+/**
+ * After input that asked this tab to load another page (a link, a submit, a location change): wait for that page, so
+ * the next observation reads it rather than the page being left (spec §9.2 step 5). Bounded: CLICK_NAV_WINDOW_MS for
+ * the new page to commit, then the navigation timeout for its load. Ends early on a dialog, a popup, or Stop.
+ * '' when there is nothing to add to the evidence.
+ */
+async function followNavigation(w: PageWatch, signal: AbortSignal): Promise<string> {
+  if (w.st.requestedUrl === undefined && w.st.loaderId === undefined) return '';
+  const deadline = Date.now() + LIMITS.navigationTimeoutMs;
+  const interrupted = () => !!blockingDialog(w) || w.st.popupUrl !== undefined;
+  const r = await w.until(() => w.st.loaderId !== undefined || w.st.sameDoc || interrupted(), CLICK_NAV_WINDOW_MS, signal);
+  if (r === 'aborted' || interrupted() || w.st.sameDoc || w.st.bfcache) return '';
+  if (w.st.loaderId === undefined) return `; the new page had not arrived after ${CLICK_NAV_WINDOW_MS / 1000} s`;
+  const load = await waitLoad(w, w.st.loaderId, deadline, signal);
+  return load === 'load' ? '; load event fired' : load === 'dcl' ? '; DOMContentLoaded fired (subresources still loading)' : load === 'timeout' ? '; the new page was still loading' : '';
+}
+
 // ---------------------------------------------------------------------------------------------------
 // Pointer actions
 
@@ -616,11 +636,12 @@ async function pointerClick(t: TabTarget, el: ElementRef, p: Point, signal: Abor
       if (!(e instanceof InputTimeout && w.st.dialog)) throw e;
     }
     await sleep(SETTLE_MS); // dispatched: finish observing even if cancelled now
+    const loaded = await followNavigation(w, signal);
     return (
       attentionAfter(t, w, `Clicked ${describe(el)}`) ?? {
         status: 'success',
         summary: `Clicked ${describe(el)}`,
-        evidence: effects(t, w),
+        evidence: effects(t, w) + loaded,
         hint: 'A delivered click is not proof of its effect; verify with inspect_page mode "delta".',
       }
     );
@@ -832,11 +853,12 @@ export async function pressKey(
       if (!(e instanceof InputTimeout && w.st.dialog)) throw e;
     }
     await sleep(SETTLE_MS);
+    const loaded = await followNavigation(w, signal);
     const done = attentionAfter(t, w, `Pressed ${combo}`);
     if (done) return afterSend(done, true);
     const active = await timed(t.send('Runtime.evaluate', { expression: ACTIVE_EXPR, returnByValue: true }), CHECK_TIMEOUT_MS).catch(() => null);
     const focus = active?.result?.value ? `; focus is on ${defang(String(active.result.value))}` : '';
-    return { status: 'success', summary: `Pressed ${combo}`, evidence: `${effects(t, w)}${focus}` };
+    return { status: 'success', summary: `Pressed ${combo}`, evidence: `${effects(t, w)}${loaded}${focus}` };
   } catch (e) {
     // Only key events (or the waits after them) throw here: they may have reached the page.
     return afterSend(failure(t, e, `Press ${combo}`), true);
@@ -1290,7 +1312,7 @@ function navOutcome(t: CdpTarget, w: PageWatch, load: LoadResult, expected: stri
 }
 
 export async function navigate(t: TabTarget, i: { url: string }, signal: AbortSignal): Promise<ToolOutcome> {
-  const v = validateNavigationUrl(i?.url);
+  const v = validateNavigationUrl(i?.url, t.url);
   if (!v.ok) return { status: 'invalid_input', summary: `Navigate: ${v.error}` };
   if (signal.aborted) return cancelled();
   // ponytail: a fragment-only change fires no beforeunload but is still checked (and paused) on a guarded page.

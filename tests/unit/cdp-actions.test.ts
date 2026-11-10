@@ -216,6 +216,42 @@ describe('click', () => {
     expect(await click(popup.t, popup.refs, { ref: popup.ref('button', 'Offer') }, live())).toMatchObject({ status: 'needs_attention', data: { popupUrl: 'https://ads.test/' } });
   });
 
+  // Spec §9.2 "observe the relevant resulting state" (regression): a click that loads another page returned 250 ms after
+  // the press, so the next inspect_page could read the page being left and hand out refs that go stale on commit.
+  test('a click that loads another page returns once the new page has loaded', async () => {
+    const f = fakeTab({
+      'Input.dispatchMouseEvent': (p) => {
+        if (p.type !== 'mouseReleased') return {};
+        f.emit('Page.frameRequestedNavigation', { frameId: 'MAIN', url: 'https://shop.test/next', disposition: 'currentTab' });
+        setTimeout(() => {
+          (f.t as { url: string }).url = 'https://shop.test/next';
+          f.emit('Page.frameNavigated', { frame: { id: 'MAIN', loaderId: 'L2' } });
+        }, 400);
+        setTimeout(() => f.emit('Page.lifecycleEvent', { frameId: 'MAIN', loaderId: 'L2', name: 'load' }), 700);
+        return {};
+      },
+    });
+    const out = await click(f.t, f.refs, { ref: f.ref('link', 'Next') }, live());
+    expect(out).toMatchObject({ status: 'success', evidence: 'the page navigated to https://shop.test/next; load event fired' });
+  });
+
+  test('a requested page that never arrives ends the wait after the commit window and says so', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = fakeTab({
+        'Input.dispatchMouseEvent': (p) => (p.type === 'mouseReleased' && f.emit('Page.frameRequestedNavigation', { frameId: 'MAIN', url: 'https://shop.test/report.pdf', disposition: 'currentTab' }), {}),
+      });
+      const pending = click(f.t, f.refs, { ref: f.ref('link', 'Report') }, live());
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(await pending).toMatchObject({
+        status: 'success',
+        evidence: 'navigation requested to https://shop.test/report.pdf; the new page had not arrived after 5 s',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test('Stop ends a click whose page never answers, and nothing is dispatched (regression, A21)', async () => {
     const f = fakeTab({ 'DOM.resolveNode': never });
     const ac = new AbortController();
@@ -256,6 +292,23 @@ describe('fill', () => {
 });
 
 describe('press_key', () => {
+  test('Enter that submits a form returns once the resulting page has loaded (regression)', async () => {
+    const f = fakeTab({
+      'Input.dispatchKeyEvent': (p) => {
+        if (p.type !== 'keyDown') return {};
+        f.emit('Page.frameRequestedNavigation', { frameId: 'MAIN', url: 'https://shop.test/search?q=tea', disposition: 'currentTab' });
+        setTimeout(() => {
+          (f.t as { url: string }).url = 'https://shop.test/search?q=tea';
+          f.emit('Page.frameNavigated', { frame: { id: 'MAIN', loaderId: 'L3' } });
+          f.emit('Page.lifecycleEvent', { frameId: 'MAIN', loaderId: 'L3', name: 'load' });
+        }, 400);
+        return {};
+      },
+    });
+    const out = await pressKey(f.t, f.refs, { key: 'Enter' }, live());
+    expect(out).toMatchObject({ status: 'success', evidence: expect.stringMatching(/^the page navigated to https:\/\/shop\.test\/search\?q=tea; load event fired/) });
+  });
+
   test('clipboard shortcuts are rejected before any key event', async () => {
     const f = fakeTab();
     expect(await pressKey(f.t, f.refs, { key: 'v', modifiers: ['Control'] }, live())).toMatchObject({ status: 'rejected' });
@@ -277,6 +330,14 @@ describe('navigation', () => {
       expect(await navigate(f.t, { url }, live())).toMatchObject({ status: 'invalid_input' });
     }
     expect(f.sent).toEqual([]);
+  });
+
+  // A link's destination in the snapshot is a path on the page's own origin (spec §9.1); navigate opens it in place.
+  test('a path is opened relative to the current page, and other schemes are still refused', async () => {
+    const f = fakeTab({ 'Page.navigate': () => ({ errorText: 'net::ERR_ABORTED' }) });
+    await navigate(f.t, { url: '/search?page=2' }, live());
+    expect(f.sent.find((s) => s.method === 'Page.navigate')?.params.url).toBe('https://shop.test/search?page=2');
+    for (const url of ['javascript:alert(1)', '//', 'data:text/html,x']) expect(await navigate(f.t, { url }, live())).toMatchObject({ status: 'invalid_input' });
   });
 
   test('reload never re-submits a page produced by a form submission (regression, spec §11.2)', async () => {

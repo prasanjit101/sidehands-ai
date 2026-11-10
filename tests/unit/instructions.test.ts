@@ -99,6 +99,12 @@ describe('buildInstructions', () => {
     expect(buildInstructions({ ...base, image: false })).not.toMatch(/capture_page: a screenshot/);
   });
 
+  it('tells the model that actions return the page after them, so it does not inspect again (spec §9.2)', () => {
+    const loop = buildInstructions(base).split('# Working loop')[1]!.split('\n# ')[0]!;
+    expect(loop).toMatch(/data\.observation/);
+    expect(loop).toMatch(/inspect_page only when/);
+  });
+
   it('steers extraction scripts away from APIs the side-effect checker rejects (spec §9.5.2, A30, Phase 0 P9)', () => {
     const text = buildInstructions(base);
     for (const rejected of ['closest', 'matches', 'new URL', 'document.createElement']) expect(text).toContain(rejected);

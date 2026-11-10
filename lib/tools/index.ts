@@ -341,6 +341,20 @@ async function observe(ctx: ToolContext): Promise<string | undefined> {
   }
 }
 
+const OBSERVED_HINT = 'data.observation is the page now (changes since your last snapshot); verify the result there instead of calling inspect_page.';
+
+/**
+ * Spec §9.2 step 5: the page after an action that took place, read by the host and returned with the outcome, so the
+ * model needs no extra request to see it. Not after one that did not happen or that waits for the user.
+ */
+async function withObservation(ctx: ToolContext, out: ToolOutcome, signal: AbortSignal): Promise<ToolOutcome> {
+  if ((out.status !== 'success' && out.status !== 'uncertain') || signal.aborted || !ctx.target.attached) return out;
+  const seen = await observe(ctx);
+  if (seen === undefined) return out;
+  const hint = out.status === 'uncertain' && out.hint ? `${OBSERVED_HINT} ${out.hint}` : OBSERVED_HINT;
+  return { ...out, data: { ...(out.data as object | undefined), observation: seen }, hint };
+}
+
 async function saveRows(
   ctx: ToolContext,
   out: ToolOutcome,
@@ -637,15 +651,21 @@ export function buildHostTools(ctx: ToolContext, startTools: PageToolRecord[]): 
   };
 
   /**
-   * DOM action: budget → fence → journal → fence again → dispatch → settle. A needs_attention outcome (popup,
+   * DOM action: budget → fence → journal → fence again → dispatch → settle → observe. A needs_attention outcome (popup,
    * leave-page guard, unresponsive tab) pauses the run in wrap() before the next call.
+   * `args`: what the journal records. `observe: false`: no page observation after it (scroll: extraction loops).
    */
   const act =
-    (tool: string, retry: ActionRecord['retry'] | ((i: Input) => ActionRecord['retry']), dispatch: (i: Input, s: AbortSignal) => Promise<ToolOutcome>, args: (i: Input) => unknown = (i) => i) =>
+    (
+      tool: string,
+      retry: ActionRecord['retry'] | ((i: Input) => ActionRecord['retry']),
+      dispatch: (i: Input, s: AbortSignal) => Promise<ToolOutcome>,
+      { args = (i: Input): unknown => i, observe = true } = {},
+    ) =>
     async (i: Input, signal: AbortSignal): Promise<ToolOutcome> => {
       const epoch = await admit(ctx, tool, i, signal);
       if (typeof epoch !== 'number') return epoch;
-      return journaled(
+      const out = await journaled(
         ctx,
         signal,
         movedFrom(ctx, epoch),
@@ -657,6 +677,7 @@ export function buildHostTools(ctx: ToolContext, startTools: PageToolRecord[]): 
         },
         () => dispatch(i, signal),
       );
+      return observe ? withObservation(ctx, out, signal) : out;
     };
 
   /** Read-only: the fence still applies (no reads during a pause or after Stop), no journal. */
@@ -669,7 +690,7 @@ export function buildHostTools(ctx: ToolContext, startTools: PageToolRecord[]): 
     {
       name: 'inspect_page',
       description:
-        'Observe the assigned tab: a bounded accessibility snapshot where interactive elements carry refs like [ref=e12]. Call it before acting, after anything that may change the page, and whenever a ref is stale. mode "interactive" lists only controls; "delta" returns only changes since the last snapshot; regionRef limits it to one region (use it when the output is truncated). Also lists the page\'s WebMCP tools, if any.',
+        'Observe the assigned tab: a bounded accessibility snapshot where interactive elements carry refs like [ref=e12] and links show their destination (→ /path on this site). Call it before acting, whenever a ref is stale, and when an action\'s data.observation does not show enough. mode "interactive" lists only controls; "delta" returns only changes since the last snapshot; regionRef limits it to one region (use it when the output is truncated). Also lists the page\'s WebMCP tools, if any.',
       inputSchema: obj({ mode: { type: 'string', enum: ['full', 'interactive', 'delta'] }, regionRef: REF }),
       label: (i) => `Inspecting the page${i.mode ? ` (${i.mode})` : ''}`,
       run: read(async (i) => {
@@ -689,8 +710,8 @@ export function buildHostTools(ctx: ToolContext, startTools: PageToolRecord[]): 
     },
     {
       name: 'navigate',
-      description: 'Open an absolute http(s) URL in the assigned tab and wait for it to load. Old element refs become stale; call inspect_page afterwards.',
-      inputSchema: obj({ url: text(4_096, 'Absolute http:// or https:// URL.') }, ['url']),
+      description: 'Open an http(s) URL in the assigned tab and wait for it to load: an absolute URL, or a path on the current site as links show it in inspect_page ("→ /search?page=2"). Old element refs become stale; data.observation shows the top of the new page with fresh refs.',
+      inputSchema: obj({ url: text(4_096, 'Absolute http:// or https:// URL, or a path on the current site such as "/search?page=2".') }, ['url']),
       label: (i) => `Navigating to ${clip(i.url, 120)}`,
       run: act('navigate', 'safe', (i, s) => navigate(ctx.target, { url: i.url }, s)),
     },
@@ -704,14 +725,14 @@ export function buildHostTools(ctx: ToolContext, startTools: PageToolRecord[]): 
     },
     {
       name: 'click',
-      description: 'Click an element by ref from the latest snapshot. A delivered click is not proof of its effect: verify with inspect_page mode "delta" or wait_for. Links that open new tabs are refused; use navigate with their URL.',
+      description: 'Click an element by ref from the latest snapshot. A click that loads another page returns once that page has loaded. A delivered click is not proof of its effect: verify it in data.observation (what changed) or with wait_for. Links that open new tabs are refused; use navigate with their URL.',
       inputSchema: obj({ ref: REF }, ['ref']),
       label: (i) => `Clicking ${refText(i.ref)}`,
       run: act('click', 'reconcile', (i, s) => click(ctx.target, ctx.refs, { ref: i.ref }, s)),
     },
     {
       name: 'hover',
-      description: 'Move the virtual pointer over an element by ref to open a menu or tooltip, then inspect_page to see what appeared.',
+      description: 'Move the virtual pointer over an element by ref to open a menu or tooltip; data.observation shows what appeared.',
       inputSchema: obj({ ref: REF }, ['ref']),
       label: (i) => `Hovering over ${refText(i.ref)}`,
       run: act('hover', 'safe', (i, s) => hover(ctx.target, ctx.refs, { ref: i.ref }, s)),
@@ -725,7 +746,9 @@ export function buildHostTools(ctx: ToolContext, startTools: PageToolRecord[]): 
       ),
       label: (i) => `Filling ${refText(i.ref)}`,
       // The value never reaches the journal or the activity log, secret field or not (spec §11.1, §13).
-      run: act('fill', 'reconcile', (i, s) => fill(ctx.target, ctx.refs, { ref: i.ref, value: i.value, mode: i.mode }, s), (i) => ({ ref: i.ref, mode: i.mode ?? 'replace', valueChars: i.value.length })),
+      run: act('fill', 'reconcile', (i, s) => fill(ctx.target, ctx.refs, { ref: i.ref, value: i.value, mode: i.mode }, s), {
+        args: (i) => ({ ref: i.ref, mode: i.mode ?? 'replace', valueChars: i.value.length }),
+      }),
     },
     {
       name: 'press_key',
@@ -763,7 +786,7 @@ export function buildHostTools(ctx: ToolContext, startTools: PageToolRecord[]): 
         ['direction'],
       ),
       label: (i) => `Scrolling ${i.direction}${i.ref ? ` in ${refText(i.ref)}` : ''}`,
-      run: act('scroll', 'safe', (i, s) => scroll(ctx.target, ctx.refs, { ref: i.ref, direction: i.direction, amount: i.amount }, s)),
+      run: act('scroll', 'safe', (i, s) => scroll(ctx.target, ctx.refs, { ref: i.ref, direction: i.direction, amount: i.amount }, s), { observe: false }),
     },
     {
       name: 'wait_for',

@@ -237,6 +237,7 @@ is the only place the agent sees them (spec §9.6.1); it fills the form with the
   - checkbox "Remember me" [ref=e4] [unchecked]
   - button "Sign in" [ref=e5]
 - text: Forgot your password?
+- link "Reset it" [ref=e9] → /reset?step=1
 - combobox "Country" [ref=e6]: "India"
   - option "India" [selected]
   - option "Japan"
@@ -254,6 +255,10 @@ The tree comes from `Accessibility.getFullAXTree`, one call per frame document, 
 - **States:** `disabled`, `checked`/`unchecked`/`mixed`, `expanded`/`collapsed`, `selected`, `pressed`, `required`,
   `readonly`, `invalid`, `focused`, `level=N`.
 - **Values:** only for value controls, and only when proven non-secret.
+- **Link destinations:** from the AX `url` property, `→ /path?query#hash` when the link is on the top page's origin
+  (`navigate` resolves a path against the tab's URL), the full URL otherwise. Only http(s) URLs without credentials;
+  values of secret-named query parameters (`token`, `session`, `code`, `sig`, …) become `redacted`, a `#fragment` with
+  `=` is dropped, and the text is defanged and cut at 150 characters.
 - **Native select:** the first 25 options, then `… N more options`.
 
 **Refs** go to interactive nodes and to region containers:
@@ -407,7 +412,12 @@ sent (see "Wiring" above).
    - **Abort check after `mouseMoved`:** a Stop during the (up to 5 s) move ack returns `cancelled` with nothing
      pressed, and clears the navigation expectation.
    - If the press went out and the release failed, a matching release is queued.
-8. Wait 250 ms, then observe:
+8. Wait 250 ms. If the click asked the main frame to load another page (`frameRequestedNavigation`, or a commit
+   already seen), `followNavigation` waits for it: up to 5 s for the new page to commit, then its `load` (3 s grace
+   after `DOMContentLoaded`) within the 30 s navigation timeout. A dialog, a popup, or Stop ends the wait; a
+   same-document or back/forward-cache change needs none. The evidence adds `load event fired`, `DOMContentLoaded
+   fired`, `the new page was still loading`, or `the new page had not arrived after 5 s` (a download or a 204). So the
+   next observation reads the new page, not the one being left (spec §9.2 step 5). Then observe:
    - a blocking dialog → `needs_attention`
    - a new tab or window (`Page.windowOpen`, or `frameRequestedNavigation` with disposition `newTab`/`newWindow`, from
      any frame) → `needs_attention` with `data.popupUrl`
@@ -469,8 +479,9 @@ sent (see "Wiring" above).
   5. The key: `keyDown` with text when it types and no Ctrl/Meta/Alt is held, otherwise `rawKeyDown`. Ctrl/Meta+A/Z
      carry `commands: selectAll/undo/redo`.
   6. `keyUp`, then the modifiers' `keyUp` in reverse order.
-- **Observe:** after a 250 ms settle, the same dialog and popup check as click applies. Otherwise the evidence names
-  the effects and the focused element, without its value.
+- **Observe:** after a 250 ms settle and the same wait for a page the key loads (`followNavigation`), the same dialog
+  and popup check as click applies. Otherwise the evidence names the effects and the focused element, without its
+  value.
 
 ### `select_option` and `set_checked`
 

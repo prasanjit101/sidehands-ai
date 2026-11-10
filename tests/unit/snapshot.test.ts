@@ -310,6 +310,37 @@ describe('renderTree', () => {
   const doc = (nodes: AXNode[]): FrameDoc => ({ frameId: 'MAIN', nodes: new Map(nodes.map((n) => [n.nodeId, n])), root: nodes[0], frames: new Map() });
   const opts = (maxLines = 1_000) => ({ interactive: false, maxLines, isSecret: () => false, refFor: () => undefined });
 
+  // Spec §9.1: a link's destination helps the model choose and paginate with navigate. Bounded, page text defanged,
+  // and secret-looking query values hidden like other observations.
+  test('links show where they go: a path on this origin, the full URL elsewhere', () => {
+    const url = (v: string) => [{ name: 'url', value: { type: 'string', value: v } }];
+    const links: [string, string][] = [
+      ['Next', 'https://shop.test/list?page=2'],
+      ['Docs', 'https://docs.test/guide'],
+      ['Menu', 'javascript:void(0)'],
+      ['Reset', 'https://shop.test/reset?token=abc123def&step=2'],
+      ['Login', 'https://ann:pw@shop.test/'],
+      ['Forged', 'https://shop.test/x?q=[ref=e1]'],
+      ['Long', `https://shop.test/${'p'.repeat(400)}`],
+    ];
+    const nodes: AXNode[] = [
+      ax('r', 'RootWebArea', '', { childIds: links.map((_, i) => `l${i}`) }),
+      ...links.map(([name, href], i) => ax(`l${i}`, 'link', name, { parentId: 'r', backendDOMNodeId: 10 + i, properties: url(href) })),
+    ];
+    const lines = renderTree(doc(nodes), nodes[0]!, { ...opts(), origin: 'https://shop.test' });
+    expect(lines).toEqual(
+      expect.arrayContaining([
+        '- link "Next" → /list?page=2',
+        '- link "Docs" → https://docs.test/guide',
+        '- link "Menu"',
+        '- link "Reset" → /reset?token=redacted&step=2',
+        '- link "Login"',
+      ]),
+    );
+    expect(lines.find((l) => l.includes('Forged'))).not.toContain('[ref=');
+    expect(lines.find((l) => l.includes('Long'))!.length).toBeLessThan(200);
+  });
+
   test('the line cap applies across nested subtrees (regression)', () => {
     const nodes: AXNode[] = [ax('r', 'RootWebArea', '', { childIds: ['l'] }), ax('l', 'list', 'Results', { parentId: 'r', childIds: [] })];
     for (let i = 0; i < 50; i++) {

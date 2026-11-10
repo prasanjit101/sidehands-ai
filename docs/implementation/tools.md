@@ -14,6 +14,7 @@ controller implements the `ToolContext` it runs against (`lib/tools/context.ts`)
 | §3.5, A33 approvals and calls apply to the document they were made for | admitted epoch checked before dispatch (`movedFrom`); `pinDocument()` for action scripts; `PAGE_CHANGED` after an approval |
 | §9.2, §11.1 journal intent before dispatch, evidence after, redacted | `journaled()`, `summarize()`, `settledAs()` |
 | §3.5, §10, A14, A17 outcomes that need the user pause the run | `askFor()` in `wrap()`: popup, leave-page guard, page-tool step, unresponsive tab (`foreground`) |
+| §9.2 step 5 observe the resulting state | `withObservation()` in `act()`; `followNavigation()` in `lib/cdp/actions.ts` |
 | §9.5 run_script extract/action, datasets | `runScriptTool()`, `saveRows()` |
 | §9.5.3, §10.1, A43–A45 action-script approval, frame origin, grants, undeclared effects | `runScriptTool()` action branch, `frameOrigin()`, `pinDocument()` |
 | §9.6.3–§9.6.6, A37, A38, A41, A42 WebMCP exposure, validation, approval, untrusted output | `buildHostTools()` page defs, `exposableSchema()`, `callTool()`, `listTools()`, `redactResult()` |
@@ -98,6 +99,16 @@ checks, action scripts, and risky page-tool calls are `reconcile`.
 
 Read tools (`inspect_page`, `extract`, `read_console`, `capture_page`, `webmcp_list`, `webmcp_describe`) pass the gate
 but are not journaled.
+
+### The page after an action (`withObservation`)
+
+Spec §9.2 step 5. Every `act()` tool except `scroll` (extraction loops scroll often and read with scripts) returns, on
+`success` or `uncertain`, `data.observation`: a bounded (4,000 characters) `inspect_page` delta against the model's last
+snapshot, taken by the host after the action settled. A new document has no earlier snapshot, so it shows the top of
+the new page with fresh refs and the truncation footer. The hint points at the observation (an `uncertain` outcome
+keeps its own hint after it). Nothing is observed after an outcome that did not happen (`stale_reference`, `rejected`,
+…) or that pauses for the user, after Stop, or on a detached tab; a page that can't be read returns the outcome
+unchanged. The observation becomes the registry's last snapshot, so the model's next delta is relative to it.
 
 ### run_script
 

@@ -757,3 +757,46 @@ test('an approved action script comes back with a fresh observation of the page'
   expect(inspectPage).toHaveBeenCalledWith(ctx.target, ctx.refs, expect.objectContaining({ mode: 'delta' }));
   expect(out).toMatchObject({ status: 'success', data: { value: 3, observation: '[delta vs s1: 3 added]' } });
 });
+
+// Spec §9.2 step 5, "observe the relevant resulting state" (regression): an action returned only a hint to call
+// inspect_page, which cost the model a request per step. The host now observes and returns the page with the outcome.
+describe('the page after an action', () => {
+  const snap = (text: string) => ({ snapshotId: 's2', url: `${ORIGIN}/cart`, title: 'Cart', tabId: 7, documentEpoch: 1, text, truncated: false, refCount: 1 });
+
+  test('a click, fill, or navigation comes back with the page as it is now', async () => {
+    const { ctx } = fakeCtx();
+    vi.mocked(inspectPage).mockResolvedValue(snap('[delta vs s1: 1 added or changed, 0 removed]\n+ - dialog "Added to cart" [ref=e9]'));
+    vi.mocked(click).mockResolvedValue({ status: 'success', summary: 'Clicked button "Add" (e1)' });
+    vi.mocked(fill).mockResolvedValue({ status: 'uncertain', summary: 'Typed into textbox "Qty" (e2) but its value differs' });
+    vi.mocked(navigate).mockResolvedValue({ status: 'success', summary: 'Navigation: now at the cart', data: { url: `${ORIGIN}/cart` } });
+    for (const [name, input] of [
+      ['click', { ref: 'e1' }],
+      ['fill', { ref: 'e2', value: '3' }],
+      ['navigate', { url: `${ORIGIN}/cart` }],
+    ] as const) {
+      const out = await run(ctx, name, input);
+      expect(out.data).toMatchObject({ observation: expect.stringContaining('dialog "Added to cart"') });
+      expect(out.hint).toMatch(/data\.observation/);
+    }
+    expect(vi.mocked(inspectPage).mock.calls.every(([, , o]) => o?.mode === 'delta')).toBe(true);
+    expect((await run(ctx, 'navigate', { url: `${ORIGIN}/cart` })).data).toMatchObject({ url: `${ORIGIN}/cart` });
+  });
+
+  test('nothing is observed after an action that did not happen or that waits for the user', async () => {
+    const { ctx } = fakeCtx({ answer: 'completed' });
+    vi.mocked(inspectPage).mockResolvedValue(snap('page'));
+    vi.mocked(click)
+      .mockResolvedValueOnce({ status: 'stale_reference', summary: 'Click: e1 is stale' })
+      .mockResolvedValueOnce({ status: 'needs_attention', summary: 'Click: the tab did not process input in the background' });
+    await run(ctx, 'click', { ref: 'e1' });
+    await run(ctx, 'click', { ref: 'e1' });
+    expect(inspectPage).not.toHaveBeenCalled();
+  });
+
+  test('an action whose page cannot be read still returns its own outcome', async () => {
+    const { ctx } = fakeCtx();
+    vi.mocked(inspectPage).mockRejectedValue(new PageTimeout());
+    vi.mocked(click).mockResolvedValue({ status: 'success', summary: 'Clicked button "Add" (e1)', hint: 'verify' });
+    expect(await run(ctx, 'click', { ref: 'e1' })).toEqual({ status: 'success', summary: 'Clicked button "Add" (e1)', hint: 'verify' });
+  });
+});

@@ -128,6 +128,8 @@ export interface RenderOptions {
   refFor(doc: FrameDoc, node: AXNode, frameId: string, role: string, name: string): string | undefined;
   /** Extra text for a form's line: its declarative WebMCP tool (spec §9.6.1). */
   formNote?(doc: FrameDoc, backendNodeId: number | undefined): string | undefined;
+  /** The top-level page's origin: links there are shown as a path, which navigate resolves against the page. */
+  origin?: string;
   maxLines: number;
 }
 
@@ -161,6 +163,23 @@ const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…`
 const finite = (v: unknown, dflt: number) => (typeof v === 'number' && Number.isFinite(v) ? v : dflt);
 const isIframe = (role: string) => role === 'Iframe' || role === 'IframePresentational';
 const TEXT_LINE = /^\s*- text: /;
+
+// Query parameters whose values are hidden in a link's destination, like secret fields (spec §9.1, §13).
+const SECRET_PARAM = /^(auth|code|key|sid|sig|signature|state)$|pass|pwd|secret|token|session|otp|api[-_]?key/i;
+
+/** A link's destination for the snapshot: http(s) only, a path on the page's own origin, secrets hidden, bounded. */
+function linkTarget(raw: string, origin: string | undefined): string {
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return '';
+  }
+  if ((u.protocol !== 'http:' && u.protocol !== 'https:') || u.username || u.password) return '';
+  for (const k of new Set(u.searchParams.keys())) if (SECRET_PARAM.test(k)) u.searchParams.set(k, 'redacted');
+  if (u.hash.includes('=')) u.hash = ''; // e.g. #access_token=…
+  return clip(norm(u.origin === origin ? `${u.pathname}${u.search}${u.hash}` : u.href), 150);
+}
 
 function props(n: AXNode): Record<string, unknown> {
   const out: Record<string, unknown> = {};
@@ -278,12 +297,14 @@ function render(doc: FrameDoc, n: AXNode, depth: number, frameId: string, o: Ren
   const display = note ? 'form' : editableRoot && FLATTEN.has(role) ? 'textbox' : (DISPLAY[role] ?? (role || 'generic'));
   const ref = (interactive || region) && n.backendDOMNodeId !== undefined ? o.refFor(doc, n, fid, display, name) : undefined;
   const value = raw ? (secret ? '[value hidden]' : JSON.stringify(clip(raw, 200))) : '';
+  const href = role === 'link' ? linkTarget(str(p.url), o.origin) : '';
   const head =
     `${indent}- ${display}` +
     (name ? ` ${JSON.stringify(clip(name, 150))}` : '') +
     (ref ? ` [ref=${ref}]` : '') +
     states(role, p).map((s) => ` [${s}]`).join('') +
-    (value ? `: ${value}` : inline ? `: ${clip(inline, 300)}` : '');
+    (value ? `: ${value}` : inline ? `: ${clip(inline, 300)}` : '') +
+    (href ? ` → ${href}` : '');
   emit(out, note ? `${head} ${note}` : head);
   for (const l of sub) out.push(l);
 }
@@ -551,6 +572,7 @@ export async function inspectPage(
         maxLines: MAX_INTERNAL_LINES,
         isSecret: (d, id) => id === undefined || !safe.has(nodeKey(d.sessionId, id)),
         formNote: (d, id) => (id === undefined ? undefined : forms.get(nodeKey(d.sessionId, id))),
+        origin: URL.canParse(url) ? new URL(url).origin : undefined,
         refFor: (d, n, frameId, role, name) =>
           refs.assign({ backendNodeId: n.backendDOMNodeId!, frameId, sessionId: d.sessionId, epoch, snapshotId, role, name: clip(name, 100) }),
       })
