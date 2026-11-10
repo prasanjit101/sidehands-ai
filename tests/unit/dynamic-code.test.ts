@@ -38,6 +38,11 @@ test.each([
   // WebAuthn's PRF option is an object key named eval, not a call (a false positive that failed P12).
   'extensions:{prf:{eval:{first:salt}}}',
   'prf: { eval: { first } }',
+  // A string "eval" followed by ":" is a case label or a key, never a call. @ungap/structured-clone (via react-markdown)
+  // refuses to deserialize these names; flagging its guard failed P12 (regression).
+  'switch(e){case`Function`:case`eval`:case`setTimeout`:throw TypeError(`unable to deserialize ${e}`)}',
+  "case 'eval': return null",
+  '{ "eval": 1 }',
 ])('does not flag %s', (code) => {
   expect(DYNAMIC_CODE.test(code)).toBe(false);
 });

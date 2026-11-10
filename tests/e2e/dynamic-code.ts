@@ -9,11 +9,12 @@ import { join } from 'node:path';
  * fn.constructor('...'), direct/indirect/member/computed eval, and string timers. An indicator only
  * (obfuscated code can evade it); the runtime CSP checks in P12 are the enforcement.
  *
- * `eval` followed by `:` is an object key, not a call: WebAuthn's PRF extension option is literally
- * `{ prf: { eval: { first: salt } } }`, and flagging it would make the scan cry wolf on correct code.
+ * `eval` followed by `:`, bare or quoted, is an object key or a case label, not a call: WebAuthn's PRF extension option
+ * is literally `{ prf: { eval: { first: salt } } }`, and @ungap/structured-clone refuses ``case `eval`:`` when it
+ * deserializes. Flagging either would make the scan cry wolf on correct code.
  */
 export const DYNAMIC_CODE =
-  /(?<![\w$])Function\s*\(|\bReflect\.construct\s*\(\s*Function\b|\.constructor\s*\(\s*["'`]|(?<![\w$-])eval(?![\w$-])(?!\s*:)|["'`]eval["'`]|\bset(?:Timeout|Interval)\s*\(\s*["'`]/;
+  /(?<![\w$])Function\s*\(|\bReflect\.construct\s*\(\s*Function\b|\.constructor\s*\(\s*["'`]|(?<![\w$'"`-])eval(?![\w$'"`-])(?!\s*:)|["'`]eval["'`](?!\s*:)|\bset(?:Timeout|Interval)\s*\(\s*["'`]/;
 
 /** JavaScript files (.js, .mjs, .cjs) under `dir`, recursively, whose source matches DYNAMIC_CODE. */
 export function dynamicCodeIn(dir: string): string[] {

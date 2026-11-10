@@ -2,7 +2,7 @@
 // driver, sidebar UI) against the fixture site, with the model replaced by a scripted Gateway inside the
 // service worker (gateway-stub.ts). No API key, no network. See tests/e2e/README.md "Journeys".
 
-import type { Page, Worker } from '@playwright/test';
+import type { Locator, Page, Worker } from '@playwright/test';
 import { callTool, done, gate, GatewayStub, lastOutcome, offeredTools, refIn, snapshotText, userTexts, type ModelRequest } from './gateway-stub';
 import { activeTabId, attachSidePanel, clickToolbarButton, expect, fixtureUrl, openSidebarPage, openSidePanel, openTab, sidePanelLoaded, sidePanelUrls, test, type ExtensionBrowser, type SidePanel } from './harness';
 
@@ -108,10 +108,10 @@ async function sendRaw(sb: Page, tabId: number, cmd: Record<string, unknown>): P
   );
 }
 
-/** Text the sidebar saved through downloadText() for the last click of `button`. */
-async function exported(sb: Page, button: string): Promise<{ name: string; text: string }> {
+/** Text the sidebar saved through downloadText() for the last click of `button` (its name, or the button itself). */
+async function exported(sb: Page, button: string | Locator): Promise<{ name: string; text: string }> {
   const before = (await downloads(sb)).length;
-  await sb.getByRole('button', { name: button }).click();
+  await (typeof button === 'string' ? sb.getByRole('button', { name: button }) : button).click();
   await expect.poll(async () => (await downloads(sb)).length).toBe(before + 1);
   return (await downloads(sb)).at(-1)!;
 }
@@ -423,7 +423,7 @@ test('J2 scrape two pages into one dataset, report bad scripts honestly, preview
   await expect(item.getByText('Rows 26–50 of 100')).toBeVisible();
 
   // Export (A35): the content represents the dataset exactly.
-  const json = await exported(sb, 'Export JSON');
+  const json = await exported(sb, item.getByRole('button', { name: 'JSON', exact: true }));
   expect(json.name).toBe('products.json');
   const rows = JSON.parse(json.text) as Record<string, string>[];
   expect(rows).toHaveLength(100);
@@ -432,7 +432,7 @@ test('J2 scrape two pages into one dataset, report bad scripts honestly, preview
   expect(rows[6]).toEqual({ sku: 'SKU-0007', title: 'Product 7', price: '$13.75', stock: 'Out of stock' });
   expect(rows[99]).toEqual({ sku: 'SKU-0100', title: 'Product 100', price: '$130.00', stock: 'In stock' });
 
-  const csv = await exported(sb, 'Export CSV');
+  const csv = await exported(sb, item.getByRole('button', { name: 'CSV', exact: true }));
   expect(csv.name).toBe('products.csv');
   const lines = csv.text.trim().split(/\r?\n/);
   expect(lines).toHaveLength(101);
@@ -599,7 +599,7 @@ test('J4 action scripts: card shows source/effects/world; reject runs nothing; g
   await expect(c.getByLabel('Script arguments')).toContainText('Task Grant');
   expect(await a.page.locator('#name').inputValue()).toBe('Allowed Once');
   await c.getByRole('button', { name: 'Allow this tool for this task' }).click();
-  await expect(sb.getByRole('heading', { name: 'Allowed for this task' })).toBeVisible();
+  await expect(sb.getByText('1 allowance for this task', { exact: true })).toBeVisible();
 
   // 4 runs under the grant without a card; 5 is page-world: highlighted, and the grant does not cover it (A45).
   await expect(c.getByText('Page world', { exact: true })).toBeVisible({ timeout: 20_000 });
@@ -869,9 +869,12 @@ test('J8 without the WebMCP flag: no page tools, no errors, DOM tools complete t
   expect(seen[0]).toMatchObject({ status: 'success', summary: 'WebMCP is not available on this page; use the DOM tools.' });
   expect(seen[1]).toMatchObject({ status: 'success' });
   expect(JSON.stringify(seen[1])).toContain('WebMCP: unavailable');
-  await expect(sb.getByText("Page tools (WebMCP) aren't available here, so the agent uses the page's regular controls.")).toBeVisible();
   await expect(sb.getByRole('alert')).toHaveCount(0);
   await expect(sb.getByText(/^Next:/)).toHaveCount(0);
+  // Reported unavailable once, under Settings › Debug, since the sidebar redesign (sidepanel-ui.md).
+  await showView(sb, 'settings');
+  await openSection(sb, 'Debug');
+  await expect(sb.getByText('unavailable in this browser, so the agent uses the page’s regular controls')).toBeVisible();
 });
 
 // J9 — A48, A25: the key never lands in storage, journal, or diagnostics, and Remember needs a passkey.
@@ -1802,13 +1805,13 @@ test('J24 a re-defined page tool loses its grant and its page__ form; webmcp_cal
   const c = card(sb);
   await expect(c.getByRole('heading', { name: 'Approval needed' })).toBeVisible({ timeout: 20_000 });
   await c.getByRole('button', { name: 'Allow this tool for this task' }).click();
-  await expect(sb.getByRole('heading', { name: 'Allowed for this task' })).toBeVisible();
+  await expect(sb.getByText('1 allowance for this task', { exact: true })).toBeVisible();
   granted.release();
 
   // The new definition ("also adds every result to the cart") is asked about again: the grant did not carry over.
   await expect(c.getByRole('heading', { name: 'Approval needed' })).toBeVisible({ timeout: 20_000 });
   await expect(c).toContainText('adds every result to the cart');
-  await expect(sb.getByRole('heading', { name: 'Allowed for this task' })).toHaveCount(0);
+  await expect(sb.getByText(/allowances? for this task/)).toHaveCount(0);
   await c.getByRole('button', { name: 'Allow once' }).click();
   await expect(statusOf(sb)).toHaveText(/Completed/, { timeout: 20_000 });
   stub!.rethrow();
