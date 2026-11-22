@@ -16,6 +16,7 @@ import { useCommand, type Send } from './client';
 import { Markdown } from './Markdown';
 import { ErrorText } from './Panels';
 import { hasHidden, reveal } from './reveal';
+import { FileCards, Icon } from './ui';
 
 // --- Activity --------------------------------------------------------------------------------------
 
@@ -61,9 +62,12 @@ function Entry({ e, datasets }: { e: ActivityEntry; datasets: DatasetSummary[] }
     case 'user':
       return (
         <>
-          <div className="who">{e.steering ? 'You · steering' : 'You'}</div>
+          {/* A plain message is your own words, and the bubble says so; steering is the one case worth naming. A
+              screen reader still hears who is speaking. */}
+          {e.steering ? <div className="who">You · steering</div> : <div className="who sr-only">You</div>}
           {e.text && <p className="text">{e.text}</p>}
-          {e.files && e.files.length > 0 && <p className="text muted">Attached: {e.files.join(', ')}</p>}
+          {/* The files the message carried, as the cards that were attached (spec §7.7). */}
+          {e.files && e.files.length > 0 && <FileCards label="Files in this message" files={e.files} />}
         </>
       );
     case 'assistant':
@@ -108,6 +112,8 @@ const TOOL_STATUS: Record<string, string> = { running: 'running', success: 'done
 
 function ToolRow({ e, datasets }: { e: ToolEntry; datasets: DatasetSummary[] }) {
   const status = TOOL_STATUS[e.status] ?? e.status.replace(/_/g, ' ');
+  // A screenshot is the outcome itself: it is the card, not a row to open.
+  if (e.shot) return <ShotCard e={e} status={status} />;
   const dataset = e.datasetId ? datasets.find((d) => d.datasetId === e.datasetId) : undefined;
   return (
     <details className="tool">
@@ -143,6 +149,39 @@ function ToolRow({ e, datasets }: { e: ToolEntry; datasets: DatasetSummary[] }) 
         </pre>
       )}
     </details>
+  );
+}
+
+/** A screenshot the agent took: a small card in the conversation, the whole tab when clicked (capture_page). */
+function ShotCard({ e, status }: { e: ToolEntry; status: string }) {
+  const [zoom, setZoom] = useState(false);
+  // Escape, like a click, closes it: the overlay covers the panel, so it must not trap the reader there.
+  useEffect(() => {
+    if (!zoom) return;
+    const onKey = (ev: globalThis.KeyboardEvent) => {
+      if (ev.key === 'Escape') setZoom(false);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [zoom]);
+  return (
+    <figure className={zoom ? 'shot zoom' : 'shot'}>
+      <button
+        type="button"
+        className="shot-open"
+        aria-expanded={zoom}
+        aria-label={zoom ? 'Close the screenshot' : 'Show the screenshot at full size'}
+        title={zoom ? 'Close' : 'Enlarge'}
+        onClick={() => setZoom(!zoom)}
+      >
+        <img src={e.shot} alt="" />
+      </button>
+      <figcaption>
+        <Icon name="image" />
+        <span className="text">{e.summary}</span>
+        <span className={`chip ${e.status}`}>{status}</span>
+      </figcaption>
+    </figure>
   );
 }
 

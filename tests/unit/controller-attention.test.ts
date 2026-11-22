@@ -1207,6 +1207,15 @@ describe('model providers (spec §7.2, §13)', () => {
         api: { 'chat-completions': {} },
         cost: { text: { output: { price: 3 } } },
       },
+      {
+        id: 'kimi-k3',
+        name: 'Kimi K3',
+        modalities: { input: ['text', 'image/png'], output: ['text'] },
+        capabilities: { tools: { supported: true } },
+        limit: { context: 1_000_000, output: 64_000 },
+        api: { 'chat-completions': { base_url: 'https://opencode.ai/inference/openai/v1' } },
+        cost: { text: { output: { price: 15 } } },
+      },
     ],
   };
   const network = () => {
@@ -1269,6 +1278,7 @@ describe('model providers (spec §7.2, §13)', () => {
     const listed = await p.send({ type: 'list_models', provider: 'opencode' });
     expect((listed as { data: { models: { id: string; maxOutput?: number }[] } }).data.models).toEqual([
       expect.objectContaining({ id: 'opencode:acme-vision', maxOutput: 32_768 }),
+      expect.objectContaining({ id: 'opencode:kimi-k3', maxOutput: 32_768 }),
     ]);
     await vi.waitFor(() => expect(p.state()?.models.map((m) => m.id)).toContain('opencode:acme-vision'));
 
@@ -1282,11 +1292,19 @@ describe('model providers (spec §7.2, §13)', () => {
     expect(calls().every((c) => c.url.startsWith('https://opencode.ai/'))).toBe(true); // never the Gateway
   });
 
-  test('OpenCode Go is its own provider: the Go endpoint, the Go key, the same catalog', async () => {
+  test('OpenCode Go is its own provider: the Go endpoint, the Go key, and only the shortlist', async () => {
     const calls = network();
     const p = await sidebar();
-    expect(await p.send({ type: 'start', tabId: p.tabId, task: 'Look', modelId: 'opencode-go:acme-vision' })).toMatchObject({ ok: true });
-    await vi.waitFor(() => expect(h.configs.at(-1)).toEqual({ modelId: 'opencode-go:acme-vision', providerLabel: 'OpenCode Go' }));
+    // Our own shortlist, not Console's whole Go catalog (spec §7.2.1).
+    expect(await p.send({ type: 'start', tabId: p.tabId, task: 'Look', modelId: 'opencode-go:acme-vision' })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('isn’t on the OpenCode Go shortlist'),
+    });
+    const listed = await p.send({ type: 'list_models', provider: 'opencode-go' });
+    expect((listed as { data: { models: { id: string }[] } }).data.models.map((m) => m.id)).toEqual(['opencode-go:kimi-k3']);
+
+    expect(await p.send({ type: 'start', tabId: p.tabId, task: 'Look', modelId: 'opencode-go:kimi-k3' })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(h.configs.at(-1)).toEqual({ modelId: 'opencode-go:kimi-k3', providerLabel: 'OpenCode Go' }));
     await h.request();
     expect(calls().filter((c) => c.url.includes('/chat/completions'))).toEqual([
       { url: 'https://opencode.ai/inference/go/openai/v1/chat/completions', auth: 'Bearer key-opencode-go', session: 'ses-test' },
@@ -1526,7 +1544,7 @@ describe('user attachments (spec §7.7)', () => {
     await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
     const blocks = h.inputs[0] as unknown as { type: string; text: string }[];
     expect(blocks[0]!.text).toContain('<attachment name="notes.md" type="text/markdown">\n# Plan\n</attachment>');
-    await vi.waitFor(() => expect(p.activity().some((e) => e.kind === 'user' && e.files?.[0] === 'notes.md')).toBe(true));
+    await vi.waitFor(() => expect(p.activity().some((e) => e.kind === 'user' && e.files?.[0]?.name === 'notes.md')).toBe(true));
   });
 
   test('a file sent with Resume reaches the resumed turn prompt, and the user entry names it', async () => {
@@ -1542,7 +1560,7 @@ describe('user attachments (spec §7.7)', () => {
     expect(blocks[0]!.text).toContain('Resume the task.');
     expect(blocks[0]!.text).toContain('The user added:\nThe attached files.');
     expect(blocks[0]!.text).toContain('<attachment name="notes.md" type="text/markdown">\n# Plan\n</attachment>');
-    await vi.waitFor(() => expect(p.activity().some((e) => e.kind === 'user' && e.files?.[0] === 'notes.md')).toBe(true));
+    await vi.waitFor(() => expect(p.activity().some((e) => e.kind === 'user' && e.files?.[0]?.name === 'notes.md')).toBe(true));
   });
 
   test('files cannot join a running turn as steering', async () => {

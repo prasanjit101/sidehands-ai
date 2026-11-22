@@ -4,6 +4,7 @@
 // Pure and DOM-free apart from the browser's `File`, so it runs in a test as well as in the panel.
 
 import { LIMITS } from '../../lib/shared/limits';
+import { imagePreview } from '../../lib/shared/image-preview';
 import { imageTypeOf } from '../../lib/shared/image-type';
 import type { Attachment, ImageMime } from '../../lib/shared/types';
 
@@ -147,6 +148,25 @@ export async function readAttachments(
   }
 
   return { attachments, errors };
+}
+
+/** How wide a card's preview is drawn: enough for a 96 px card on a 2× screen. */
+const THUMB_MAX_PX = 240;
+
+/**
+ * A small JPEG preview of an image attachment, for its card in the conversation (spec §7.7). The worker keeps this in the
+ * activity entry instead of the image, so a stored conversation stays small. Undefined when the picture cannot be drawn;
+ * the card then shows an icon. Needs a canvas, so it is not called by [readAttachments].
+ */
+export function thumbnailOf(data: string, mimeType: ImageMime): Promise<string | undefined> {
+  return imagePreview(data, mimeType, { maxPx: THUMB_MAX_PX, quality: 0.7, maxChars: LIMITS.attachmentThumbChars });
+}
+
+/** The same attachments with a preview drawn for each image that does not have one yet. */
+export async function withThumbs(files: readonly Attachment[]): Promise<Attachment[]> {
+  return Promise.all(
+    files.map(async (f) => (f.kind === 'image' && !f.thumb ? { ...f, thumb: await thumbnailOf(f.data, f.mimeType) } : f)),
+  );
 }
 
 /** An image by its MIME type; a text file by `text/*` or one of the known extensions; anything else is refused. */

@@ -33,6 +33,7 @@ import type {
   ActionStatus,
   ActivityEntry,
   Attachment,
+  AttachedFile,
   AttentionCategory,
   AttentionRequest,
   AttentionResponseKind,
@@ -119,7 +120,9 @@ function attachmentsInput(v: unknown): Attachment[] | null {
       if (imageTypeOf(head) !== r.mimeType) return null;
       imageBytes += size;
       if (imageBytes > LIMITS.attachmentImagesBytes) return null;
-      files.push({ kind: 'image', name: r.name, mimeType: r.mimeType as ImageMime, data: r.data as string });
+      // The card's preview is display-only: a malformed one is dropped, never a reason to refuse the command.
+      const thumb = typeof r.thumb === 'string' && r.thumb.length <= LIMITS.attachmentThumbChars && isImageUrl(r.thumb) ? r.thumb : undefined;
+      files.push({ kind: 'image', name: r.name, mimeType: r.mimeType as ImageMime, data: r.data as string, ...(thumb && { thumb }) });
     } else if (r.kind === 'text') {
       if (!isStr(r.data, LIMITS.attachmentTextChars)) return null;
       textChars += r.data.length;
@@ -128,6 +131,19 @@ function attachmentsInput(v: unknown): Attachment[] | null {
     } else return null;
   }
   return files;
+}
+
+/** A `data:` URL of an image type the sidebar draws; anything else in that field is not a preview. */
+function isImageUrl(s: string): boolean {
+  return /^data:image\/(jpeg|png|webp|gif);base64,/.test(s);
+}
+
+/**
+ * The files a message attached, as the conversation shows them: names and kinds, and a thumbnail for an image. The bytes
+ * stay out of the activity log (spec §7.7, §13), so a stored conversation costs the cards, not the files.
+ */
+function fileRefs(files: readonly Attachment[]): AttachedFile[] {
+  return files.map((f) => ({ name: f.name, kind: f.kind, mimeType: f.mimeType, ...(f.kind === 'image' && f.thumb ? { thumb: f.thumb } : {}) }));
 }
 
 /**
@@ -785,7 +801,9 @@ export class SessionController {
       if (!models) throw new Error(`Couldn’t load ${PROVIDERS[provider].label}’s model list. Check your connection, then try again.`);
       if (!models.some((m) => m.id === modelId)) {
         throw new Error(
-          `That ${PROVIDERS[provider].short} model isn’t available here: only models that accept images and text, support tools, and speak chat completions. Choose another, or start a new session with one.`,
+          provider === 'opencode-go'
+            ? 'That model isn’t on the OpenCode Go shortlist this extension offers: choose one of the models in the picker, or start a new session with one.'
+            : `That ${PROVIDERS[provider].short} model isn’t available here: only models that accept images and text, support tools, and speak chat completions. Choose another, or start a new session with one.`,
         );
       }
     }
@@ -824,7 +842,7 @@ export class SessionController {
     s.modelId = modelId;
     prefs.set({ lastModelId: modelId }).catch(() => {});
     const run = this.claim(s, 'start');
-    this.note(s, run.runId, { kind: 'user', text: task, ...(files.length > 0 && { files: files.map((f) => f.name) }) });
+    this.note(s, run.runId, { kind: 'user', text: task, ...(files.length > 0 && { files: fileRefs(files) }) });
     void this.setupRun(s, run, task, files);
     return { sessionId: s.sessionId };
   }
@@ -845,7 +863,7 @@ export class SessionController {
       this.move(s, 'start');
       s.result = null;
       s.failure = null;
-      if (record) this.note(s, run.runId, { kind: 'user', text, ...(files.length > 0 && { files: files.map((f) => f.name) }) });
+      if (record) this.note(s, run.runId, { kind: 'user', text, ...(files.length > 0 && { files: fileRefs(files) }) });
       this.changed(s);
       void this.continueRun(s, run, text, files);
       return;
@@ -853,7 +871,7 @@ export class SessionController {
     // The conversation is gone (completed, or the worker restarted): a fresh one with a summary (spec §11.2), framed as
     // earlier work, not as an interrupted task.
     const fresh = this.claim(s, 'start');
-    if (record) this.note(s, fresh.runId, { kind: 'user', text, ...(files.length > 0 && { files: files.map((f) => f.name) }) });
+    if (record) this.note(s, fresh.runId, { kind: 'user', text, ...(files.length > 0 && { files: fileRefs(files) }) });
     void this.setupRun(s, fresh, text, files, recovery ? { summary: recovery, kind: 'follow_up' } : undefined);
   }
 
@@ -910,7 +928,7 @@ export class SessionController {
     const guidance = clip(text?.trim() ?? '', 4_000);
     const run = this.claim(s, 'resume');
     this.note(s, run.runId, { kind: 'status', text: 'Resuming from a fresh look at the page.' });
-    if (guidance || files.length) this.note(s, run.runId, { kind: 'user', text: guidance, ...(files.length > 0 && { files: files.map((f) => f.name) }) });
+    if (guidance || files.length) this.note(s, run.runId, { kind: 'user', text: guidance, ...(files.length > 0 && { files: fileRefs(files) }) });
     // Fresh conversation, new observation, recovery summary; nothing is replayed (spec §11.2). Files alone still get a
     // line saying the user gave them, so they are not read as page content.
     const added = guidance || (files.length ? 'The attached files.' : '');

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CURATED_MODELS, isOpencode, isValidModelId, modelOption, opencodeModels, openRouterModels, providerModelId, providerOf } from '../../lib/agent/models';
+import { CURATED_MODELS, isOpencode, isValidModelId, modelOption, OPENCODE_GO_MODELS, opencodeModels, openRouterModels, providerModelId, providerOf } from '../../lib/agent/models';
 
 describe('isValidModelId', () => {
   it.each(['anthropic/claude-sonnet-5.5', 'openai/gpt-6.1-sol', 'xiaomi/mimo-v2.6-pro-ultraspeed', 'a/b'])(
@@ -179,15 +179,30 @@ describe('opencodeModels', () => {
   });
 
   it('drops free-tier models: other clients get 403 for them, Go included', () => {
-    const catalog = { data: [entry('paid', { cost: { text: { output: { price: 3 } } } }), entry('free', { cost: { text: { output: { price: 0 } } } })] };
-    expect(opencodeModels(catalog, 'opencode').map((m) => m.id)).toEqual(['opencode:paid']);
-    expect(opencodeModels(catalog, 'opencode-go').map((m) => m.id)).toEqual(['opencode-go:paid']);
+    const paid = entry('deepseek-v4.1-flash', { cost: { text: { output: { price: 3 } } } });
+    const catalog = { data: [paid, entry('free', { cost: { text: { output: { price: 0 } } } })] };
+    expect(opencodeModels(catalog, 'opencode').map((m) => m.id)).toEqual(['opencode:deepseek-v4.1-flash']);
+    expect(opencodeModels(catalog, 'opencode-go').map((m) => m.id)).toEqual(['opencode-go:deepseek-v4.1-flash']);
   });
 
   it("caps the output at 32,768 tokens and keeps each plan's own ID prefix", () => {
-    const big = { data: [entry('huge', { limit: { context: 1_000_000, output: 384_000 } })] };
-    expect(opencodeModels(big, 'opencode')[0]).toMatchObject({ id: 'opencode:huge', maxOutput: 32_768 });
-    expect(opencodeModels(big, 'opencode-go')[0]).toMatchObject({ id: 'opencode-go:huge', provider: 'opencode-go' });
+    const big = { data: [entry('kimi-k3', { limit: { context: 1_000_000, output: 384_000 } })] };
+    expect(opencodeModels(big, 'opencode')[0]).toMatchObject({ id: 'opencode:kimi-k3', maxOutput: 32_768 });
+    expect(opencodeModels(big, 'opencode-go')[0]).toMatchObject({ id: 'opencode-go:kimi-k3', provider: 'opencode-go' });
+  });
+
+  it('offers Go the shortlist only, as tested models, while pay-as-you-go keeps the whole catalog', () => {
+    const data = [...OPENCODE_GO_MODELS.map((id) => entry(id)), entry('glm-5.3'), entry('kimi-k9')];
+    const go = opencodeModels({ data }, 'opencode-go');
+    expect(go.map((m) => m.id)).toEqual([...OPENCODE_GO_MODELS].sort().map((id) => `opencode-go:${id}`));
+    expect(go.every((m) => m.tested && m.provider === 'opencode-go')).toBe(true);
+    expect(opencodeModels({ data }, 'opencode').map((m) => m.id)).toHaveLength(data.length);
+  });
+
+  it('shortlists five distinct Go models, DeepSeek V4.1 Flash among them', () => {
+    expect(OPENCODE_GO_MODELS).toHaveLength(5);
+    expect(new Set(OPENCODE_GO_MODELS).size).toBe(5);
+    expect(OPENCODE_GO_MODELS).toContain('deepseek-v4.1-flash');
   });
 
   it('returns nothing for a malformed response', () => {

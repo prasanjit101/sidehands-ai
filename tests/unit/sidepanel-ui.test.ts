@@ -260,6 +260,45 @@ describe('App', () => {
     expect(chat.indexOf('section class="card attention"')).toBeGreaterThan(chat.indexOf('Conversation and activity'));
   });
 
+  // What a message carried is shown as what it was (spec §7.7): cards, and an image's own preview.
+  it('shows attached files as cards and a screenshot as a picture in the conversation', () => {
+    const html = renderApp(
+      panelState({
+        activity: [
+          {
+            id: 'a1',
+            sessionId: 's1',
+            runId: 'r1',
+            at: 1,
+            kind: 'user',
+            text: 'Compare these',
+            files: [
+              { name: 'logo.png', kind: 'image', mimeType: 'image/png', thumb: 'data:image/jpeg;base64,AAAA' },
+              { name: 'notes.md', kind: 'text', mimeType: 'text/markdown' },
+            ],
+          },
+          {
+            id: 'a2',
+            sessionId: 's1',
+            runId: 'r1',
+            at: 2,
+            kind: 'tool',
+            callId: 'c1',
+            tool: 'capture_page',
+            status: 'success',
+            summary: 'Captured the visible area of the tab',
+            shot: 'data:image/jpeg;base64,BBBB',
+          },
+        ],
+      }),
+    );
+    const chat = html.slice(html.indexOf('id="panel-chat"'), html.indexOf('id="panel-output"'));
+    expect(chat).toContain('aria-label="Files in this message"');
+    expect(chat).toMatch(/<img src="data:image\/jpeg;base64,AAAA" alt=""\/>/);
+    expect(chat).toContain('notes.md');
+    expect(chat).toMatch(/<img src="data:image\/jpeg;base64,BBBB"/);
+  });
+
   // After Stop the box is the way on: it says Resume, takes an optional line, and sends it as guidance.
   it('turns the composer into Resume after Stop, with an optional guidance line', () => {
     const html = renderApp(panelState());

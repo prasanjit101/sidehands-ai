@@ -20,6 +20,8 @@ export interface ToolActivity {
   summary: string;
   script?: { mode: 'extract' | 'action'; purpose: string; code: string; world?: 'isolated' | 'page' };
   datasetId?: string;
+  /** `data:image/jpeg;base64,…` of a screenshot this call took, for its card in the conversation. */
+  shot?: string;
 }
 
 export interface ToolContext {

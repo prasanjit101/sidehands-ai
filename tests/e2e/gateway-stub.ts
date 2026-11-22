@@ -45,7 +45,7 @@ export const OPENROUTER_CATALOG = [
   { id: 'acme/vision-no-tools', name: 'Acme Vision No Tools', context_length: 128_000, architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] }, supported_parameters: ['temperature'] },
 ];
 
-/** OpenCode Console's catalog for the e2e build: one supported model, plus a text-only and a translated one it must hide. */
+/** OpenCode Console's catalog for the e2e build: one pay-as-you-go model, one on our Go shortlist, and two it must hide. */
 const opencodeEntry = (id: string, name: string, extra: Record<string, unknown> = {}) => ({
   id,
   name,
@@ -58,6 +58,7 @@ const opencodeEntry = (id: string, name: string, extra: Record<string, unknown> 
 });
 export const OPENCODE_CATALOG = [
   opencodeEntry('acme-vision-agent', 'Acme Vision Agent'),
+  opencodeEntry('kimi-k3', 'Kimi K3'),
   opencodeEntry('acme-text-only', 'Acme Text Only', { modalities: { input: ['text'], output: ['text'] } }),
   opencodeEntry('acme-messages-only', 'Acme Messages Only', { api: { messages: { base_url: 'https://opencode.ai/inference/anthropic/v1' } } }),
 ];

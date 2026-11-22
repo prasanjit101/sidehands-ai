@@ -72,9 +72,12 @@ driver's `popup` signal instead.
 - `start` and `message` take an optional `attachments` array (spec §7.7). `attachmentsInput()` validates the whole list
   or refuses the command: at most `attachmentFilesMax` files, a name up to `attachmentNameMax`, canonical base64 for an
   image (pad bits included, as libfx requires), the bytes matching the declared image type, and the per-file and total
-  byte/character limits. `imagesAllowed()` refuses an image for a model without image support before the turn starts;
-  `message` refuses files while the turn is running (steering is text only). The accepted names are recorded as `files`
-  on the user's activity entry.
+  byte/character limits. An image's optional `thumb` (the card preview the sidebar drew) is kept only when it is a
+  `data:image/(jpeg|png|webp|gif);base64,` URL within `attachmentThumbChars`; anything else in that field is dropped, not
+  a reason to refuse a message the user can see is fine. It never reaches the prompt. `imagesAllowed()` refuses an image
+  for a model without image support before the turn starts; `message` refuses files while the turn is running (steering is
+  text only). `fileRefs()` records the accepted files as cards on the user's activity entry — name, kind, and the preview
+  for an image — never the files' bytes.
 - `start`, `new_session`, `clear_history`, `open_session` must name the port's own tab. `message`, `resume`, `close`,
   `respond`, `revoke_grant` must name the tab's current session. `stop` may also name the task running on another tab
   (the sidebar offers that instead of a transfer, spec §3.1; `otherRunning` carries its generation).

@@ -27,6 +27,7 @@ import { normalizeRecords } from '../data/export';
 import type { HostToolSpec, JsonSchema } from '../engine/types';
 import { actionGrantCovers, actionScriptGrantable, webmcpGrantCovers } from '../session/grants';
 import { diag } from '../shared/diag';
+import { imagePreview } from '../shared/image-preview';
 import { LIMITS } from '../shared/limits';
 import type { ActionRecord, ApprovalDetail, Grant, PageToolRecord, ToolOutcome, ToolStatus } from '../shared/types';
 import { callPageTool } from '../webmcp/bridge';
@@ -123,6 +124,9 @@ const redactTokens = (s: string) =>
     .replace(/((?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|auth(?:orization)?|session(?:id)?|cookie|otp)["']?\s*[:=]\s*["']?)[^\s"'&,;}]+/gi, '$1[redacted]');
 const SECRET_KEY = /^(auth(orization)?|cookies?|set-cookie|session([-_]?(id|key|token))?|sid)$/i;
 
+/** Long edge of a screenshot card's picture: big enough to read the page, small enough to sit in every state push. */
+const SHOT_MAX_PX = 900;
+
 /** Secret-named fields hidden and token-shaped text redacted at any depth (bounded). */
 function redactResult(v: unknown, depth = 0): unknown {
   if (typeof v === 'string') return redactTokens(v);
@@ -147,6 +151,20 @@ function bounded(out: ToolOutcome): ToolOutcome {
     data: { truncatedResult: clip(json, LIMITS.toolResultMaxChars) },
     ...(images && { images }),
   };
+}
+
+/**
+ * A screenshot as a card in the conversation: a small JPEG copy, drawn once here. Every state push carries the
+ * activity log, so the stored copy is a card-sized picture (spec §7.7), not the screenshot the model received. When
+ * it cannot be drawn, the screenshot itself is kept if it still fits, and a larger one stays a plain row.
+ */
+async function shotUrl(out: ToolOutcome): Promise<string | undefined> {
+  const shot = out.images?.[0];
+  if (!shot) return undefined;
+  const preview = await imagePreview(shot.data, shot.mimeType, { maxPx: SHOT_MAX_PX, quality: 0.65, maxChars: LIMITS.activityShotChars });
+  if (preview) return preview;
+  const raw = `data:${shot.mimeType};base64,${shot.data}`;
+  return raw.length <= LIMITS.activityShotChars ? raw : undefined;
 }
 
 function thrown(ctx: ToolContext, e: unknown): ToolOutcome {
@@ -1075,7 +1093,13 @@ export function buildHostTools(ctx: ToolContext, startTools: PageToolRecord[]): 
           };
         }
         const datasetId = (out.data as { datasetId?: unknown } | undefined)?.datasetId;
-        ctx.activityUpdate(id, { status: out.status, summary: logged(out.summary, 500), ...(typeof datasetId === 'string' && { datasetId }) });
+        const shot = await shotUrl(out);
+        ctx.activityUpdate(id, {
+          status: out.status,
+          summary: logged(out.summary, 500),
+          ...(typeof datasetId === 'string' && { datasetId }),
+          ...(shot && { shot }),
+        });
         // Spec §15: uncertain vs success vs cancelled for every tool (the engine's tool_end has only isError).
         diag('tool.outcome', { tool: d.name, status: out.status });
         return bounded(out);

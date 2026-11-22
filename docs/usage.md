@@ -79,7 +79,9 @@ Tips:
 ### Attach a file
 
 Click the **paperclip** in the message box to attach files to a task, or to a follow-up message in the same session. Each
-file shows as a chip above the box; click its **×** to remove it.
+file shows as a small card above the box — the picture itself for an image, its file icon otherwise — and clicking its
+**×** removes it. Sent files stay in the conversation as the same cards, and a screenshot the agent takes appears there
+too, small enough to read inline; click it to see it larger, and click again (or press Escape) to close it.
 
 - **Images** (PNG, JPEG, GIF, WebP) are read by the model as images, so the model must be image-capable (see
   [below](#choosing-a-provider-and-model)). A text-only model refuses them.
@@ -107,6 +109,9 @@ A command is never sent to the agent. `/stop` and `/resume` use the session you 
 pending approval card. **Enter** runs a complete command and completes a unique prefix first (`/st` → `/stop`), and
 **Escape** clears a half-typed command while the menu is showing. The send button still follows the message rules, so in a
 blocked box a command runs with Enter.
+
+There is no `/compact`. The agent's history is compacted by the engine on its own, only when a request would overflow the
+model's context, so there is nothing for the sidebar to trigger. `/new` is how you shed context deliberately.
 
 ## Choosing a provider and model
 

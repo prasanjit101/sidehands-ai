@@ -57,8 +57,27 @@ export type ImageMime = 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
  * text data is the file's UTF-8 text.
  */
 export type Attachment =
-  | { kind: 'image'; name: string; mimeType: ImageMime; data: string }
+  | {
+      kind: 'image';
+      name: string;
+      mimeType: ImageMime;
+      data: string;
+      /** Card preview drawn by the sidebar (`data:` URL). Display only: it never reaches the model. */
+      thumb?: string;
+    }
   | { kind: 'text'; name: string; mimeType: string; data: string };
+
+/**
+ * A file as the conversation shows it: the name and kind, plus a small preview for an image. The file's bytes are not
+ * kept in the activity log (spec §7.7, §13); the preview is what the card needs.
+ */
+export interface AttachedFile {
+  name: string;
+  kind: 'image' | 'text';
+  mimeType: string;
+  /** `data:image/jpeg;base64,…` of a thumbnail, when the sidebar could draw one. */
+  thumb?: string;
+}
 
 export interface PageToolAnnotations {
   readOnlyHint?: boolean;
@@ -186,7 +205,7 @@ interface ActivityBase {
 }
 
 export type ActivityEntry =
-  | (ActivityBase & { kind: 'user'; text: string; steering?: boolean; files?: string[] })
+  | (ActivityBase & { kind: 'user'; text: string; steering?: boolean; files?: AttachedFile[] })
   | (ActivityBase & { kind: 'assistant'; text: string })
   | (ActivityBase & {
       kind: 'tool';
@@ -196,6 +215,8 @@ export type ActivityEntry =
       summary: string;
       script?: { mode: 'extract' | 'action'; purpose: string; code: string; world?: 'isolated' | 'page' };
       datasetId?: string;
+      /** A screenshot the tool took, as a `data:image/jpeg;base64,…` URL small enough to keep (capture_page). */
+      shot?: string;
     })
   /** `reconciled`: the user answered a recovery card; recovery treats every action before it as settled (spec §11.2). */
   | (ActivityBase & { kind: 'status'; text: string; reconciled?: boolean })

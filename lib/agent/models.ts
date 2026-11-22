@@ -153,6 +153,14 @@ const OPENCODE_MAX_OUTPUT = 32_768;
 const isImage = (list: unknown) => Array.isArray(list) && list.some((m) => typeof m === 'string' && m.startsWith('image/'));
 
 /**
+ * OpenCode Go's shortlist (spec §7.2.1): the five most capable models of Console's Go catalog, in the picker's
+ * alphabetical order. Curated here, so they are offered as tested — the picker adds no untested label — while
+ * Console's own catalog entry still supplies each name and limits. DeepSeek V4.1 Flash stays for its cheap, high
+ * allowance coding. Pay-as-you-go offers the whole catalog.
+ */
+export const OPENCODE_GO_MODELS: readonly string[] = ['deepseek-v4.1-flash', 'kimi-k3', 'kimi-k3.1-pro', 'mimo-v2.6-pro', 'step-5-preview'];
+
+/**
  * The Console models this extension supports for `provider`: text and image in, text out, tool calling, and chat
  * completions native. Free-tier models are dropped: Console answers other clients with 403 for them (Go included).
  */
@@ -162,6 +170,7 @@ export function opencodeModels(response: unknown, provider: 'opencode' | 'openco
   const out: ModelOption[] = [];
   for (const m of data as OpenCodeModel[]) {
     if (typeof m?.id !== 'string' || !OPENCODE_ID.test(`${provider}:${m.id}`)) continue;
+    if (provider === 'opencode-go' && !OPENCODE_GO_MODELS.includes(m.id)) continue;
     const a = m.modalities;
     if (!has(a?.input, 'text') || !isImage(a?.input) || !has(a?.output, 'text')) continue;
     if (m.capabilities?.tools?.supported !== true) continue;
@@ -172,7 +181,7 @@ export function opencodeModels(response: unknown, provider: 'opencode' | 'openco
       id: `${provider}:${m.id}`,
       label: name,
       image: true,
-      tested: false,
+      tested: provider === 'opencode-go', // the Go shortlist is ours, so it carries no untested label
       provider,
       contextWindow: positive(m.limit?.context),
       maxOutput: Math.min(positive(m.limit?.output) ?? OPENCODE_MAX_OUTPUT, OPENCODE_MAX_OUTPUT),

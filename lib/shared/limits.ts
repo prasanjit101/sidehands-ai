@@ -50,6 +50,10 @@ export const LIMITS = {
   attachmentTextChars: 40_000,
   attachmentTextTotalChars: 80_000,
   attachmentNameMax: 120,
+  /** A card preview of an attached image, kept in the activity log for display (never sent to a model). */
+  attachmentThumbChars: 64_000,
+  /** A screenshot kept for its card in the conversation, as a card-sized JPEG; larger than this, the row has no picture. */
+  activityShotChars: 200_000,
 
   // Retention (spec §9.5.5, §11.3 storage growth, §13): sessions that are not running and untouched this long are
   // deleted at startup, unless they are the current session of an open tab in this browser lifetime.

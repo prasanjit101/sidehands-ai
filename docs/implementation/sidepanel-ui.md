@@ -131,6 +131,24 @@ Malformed events and events from a superseded Port are ignored.
 
 `useCommand` reports `uncertain` so callers never resend uncertain commands as-is.
 
+**Look and feel.** The panel is dark only, with one accent green: it sits beside a bright page all day, and a second
+brightness in the same window was worse than a theme toggle. `styles.css` is the whole visual language — one token set for
+ink, surface, border and the single accent, one type scale (`--fs-2xs` to `--fs-lg`, so nothing picks its own size), one
+space rhythm, four radii — and no rule invents a colour or a size. Accent is reserved for what is live (running, the
+result) and for the action that moves a task on; everything else is a tint or a hairline. Contrast is budgeted, not
+eyeballed: body, secondary and micro-label text are all above 4.5:1 on every surface. Your messages are soft green bubbles
+on the right (their speaker label stays for screen readers only; steering is named), agent text is plain, a tool call is
+one quiet row, and the result is a green-tinted card.
+
+**Files as cards.** What a message carried is shown as what it was (spec §7.7): `FileCards` renders a pending or sent file
+as a small card — an image shows its own preview, anything else its kind, with the name under it and a remove button
+while it is still in the composer. The preview is drawn in the sidebar at attach time (`files.ts` → `imagePreview`) and
+travels with the attachment so the worker can store it instead of the image. A screenshot the agent takes is the same
+idea from the other side: the worker draws a 900 px copy of the capture (`imagePreview`, `OffscreenCanvas` in the service
+worker) and records it on the tool entry, so the conversation shows the picture and clicking it opens the panel over
+itself (Escape or a second click closes it). Both previews are display only: `promptInput` reads `kind`, `mimeType` and
+`data` and nothing else, and the stored copies are what the activity log costs.
+
 **Views, not tabs.** The panel is a workspace for the task it is bound to, so its name is the header and the conversation
 is the page. Beside it there are exactly two views, and neither is a peer of the work: **this task's output** (the header
 chip, only when the task collected something) and **settings** (the header gear). All three stay mounted, so a draft, an
@@ -183,7 +201,7 @@ with a fresh observation (spec §11.2), never a replay.
 
 Enter sends and Shift+Enter adds a newline. IME composition is respected. The text is cleared on submit. It is restored only when the command certainly did not take effect. Restoring after an uncertain failure would turn a task that was in fact started into a duplicate steering message (A03).
 
-**Slash commands.** Typing a message that starts with `/` can drive the box directly: `/help` (open the command menu), `/new` (new session on this tab), `/stop` (stop the running task) and `/resume` (continue a stopped or failed one). Each maps to a panel command a control already sends — `new_session`, `stop`, `resume` — so there is no separate protocol and no extra state: one table in `commands.ts` feeds both the menu and the parser, so a listed entry is always runnable. `parseSlash` is pure and returns null for every other message, so ordinary text is untouched. A command is handled before the `blocked` check, because `/help` and `/stop` must work in a box that would refuse a message; the send button still follows the message rules, so in a blocked box a command is run with Enter, and otherwise either the button or Enter works. `busy` still applies. `/stop` is fenced with the rendered `generation` and needs an active session (and says so when the task is already stopping), `/resume` follows `canResume(status, null)` so it can never skip a pending approval, and a command that can't run says why in the composer instead of sending anything. Command text is never sent as a message and never reaches the activity log. While the input is one word starting with `/`, the menu lists the commands whose name starts with what was typed — all of them for a bare `/` — above the textarea, inside the card; clicking an entry inserts its usage and returns focus to the box, Enter completes a unique prefix, and Escape clears it. In Resume mode the box is a guidance line sent to the agent, so the menu is hidden and nothing typed there is treated as a command.
+**Slash commands.** Typing a message that starts with `/` can drive the box directly: `/help` (open the command menu), `/new` (new session on this tab), `/stop` (stop the running task) and `/resume` (continue a stopped or failed one). Each maps to a panel command a control already sends — `new_session`, `stop`, `resume` — so there is no separate protocol and no extra state: one table in `commands.ts` feeds both the menu and the parser, so a listed entry is always runnable. `parseSlash` is pure and returns null for every other message, so ordinary text is untouched. A command is handled before the `blocked` check, because `/help` and `/stop` must work in a box that would refuse a message; the send button still follows the message rules, so in a blocked box a command is run with Enter, and otherwise either the button or Enter works. `busy` still applies. `/stop` is fenced with the rendered `generation` and needs an active session (and says so when the task is already stopping), `/resume` follows `canResume(status, null)` so it can never skip a pending approval, and a command that can't run says why in the composer instead of sending anything. Command text is never sent as a message and never reaches the activity log. While the input is one word starting with `/`, the menu lists the commands whose name starts with what was typed — all of them for a bare `/` — above the textarea, inside the card; clicking an entry inserts its usage and returns focus to the box, Enter completes a unique prefix, and Escape clears it. The rows are left-aligned like every other menu row, not centered labels: the global `button` rule centers its content, so `.slash-menu button` sets `justify-content: flex-start` the way `.menu-items > button` does. In Resume mode the box is a guidance line sent to the agent, so the menu is hidden and nothing typed there is treated as a command. There is deliberately no `/compact`: compaction happens inside fx and only when a request would overflow the model's context, so it is not a shortcut for a control and has no panel command (engine.md "Known limitations").
 
 The composer is rendered when the key is set, while the session is active, or while the session can be resumed. This keeps
 steering available if the key is locked mid-run (A47), and keeps Resume reachable when a remembered key is still locked
@@ -281,6 +299,7 @@ plus prefs (spec §13).
 
 - **Tab binding.** The tab comes only from `?tabId=`. The UI never reads the active tab, and never activates tabs, focuses windows, or uses the clipboard (spec §3.2).
 - **Untrusted text.** Every model or page string is rendered as React text, or as markdown parsed to React elements for assistant and result text, never as HTML (spec §13). `.text` uses `unicode-bidi: plaintext` so RTL text doesn't leak into the surrounding UI; `.md p` and `.md li` carry the same rule, and `.md pre` keeps logical code order. Markdown images are rendered as their alt text, never as an `<img>`: an image URL in model output would otherwise fetch any host, outside the Gateway-only destination rule (spec §13). A link is rendered as a real link (`https`, `mailto` and the other safe schemes only) and opens only when the user clicks it.
+- **File and screenshot cards are not a way in.** The only `<img>` the panel renders for content is a card preview, and both come from the extension itself: an attachment preview must match `data:image/(jpeg|png|webp|gif);base64,` within `attachmentThumbChars` (the worker drops anything else without refusing the message), and a screenshot card is re-encoded as a JPEG by the worker's own canvas before it is stored, so its `src` is never page- or model-controlled. Preview bytes never reach a model, and markdown images are still alt text.
 - **What you see is what runs** (spec §9.5.3: "the approval card's visible source is the control").
   - `reveal()` replaces these characters with `⟨U+XXXX⟩`:
     - every `\p{C}` character (control, format, surrogate, private-use, unassigned) except tab, LF, and the CR of a CRLF,
@@ -306,6 +325,7 @@ plus prefs (spec §13).
 | The approval card shows the whole source inline | A 32 KiB script makes a long card | Collapse with an explicit "show all N lines" control, keeping the Allow buttons disabled until it is expanded. |
 | Preview has only Previous/Next, 25 rows per page | There's no jumping to a row range | Add an offset input if users need it. |
 | The activity log is not virtualized | It is bounded by `LIMITS.activityInState` (200) | Virtualize if the cap is raised. |
+| Screenshot cards ride in every snapshot | Each kept screenshot adds up to `LIMITS.activityShotChars` (200k) to the snapshot the panel receives; a run with many screenshots makes larger pushes. The worker stores a 900 px JPEG preview, not the capture, so the cost is card-sized. | Strip `shot` from all but the newest few entries in `buildState`, or store previews in their own object store and reference them. |
 | UI tests are server-rendered markup only | Click flows (confirm step, retry, composer restore) are covered by review, not tests | Add jsdom plus Testing Library, or Playwright sidebar tests (`openSidebarPage`). |
 
 ## Needs verification on real Chrome
@@ -342,6 +362,8 @@ pnpm exec vitest run tests/unit/commands.test.ts tests/unit/panel-client.test.ts
   - Resume is the composer's action when the slot is free and is disabled while another tab runs.
   - After Stop the composer reads "Resume" with an optional guidance line, and the box is not a dead end.
   - The attention card renders after the activity log; earlier tasks live in the menu under the task's name, and Settings holds no session list.
+  - A message's attached files render as cards: an image's preview is an `<img>`, a text file shows its kind, and a
+    screenshot tool entry renders as its picture rather than a row.
   - The Settings section contains the "Notify me when a task needs me" checkbox, unchecked while the fake browser has no permission, so a broken render is caught without a permission prompt.
   - An empty model choice shows the custom-ID field.
 - `tests/unit/sidepanel-files.test.ts` covers what the sidebar makes of picked files, with real `File` objects: a markdown file becomes a text attachment with its text, an extension-only match still reads as text (empty type, `application/json`), a PNG becomes an image with canonical base64 and no `data:` prefix, `image/jpg` is stored as `image/jpeg`, the bytes decide the image type (PNG saved as `.jpg`, GIF, WebP, and a RIFF file that is not WebP), a non-image named `.png` and an empty or BOM-only file are refused, a PDF and an unsupported extension are refused with a message each, a file that cannot be read is a message rather than a thrown error, an image is refused for a text-only model while a text file is still accepted, the per-image and per-file text limits refuse cleanly, the count limit stops at `LIMITS.attachmentFilesMax` with one message, and already-attached files count toward the count, the text total and the images total.

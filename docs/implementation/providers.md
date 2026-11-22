@@ -136,10 +136,15 @@ Other facts measured on the WASM core:
     Go included.
   The catalog is fetched once per worker and shared by both plans; `limit.context` and `limit.output` become the
   catalog's `context_window`/`max_tokens`, with output capped at 32,768 (a browser step needs far less).
+- **OpenCode Go** offers a shortlist instead of that whole filtered catalog: `OPENCODE_GO_MODELS` in
+  `lib/agent/models.ts` keeps DeepSeek V4.1 Flash, Kimi K3, Kimi K3.1 Pro, MiMo-V2.6-Pro, and Step 5 Preview, the most
+  capable Go models that take images, call tools, and speak chat completions natively. Console's entry still supplies
+  each label and limits, and a Go model outside the shortlist is refused by the same preflight. Since the shortlist is
+  ours, its entries are `tested: true`, so the picker lists them without the untested label.
 - A start with a model of either provider that is not in its list is refused; if the list could not be loaded, the
   refusal says so ("Couldn’t load …'s model list…") instead of blaming the model.
-- OpenRouter and OpenCode models are all marked untested in the picker: no real-API acceptance run yet (A22, A51).
-  Custom IDs stay Gateway-only.
+- OpenRouter and OpenCode pay-as-you-go models are marked untested in the picker: no real-API acceptance run yet (A22,
+  A51). The curated Go shortlist carries no such label. Custom IDs stay Gateway-only.
 
 ## Keys and network (spec §13, §13.1)
 
@@ -171,8 +176,8 @@ Two providers, one vendor and one key format (`oc_sk_…` from the Console's **A
   `reasoning_content`).
 - Every request carries `x-opencode-session`, taken from fx's own `x-session-id`, so one conversation keeps one id across
   its requests. Console routes by it and reuses its prompt cache; Go requires it.
-- There is no Go-specific catalog, so both plans filter the same list. A model the plan does not include comes back 403,
-  which the controller already reports as "the model may not be in your plan".
+- There is no Go-specific catalog, so both plans filter the same list; Go then keeps only the shortlist above. A model
+  the plan does not include comes back 403, which the controller already reports as "the model may not be in your plan".
 - Console reports what each request cost beside the usual usage (`usage.cost`), which the translation ignores: the
   sidebar's own accounting is model requests, not dollars.
 - Go is meant for coding-agent traffic and its docs say traffic is monitored for abuse; the key setup says so.

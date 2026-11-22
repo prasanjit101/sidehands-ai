@@ -140,6 +140,22 @@ describe('parseCommand', () => {
       expect(parseCommand({ id: 'c1', ...start, attachments: [] })).toEqual({ ok: true, cmd: { id: 'c1', ...start } });
     });
 
+    // The card's preview is display-only: a usable one rides along, and anything else is dropped rather than refusing a
+    // message the user can see is fine. It is never read as the image itself.
+    test('keeps a usable image preview and drops anything that is not one', () => {
+      const thumb = 'data:image/jpeg;base64,AAAA';
+      expect(parseCommand({ id: 'c1', ...start, attachments: [{ ...imageFile, thumb }] })).toEqual({
+        ok: true,
+        cmd: { id: 'c1', ...start, attachments: [{ ...imageFile, thumb }] },
+      });
+      for (const bad of ['javascript:alert(1)', 'data:text/html;base64,AAAA', `data:image/jpeg;base64,${'A'.repeat(LIMITS.attachmentThumbChars)}`]) {
+        expect(parseCommand({ id: 'c2', ...start, attachments: [{ ...imageFile, thumb: bad }] })).toEqual({
+          ok: true,
+          cmd: { id: 'c2', ...start, attachments: [imageFile] },
+        });
+      }
+    });
+
     // Canonical base64 for a few bytes over the per-image limit (4 chars per 3 bytes, padded to a multiple of 4).
     const oversized = 'A'.repeat(4_666_672);
 

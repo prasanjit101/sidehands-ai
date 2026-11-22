@@ -21,6 +21,8 @@ const PATHS = {
   attach: 'M21.4 11l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5',
   down: 'M6 9l6 6 6-6',
   more: 'M12 5.5h.01M12 12h.01M12 18.5h.01',
+  file: 'M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5',
+  image: 'M4 5h16v14H4zM9 11a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zM20 16l-4.5-4.5L6 21',
 } as const;
 
 export type IconName = keyof typeof PATHS;
@@ -50,5 +52,40 @@ export function IconButton({ icon, label, className, ...rest }: ButtonHTMLAttrib
     <button type="button" {...rest} className={className ? `icon ${className}` : 'icon'} aria-label={label} title={label}>
       <Icon name={icon} />
     </button>
+  );
+}
+
+/** What a file card needs to know: the same shape for a pending attachment and for one in the conversation. */
+export interface CardFile {
+  name: string;
+  kind: 'image' | 'text';
+  mimeType: string;
+  /** A small preview of an image; absent for text files and when one could not be drawn. */
+  thumb?: string;
+}
+
+/**
+ * Attached files as small cards (spec §7.7): an image shows itself, anything else shows its kind. They are what the
+ * message carried, so they read as objects, not as a run-on list of names.
+ */
+export function FileCards({ label, files, onRemove }: { label: string; files: readonly CardFile[]; onRemove?(at: number): void }) {
+  // A conversation stored by an earlier build names its files and nothing else: the card still reads its name, and
+  // anything without one is not a file card at all. The caller's index is kept, so removing a card removes that file.
+  const cards = files.map((f, at) => ({ f, at })).filter(({ f }): boolean => typeof f?.name === 'string');
+  if (!cards.length) return null;
+  return (
+    <ul className="file-cards" aria-label={label}>
+      {cards.map(({ f, at }) => (
+        <li key={`${f.name} ${at}`} className="file-card">
+          <div className="file-thumb">
+            {f.thumb ? <img src={f.thumb} alt="" /> : <Icon name={f.kind === 'image' ? 'image' : 'file'} size={18} />}
+          </div>
+          <div className="file-name" title={f.name}>
+            {f.name}
+          </div>
+          {onRemove && <IconButton icon="close" className="file-remove" label={`Remove ${f.name}`} onClick={() => onRemove(at)} />}
+        </li>
+      ))}
+    </ul>
   );
 }

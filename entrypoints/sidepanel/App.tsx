@@ -11,10 +11,10 @@ import type { Attachment, ModelOption, ProviderId, SessionRecord, SessionStatus 
 import { useCommand, usePanel, type PanelClient, type Send } from './client';
 import { completeCommand, filterCommands, parseSlash } from './commands';
 import { ActivityLog, AttentionCard, Result } from './Conversation';
-import { ATTACHMENT_ACCEPT, readAttachments } from './files';
+import { ATTACHMENT_ACCEPT, readAttachments, withThumbs } from './files';
 import { KeySettings, KeySetup, LimitsNote, PrivacyNote, Unlock } from './Credentials';
 import { ConfirmButton, Datasets, Debug, ErrorText, Grants, NotifySetting, PageTools } from './Panels';
-import { Icon, IconButton } from './ui';
+import { FileCards, Icon, IconButton } from './ui';
 
 /**
  * The panel's views. The conversation is the workspace for the task this sidebar is bound to; its output is
@@ -768,8 +768,9 @@ function Composer({
   // per file. The input is emptied so choosing the same file again still fires a change.
   const pickFiles = async (picked: File[]) => {
     if (!picked.length) return;
+    // The preview is drawn here, where there is a canvas: the worker keeps it instead of the image's bytes (spec §7.7).
     const { attachments, errors } = await readAttachments(picked, { imageCapable, existing: files });
-    setFiles(attachments);
+    setFiles(await withThumbs(attachments));
     setFileError(errors.length > 0 ? errors.join(' ') : null);
   };
 
@@ -901,23 +902,14 @@ function Composer({
         </ul>
       )}
       {carryFiles && files.length > 0 && (
-        <ul className="files" aria-label="Attached files">
-          {files.map((file, at) => (
-            <li key={`${file.name} ${at}`}>
-              <span className="name" title={file.name}>
-                {file.name}
-              </span>
-              <IconButton
-                icon="close"
-                label={`Remove ${file.name}`}
-                onClick={() => {
-                  setFiles((cur) => cur.filter((_, i) => i !== at));
-                  setFileError(null);
-                }}
-              />
-            </li>
-          ))}
-        </ul>
+        <FileCards
+          label="Attached files"
+          files={files}
+          onRemove={(at) => {
+            setFiles((cur) => cur.filter((_, i) => i !== at));
+            setFileError(null);
+          }}
+        />
       )}
       <textarea
         id="msg"

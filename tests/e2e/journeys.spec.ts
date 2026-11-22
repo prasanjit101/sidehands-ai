@@ -853,7 +853,14 @@ test('J7d a pasted screenshot is refused while steering, then goes to the model 
   const resumed = stub!.requests[before]!;
   expect(userTexts(resumed)[0]).toMatch(/^Resume the task\./);
   expect(resumed.raw).toContain(PNG.slice(0, 40));
-  await expect(activityLog(sb).getByText('Attached: shot.png, image.png')).toBeVisible();
+  // The message's files came back as cards, each image showing its own preview (spec §7.7).
+  const cards = activityLog(sb).getByRole('list', { name: 'Files in this message' }).getByRole('listitem');
+  await expect(cards).toHaveCount(2);
+  const shot = cards.filter({ hasText: 'shot.png' }).locator('img');
+  await expect(shot).toBeVisible();
+  // Drawn by the sidebar, stored by the worker, and loaded here: the preview is a real picture, not a placeholder.
+  await expect.poll(() => shot.evaluate((img) => (img as HTMLImageElement).naturalWidth), { timeout: 10_000 }).toBeGreaterThan(0);
+  await expect(cards.filter({ hasText: 'image.png' }).locator('img')).toBeVisible();
   await expect(sb.getByRole('list', { name: 'Attached files' })).toHaveCount(0);
 });
 
@@ -1768,6 +1775,11 @@ test('J19 capture_page on background A sends A’s pixels to the model, never B�
   expect(r).toBeGreaterThan(200); // A's red…
   expect(g).toBeLessThan(60);
   expect(bl).toBeLessThan(60); // …not B's blue
+  // The same capture is the conversation's card (spec §7.7), drawn in the worker as a card-sized copy: it renders, so
+  // the stored preview is a usable image and the extension's CSP allows it.
+  const card = activityLog(sb).locator('figure.shot img');
+  await expect(card).toHaveCount(1);
+  await expect.poll(() => card.evaluate((img) => (img as HTMLImageElement).naturalWidth), { timeout: 10_000 }).toBeGreaterThan(0);
 });
 
 // J20 — A14, A17, spec §3.2: leaving a page with a leave-page guard would make Chrome bring A to the front (Phase 0 P8),
@@ -2161,7 +2173,7 @@ test('J29 an OpenCode session offers only its chat-completions models and runs t
   const sb = track(await sidebarFor(ext, a.tabId));
   try {
     await connectProvider(sb, 'opencode', 'OpenCode Console API key', 'oc_sk_e2e_dummy_0123456789');
-    await expect.poll(() => sb.locator('#model option').allTextContents()).toEqual(['Acme Vision Agent (untested)']);
+    await expect.poll(() => sb.locator('#model option').allTextContents()).toEqual(['Acme Vision Agent (untested)', 'Kimi K3 (untested)']);
 
     stub!.script(
       callTool('inspect_page', { mode: 'interactive' }),
@@ -2186,13 +2198,14 @@ test('J29 an OpenCode session offers only its chat-completions models and runs t
   }
 });
 
-// J29b — spec §7.2: OpenCode Go is its own provider: the Go endpoint and the Go key, with the same catalog.
-test('J29b an OpenCode Go session uses the Go endpoint, not pay-as-you-go', async ({ ext }) => {
+// J29b — spec §7.2: OpenCode Go is its own provider: the Go endpoint and the Go key, offering our shortlist without
+// the untested label that the pay-as-you-go catalog entries carry.
+test('J29b an OpenCode Go session uses the Go endpoint and our shortlist', async ({ ext }) => {
   const a = await tab(ext, 'form.html');
   const sb = track(await sidebarFor(ext, a.tabId));
   try {
     await connectProvider(sb, 'opencode-go', 'OpenCode Go API key', 'oc_sk_e2e_go_0123456789');
-    await expect.poll(() => sb.locator('#model option').allTextContents()).toEqual(['Acme Vision Agent (untested)']);
+    await expect.poll(() => sb.locator('#model option').allTextContents()).toEqual(['Kimi K3']);
 
     stub!.script(
       callTool('inspect_page', { mode: 'interactive' }),
@@ -2202,6 +2215,7 @@ test('J29b an OpenCode Go session uses the Go endpoint, not pay-as-you-go', asyn
     await startTask(sb, 'What fields does this form have?');
     await expect(statusOf(sb)).toHaveText(/Completed/, { timeout: 45_000 });
     expect(stub!.requests.every((r) => r.url === OPENCODE_GO_CHAT && r.bearer && r.session)).toBe(true);
+    expect(JSON.parse(stub!.requests[0]!.raw)).toMatchObject({ model: 'kimi-k3' }); // the shortlist entry, not acme-vision-agent
   } finally {
     await resetProvider(ext, sb, a.tabId, 'opencode-go');
   }
