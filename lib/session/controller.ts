@@ -15,7 +15,7 @@ import { appendText, promptInput } from '../agent/attachments';
 import { buildInstructions } from '../agent/instructions';
 import { CHAT_URLS, CURATED_MODELS, isOpencode, isValidModelId, modelOption, OPENCODE_MODELS_URL, opencodeModels, OPENROUTER_MODELS_URL, openRouterModels, PROVIDERS, providerModelId, providerOf } from '../agent/models';
 import { attachTabTarget } from '../cdp/driver';
-import { inspectPage, RefRegistry } from '../cdp/snapshot';
+import { defang, inspectPage, RefRegistry } from '../cdp/snapshot';
 import type { TabTarget, TargetSignal } from '../cdp/target';
 import { keyVault } from '../credentials/vault';
 import { FIELDS_MAX, inferFields, mergeRows, toCsv, toJson } from '../data/export';
@@ -515,6 +515,7 @@ export class SessionController {
     this.record({ kind: 'tab_removed', tabId, windowClosing, at: Date.now() });
     this.later(() => {
       for (const s of this.sessions.values()) {
+        if (s.helperTabs?.some((x) => x.tabId === tabId)) this.dropHelper(s, tabId);
         if (s.ownerTabId !== tabId || s.browserSessionId !== this.bsid) continue;
         // Closing the task tab stops its task, even in the background (spec §3.4, A06); other tabs: nothing (A07).
         if (isActive(s.status)) this.stop(s, windowClosing ? 'Stopped: the window was closed.' : 'Stopped: the task tab was closed.');
@@ -525,6 +526,14 @@ export class SessionController {
 
   onTabActivated(tabId: number, windowId: number): void {
     this.record({ kind: 'tab_activated', tabId, windowId, at: Date.now() });
+    // A helper tab the user looked at is theirs from now on: the agent never closes it (spec §3.7).
+    this.later(() => {
+      for (const s of this.sessions.values()) {
+        if (!s.helperTabs?.some((x) => x.tabId === tabId && !x.user)) continue;
+        s.helperTabs = s.helperTabs.map((x) => (x.tabId === tabId ? { ...x, user: true } : x));
+        this.changed(s);
+      }
+    });
   }
 
   onTabReplaced(addedTabId: number, removedTabId: number): void {
@@ -1004,6 +1013,11 @@ export class SessionController {
     // takes a fresh conversation with a summary on this tab instead (spec §8.3, §11.2).
     if (cur) this.dropRun(cur);
     this.dropRun(s);
+    // Tab ids from an earlier browser session may name the user's tabs now (spec §3.7).
+    if (s.browserSessionId !== this.bsid) {
+      s.helperTabs = [];
+      s.helperGroupId = undefined;
+    }
     s.ownerTabId = tabId;
     s.ownerWindowId = tab.windowId;
     s.browserSessionId = this.bsid;
@@ -1262,12 +1276,12 @@ export class SessionController {
     }
   }
 
-  private async attach(s: SessionRecord, run: Run): Promise<TabTarget | null> {
+  /** `tabId`: the task's main tab, or one of its helper tabs (spec §3.7). Never the active tab (spec §6.4). */
+  private async attach(s: SessionRecord, run: Run, tabId = s.ownerTabId): Promise<TabTarget | null> {
     let target: TabTarget | null = null;
     try {
-      // The explicit owner tab, never the active one (spec §6.4).
       target = await attachTabTarget(
-        s.ownerTabId,
+        tabId,
         (sig) => {
           if (target) this.onSignal(s, run, target, sig);
         },
@@ -1298,8 +1312,10 @@ export class SessionController {
     const origin = originOf(target.url);
     if (origin !== run.origin) s.grants = grantsAfterOriginChange(s.grants, origin, run.origin);
     run.origin = origin;
-    s.documentEpoch = target.documentEpoch;
-    s.tabUrl = clip(target.url, 2_048);
+    if (tabId === s.ownerTabId) {
+      s.documentEpoch = target.documentEpoch;
+      s.tabUrl = clip(target.url, 2_048);
+    }
     return target;
   }
 
@@ -1766,8 +1782,137 @@ export class SessionController {
         run.datasetChain = next.catch(() => {});
         return next;
       },
+      openTab: (signal) => this.openTab(s, run, signal),
+      switchTab: (tabId) => this.switchTab(s, run, tabId),
+      closeTab: (tabId) => this.closeTab(s, run, tabId),
+      tabs: () => this.taskTabs(s, run),
       finish: (r) => this.finish(s, run, r),
     };
+  }
+
+  // -------------------------------------------------------------------------------------------------
+  // Helper tabs (spec §3.7): the task's own background tabs. One attachment at a time; switching moves it, and only the
+  // task's main tab and its helper tabs can be reached. The agent never activates a tab.
+
+  private async openTab(s: SessionRecord, run: Run, signal: AbortSignal): Promise<ToolOutcome | null> {
+    const helpers = s.helperTabs ?? [];
+    if (helpers.length >= LIMITS.helperTabs) {
+      return {
+        status: 'rejected',
+        summary: `This task already has ${helpers.length} helper tabs open; nothing was opened.`,
+        hint: 'close_tab one you are done with, or switch_tab to one that is open.',
+        data: { tabs: await this.taskTabs(s, run) },
+      };
+    }
+    // No index: appended to the window, never inside a group of the user's, which may be shared with other people.
+    const tab = await browser.tabs.create({ windowId: s.ownerWindowId, url: 'about:blank', active: false });
+    const tabId = tab.id!;
+    s.helperTabs = [...helpers, { tabId }];
+    this.changed(s);
+    // Memory Saver must not unload it while the task may come back to it.
+    await browser.tabs.update(tabId, { autoDiscardable: false }).catch((e) => diag('tabs.update_failed', { error: errName(e) }));
+    await this.groupHelper(s, tabId);
+    if (signal.aborted || this.stale(s, run)) return { status: 'cancelled', summary: 'The task is no longer running; the tab was opened but not used.' };
+    return this.useTab(s, run, tabId);
+  }
+
+  /** Into the task's collapsed group, made on first use, or again if the user ungrouped it. Cosmetic: failures are only logged. */
+  private async groupHelper(s: SessionRecord, tabId: number): Promise<void> {
+    try {
+      if (s.helperGroupId !== undefined) {
+        const joined = await browser.tabs.group({ tabIds: [tabId], groupId: s.helperGroupId }).then(() => true, () => false);
+        if (joined) return;
+      }
+      const groupId = await browser.tabs.group({ tabIds: [tabId], createProperties: { windowId: s.ownerWindowId } });
+      s.helperGroupId = groupId;
+      this.changed(s);
+      await browser.tabGroups.update(groupId, { title: clip(`Agent · ${s.task ?? ''}`, 30), collapsed: true });
+    } catch (e) {
+      diag('tabs.group_failed', { error: errName(e) });
+    }
+  }
+
+  private async switchTab(s: SessionRecord, run: Run, tabId: number): Promise<ToolOutcome> {
+    if (tabId !== s.ownerTabId && !s.helperTabs?.some((x) => x.tabId === tabId)) return this.notTaskTab(s, run, tabId);
+    const out = await this.useTab(s, run, tabId);
+    if (out) return out;
+    const where = tabId === s.ownerTabId ? "the task's main tab" : `helper tab ${tabId}`;
+    return { status: 'success', summary: `Working in ${where} now. Call inspect_page to see it.`, data: { tabs: await this.taskTabs(s, run) } };
+  }
+
+  private async closeTab(s: SessionRecord, run: Run, tabId: number): Promise<ToolOutcome> {
+    const helper = s.helperTabs?.find((x) => x.tabId === tabId);
+    if (!helper) {
+      if (tabId !== s.ownerTabId) return this.notTaskTab(s, run, tabId);
+      return { status: 'rejected', summary: "The task's main tab is never closed; nothing changed.", data: { tabs: await this.taskTabs(s, run) } };
+    }
+    if (helper.user) {
+      return {
+        status: 'rejected',
+        summary: `The user has looked at tab ${tabId}, so it is theirs now and stays open; nothing changed.`,
+        hint: 'Leave it open; the user can close it.',
+        data: { tabs: await this.taskTabs(s, run) },
+      };
+    }
+    const working = run.target?.tabId === tabId;
+    if (working) {
+      const out = await this.useTab(s, run, s.ownerTabId);
+      if (out) return out;
+    }
+    this.dropHelper(s, tabId);
+    await browser.tabs.remove(tabId).catch((e) => diag('tabs.remove_failed', { error: errName(e) }));
+    return {
+      status: 'success',
+      summary: `Closed tab ${tabId}.${working ? " Working in the task's main tab again; call inspect_page before acting." : ''}`,
+      data: { tabs: await this.taskTabs(s, run) },
+    };
+  }
+
+  private async notTaskTab(s: SessionRecord, run: Run, tabId: number): Promise<ToolOutcome> {
+    return {
+      status: 'rejected',
+      summary: `Tab ${tabId} is not one of this task's tabs; nothing changed.`,
+      hint: "Only the task's main tab and the helper tabs it opened can be used. The user's other tabs are never read or controlled.",
+      data: { tabs: await this.taskTabs(s, run) },
+    };
+  }
+
+  /** Moves the attachment to one of the task's tabs: null once there, else the outcome to report. */
+  private async useTab(s: SessionRecord, run: Run, tabId: number): Promise<ToolOutcome | null> {
+    if (run.target?.attached && run.target.tabId === tabId) return null;
+    await run.target?.detach();
+    try {
+      if (!(await this.attach(s, run, tabId))) return { status: 'cancelled', summary: 'The task is no longer running.' };
+    } catch (e) {
+      if (tabId === s.ownerTabId) throw e;
+      // A helper tab the browser won't let the agent control (it navigated to a browser page): back to the main tab.
+      if (!(await this.attach(s, run))) return { status: 'cancelled', summary: 'The task is no longer running.' };
+      return { status: 'error', summary: `Tab ${tabId} can't be controlled now; working in the task's main tab again.`, data: { tabs: await this.taskTabs(s, run) } };
+    }
+    // Page tools belong to the other tab's document (spec §9.6.3).
+    s.pageTools = [];
+    s.webmcp = { ...s.webmcp, toolSetHash: undefined };
+    this.rediscover(s, run);
+    this.changed(s);
+    return null;
+  }
+
+  private dropHelper(s: SessionRecord, tabId: number): void {
+    if (!s.helperTabs?.some((x) => x.tabId === tabId)) return;
+    s.helperTabs = s.helperTabs.filter((x) => x.tabId !== tabId);
+    this.changed(s);
+  }
+
+  /** The task's open tabs, main first, for the model. Titles and URLs are page content: one line, defanged. */
+  private async taskTabs(s: SessionRecord, run: Run): Promise<{ tab: number; main: boolean; current: boolean; url: string; title: string }[]> {
+    const ids = [s.ownerTabId, ...(s.helperTabs ?? []).map((x) => x.tabId)];
+    const tabs = await Promise.all(ids.map((id) => browser.tabs.get(id).catch(() => undefined)));
+    return ids.flatMap((id, i) => {
+      const t = tabs[i];
+      if (!t) return [];
+      const line = (v: string | undefined, n: number) => defang(clip((v ?? '').replace(/\s+/g, ' ').trim(), n));
+      return [{ tab: id, main: id === s.ownerTabId, current: run.target?.tabId === id, url: line(t.url, 300), title: line(t.title, 120) }];
+    });
   }
 
   /**
@@ -1815,7 +1960,7 @@ export class SessionController {
       generation: run.generation,
       tool: clip(e.tool, 80),
       argsSummary: clip(e.argsSummary, 500),
-      target: { tabId: s.ownerTabId, frameId: e.frameId, documentEpoch: run.target?.documentEpoch ?? s.documentEpoch, url: clip(run.target?.url ?? s.tabUrl, 2_048) },
+      target: { tabId: run.target?.tabId ?? s.ownerTabId, frameId: e.frameId, documentEpoch: run.target?.documentEpoch ?? s.documentEpoch, url: clip(run.target?.url ?? s.tabUrl, 2_048) },
       precondition: e.precondition === undefined ? undefined : clip(e.precondition, 500),
       status: 'prepared',
       retry: e.retry,
@@ -2008,9 +2153,10 @@ export class SessionController {
   }
 
   private onNavigated(s: SessionRecord, run: Run, sig: Extract<TargetSignal, { type: 'navigated' }>): void {
-    s.tabUrl = clip(sig.url, 2_048);
+    const main = run.target?.tabId === s.ownerTabId;
+    if (main) s.tabUrl = clip(sig.url, 2_048);
     if (!sig.sameDocument) {
-      s.documentEpoch = sig.epoch; // refs are cleared by the snapshot module on the epoch change
+      if (main) s.documentEpoch = sig.epoch; // refs are cleared by the snapshot module on the epoch change
       // Grants end when the top-level origin changes (spec §10.1, A46).
       const origin = originOf(sig.url);
       const kept = grantsAfterOriginChange(s.grants, origin, run.origin);
@@ -2070,6 +2216,18 @@ export class SessionController {
     diag('session.detached', { sessionId: s.sessionId, reason: clip(reason, 40) });
     // Cancelling Chrome's debugging infobar is Stop (spec §4, A49).
     if (reason === 'canceled_by_user') return void this.endRun(s, run, 'stop', { text: "Stopped: you cancelled the browser's debugging bar.", cause: 'cancelled' });
+    // A helper tab went away (the user closed it, most likely): back to the main tab, and the run goes on (spec §3.7).
+    const helper = run.target?.tabId;
+    if (helper !== undefined && helper !== s.ownerTabId) {
+      void this.tabState(helper)
+        .then((t) => t.exists || this.dropHelper(s, helper))
+        .then(() => this.useTab(s, run, s.ownerTabId))
+        .then(
+          (out) => out || this.note(s, run.runId, { kind: 'status', text: "A helper tab closed or stopped responding, so the agent went back to the task's tab." }),
+          () => this.endRun(s, run, 'interrupt', { text: 'The agent lost its connection to the tab.', action: 'Resume to continue from a fresh look at the page.', cause: 'browser' }),
+        );
+      return;
+    }
     // Anything else: the tab closed (Stop, A06) or the connection was lost (interrupted, no more actions, A20).
     void this.tabState(s.ownerTabId).then((t) =>
       t.exists

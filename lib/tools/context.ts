@@ -92,6 +92,15 @@ export interface ToolContext {
     meta: { url: string; frameId: string; codeHash: string; truncated: boolean; dedupeKey?: string },
   ): Promise<{ datasetId: string; rowCount: number; added: number; duplicates: number; truncated: boolean }>;
 
+  /**
+   * Helper tabs (spec §3.7). openTab: a new background tab becomes the working tab (null), or the refusal. switchTab and
+   * closeTab reach only the task's own tabs: the main tab and its helper tabs. tabs(): those tabs, main first.
+   */
+  openTab(signal: AbortSignal): Promise<ToolOutcome | null>;
+  switchTab(tabId: number, signal: AbortSignal): Promise<ToolOutcome>;
+  closeTab(tabId: number, signal: AbortSignal): Promise<ToolOutcome>;
+  tabs(): Promise<{ tab: number; main: boolean; current: boolean; url: string; title: string }[]>;
+
   /** finish tool: proposes completion; the controller validates and records it (spec §9 finish). */
   finish(result: { status: 'success' | 'partial' | 'failed'; summary: string; evidence: string }): ToolOutcome;
 }

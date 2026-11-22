@@ -51,7 +51,7 @@ These choices keep the first implementation bounded and can be expanded later:
 
 - Support desktop Chrome first. Set a minimum version of Chrome 142 and feature-detect required APIs and WebAssembly JSPI. Microsoft Edge 142 or later runs the same build; its side panel differs from Chrome's (no close events, one panel per window), and §4.1 and §12.3 apply as written there.
 - Allow one running task across the extension at a time. Other tabs may retain their own stopped or completed session histories.
-- Keep each task on its assigned tab. Navigation within that tab is supported; autonomous multi-tab workflows are deferred.
+- Keep each task on its assigned tab. Navigation within that tab is supported, and the agent may open its own helper tabs in the background (§3.7). Using the user's other tabs, and autonomous multi-tab workflows, are deferred.
 - Start with DOM/accessibility-based inspection and actions. Include target-specific screenshots in v1 for image-capable models only if Phase 0 proves correct background-tab capture; otherwise they move to Phase 2.
 - Include JavaScript scraping in the MVP. Extraction scripts are synchronous and side-effect-checked; pagination, scrolling, and other page changes use browser tools or approved action scripts between extraction calls.
 - Include WebMCP tool calling in the MVP, enabled only when feature detection finds a usable API. The v1 audience runs an unpacked build and may enable Chrome's WebMCP testing flag.
@@ -135,6 +135,20 @@ After approval or manual completion, observe the page again before continuing. A
 
 A message the user sends while a turn is running is delivered to that turn as steering input (for example, "also collect the price"). It does not queue a new turn or cancel the current one. Steering is an optional engine capability (§6.3); with an engine that lacks it, the message queues until the current turn settles. Stop remains the way to abandon the current turn.
 
+### 3.7 Helper tabs
+
+While a task runs on its tab, the agent may open its own tabs to look something up on another site or check the user's email, then carry on in the task's tab. The user's view never changes: a helper tab opens in the background and is never activated by the extension.
+
+- `open_tab` opens an http(s) URL in a new background tab in the task tab's window, and the agent's tools then act on it. `switch_tab` moves them to another of the task's tabs; `close_tab` closes a helper tab. One tab is worked on at a time, and each turn starts on the task's tab.
+- The agent can reach only the task's own tabs: its main tab and the helper tabs it opened. Any other tab id is refused, and the user's other tabs are never read or controlled.
+- Helper tabs go in one collapsed tab group named after the task. A helper tab is appended to the window, never inserted into a group of the user's, which may be shared with other people.
+- At most 5 helper tabs are open at once. They are kept from Memory Saver's discarding while they stay open.
+- A helper tab the user brings to the front is theirs: the agent never closes it. The main tab is never closed by the agent.
+- If a helper tab closes while the agent works in it, the run goes back to the main tab and continues.
+- Helper tabs stay open across follow-up messages in the conversation. The sidebar lists them, shows one on the user's click, and closes them all on request.
+- Approvals, grants, dialogs, the leave-page guard, and popups apply on every tab of the task exactly as on its main tab. Grants end when the working tab's origin differs, as for a navigation (§10.1).
+- Tab ids from an earlier browser session are forgotten: they may name the user's tabs now.
+
 ## 4. Lifecycle behavior
 
 | Event | Required behavior |
@@ -211,7 +225,7 @@ Do not repeatedly call `sidePanel.open()` from tab-activation listeners to simul
 
 - Firefox, Safari, mobile browsers, and guarantees for Chromium browsers other than Chrome and Edge.
 - Multiple concurrently running tasks.
-- Autonomous multi-tab workflows and browser-wide research.
+- Reading or controlling the user's other tabs, autonomous multi-tab workflows, and browser-wide research. The agent's own helper tabs are in scope (§3.7).
 - Cross-device sync, hosted accounts, shared workspaces, or team billing.
 - Direct provider credentials other than OpenRouter and OpenCode Console.
 - Native filesystem, shell, desktop, or OS-wide automation.
@@ -522,6 +536,9 @@ Tool names below are the application's proposed contract. Keep arguments narrow,
 | `inspect_page` | Return a bounded semantic snapshot of the assigned page or a relevant region, or a delta since the previous snapshot. |
 | `navigate` | Navigate the assigned tab to an allowed HTTP(S) destination. |
 | `navigate_history` | Go back, go forward, or reload the assigned tab. |
+| `open_tab` | Open an HTTP(S) URL in a new background helper tab and work there (§3.7). |
+| `switch_tab` | Make another of the task's tabs (its main tab or a helper tab) the working tab (§3.7). |
+| `close_tab` | Close a helper tab the task opened and the user has not looked at (§3.7). |
 | `click` | Click a current element reference or a validated coordinate reference. |
 | `hover` | Move the virtual pointer over a current element reference to open menus or tooltips. |
 | `fill` | Replace or append a value in a supported editable control. |
@@ -605,7 +622,7 @@ Do not use `Page.bringToFront`, tab activation, window focusing, OS input automa
 
 Do not grant the model unrestricted CDP commands or a general browser API proxy. Generated JavaScript goes through the explicit `run_script` contract below. Trusted browser-control helpers remain packaged extension code with restricted inputs and outputs.
 
-Actions that intentionally open a new tab/window are outside the first release's supported workflow. Recognize common cases and keep ordinary link navigation in the assigned tab where semantics are preserved. If an unexpected child tab, popup, or native dialog appears, suspend the run and request attention. Do not close or repurpose unrelated user tabs.
+Actions that intentionally open a new tab/window are refused, because Chrome would bring that tab to the front; the agent opens the URL in the assigned tab or in a background helper tab instead (§3.7). Recognize common cases and keep ordinary link navigation in the assigned tab where semantics are preserved. If an unexpected child tab, popup, or native dialog appears, suspend the run and request attention. Do not close or repurpose unrelated user tabs.
 
 The non-interruption prototype must exercise target-created popups, dialogs, focus-dependent widgets, and hidden-page behavior. Do not claim every arbitrary website can be automated in the background without cooperation.
 
@@ -875,7 +892,8 @@ Expected initial permissions:
 - `sidePanel`: tab-specific sidebar UI.
 - `debugger`: target-specific CDP inspection and actions.
 - `storage`: preferences and session credential storage.
-- `tabs`: tab metadata used for session display and lifecycle reconciliation.
+- `tabs`: tab metadata used for session display and lifecycle reconciliation; opening and closing helper tabs (§3.7).
+- `tabGroups`: naming and collapsing the helper tabs' group (§3.7).
 - Host permission for the verified Vercel AI Gateway origin.
 
 Optional:

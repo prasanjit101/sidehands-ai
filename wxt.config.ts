@@ -20,7 +20,7 @@ export default defineConfig({
   manifest: {
     name: 'Gentic Browser AI',
     minimum_chrome_version: '142',
-    permissions: ['sidePanel', 'debugger', 'storage', 'tabs'],
+    permissions: ['sidePanel', 'debugger', 'storage', 'tabs', 'tabGroups'],
     // Attention notifications are opt-in from Settings (spec §10, §12.1); the toggle requests this permission.
     optional_permissions: ['notifications'],
     // The model providers (spec §7.2, §13); lib/engine/gateway-fetch.ts limits each conversation to its own one.

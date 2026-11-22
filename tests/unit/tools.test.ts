@@ -88,6 +88,10 @@ function fakeCtx(opts: { gate?: boolean; grants?: Grant[]; pageTools?: PageToolR
     refreshPageTools: vi.fn(async () => opts.pageTools ?? []),
     appendDataset: vi.fn(async (_label: string, rows: unknown[]) => ({ datasetId: 'd1', rowCount: rows.length, added: rows.length, duplicates: 0, truncated: false })),
     finish: vi.fn(() => ({ status: 'success', summary: 'done' }) as ToolOutcome),
+    openTab: vi.fn(async () => null),
+    switchTab: vi.fn(async () => ({ status: 'success', summary: 'switched' }) as ToolOutcome),
+    closeTab: vi.fn(async () => ({ status: 'success', summary: 'closed' }) as ToolOutcome),
+    tabs: vi.fn(async () => []),
   } satisfies ToolContext;
   return { ctx, target, journal, cards, activity, emit, sent };
 }

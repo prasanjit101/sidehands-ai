@@ -710,6 +710,9 @@ export function buildHostTools(ctx: ToolContext, startTools: PageToolRecord[]): 
     async (i: Input, signal: AbortSignal): Promise<ToolOutcome> =>
       (await ctx.gate(signal)) ? dispatch(i) : cancelled();
 
+  const navigateTo = act('navigate', 'safe', (i, s) => navigate(ctx.target, { url: i.url }, s));
+  const TAB = { type: 'integer', minimum: 0, description: "A tab id from data.tabs (open_tab, switch_tab): the task's main tab or one of its helper tabs." };
+
   const host: ToolDef[] = [
     {
       name: 'inspect_page',
@@ -737,7 +740,36 @@ export function buildHostTools(ctx: ToolContext, startTools: PageToolRecord[]): 
       description: 'Open an http(s) URL in the assigned tab and wait for it to load: an absolute URL, or a path on the current site as links show it in inspect_page ("→ /search?page=2"). Old element refs become stale; data.observation shows the top of the new page with fresh refs.',
       inputSchema: obj({ url: text(4_096, 'Absolute http:// or https:// URL, or a path on the current site such as "/search?page=2".') }, ['url']),
       label: (i) => `Navigating to ${clip(i.url, 120)}`,
-      run: act('navigate', 'safe', (i, s) => navigate(ctx.target, { url: i.url }, s)),
+      run: navigateTo,
+    },
+    // Spec §3.7: the agent's own background tabs. One tab is worked on at a time; the user's view never changes.
+    {
+      name: 'open_tab',
+      description: `Open an http(s) URL in a new helper tab in the background and wait for it to load, keeping the current page as it is: to look something up on another site, or check the user's email. The user's view never changes. Every other tool then acts on the new tab until switch_tab. data.tabs lists this task's tabs, the main one first. At most ${LIMITS.helperTabs} helper tabs; close_tab the ones you are done with.`,
+      inputSchema: obj({ url: { ...text(4_096, 'Absolute http:// or https:// URL.'), pattern: '^[Hh][Tt][Tt][Pp][Ss]?://' } }, ['url']),
+      label: (i) => `Opening ${clip(i.url, 120)} in a new tab`,
+      run: async (i, s) => {
+        if (!(await ctx.gate(s))) return cancelled();
+        const refused = await ctx.openTab(s);
+        if (refused) return refused;
+        const tab = ctx.target.tabId;
+        const out = await navigateTo(i, s);
+        return { ...out, data: { ...(out.data as object | undefined), tab, tabs: await ctx.tabs() } };
+      },
+    },
+    {
+      name: 'switch_tab',
+      description: "Make another of this task's tabs the working tab: the main tab, or a helper tab from open_tab. It only changes which tab the tools act on; the user's view never changes. Refs from the other tab no longer work: call inspect_page.",
+      inputSchema: obj({ tab: TAB }, ['tab']),
+      label: (i) => `Switching to tab ${i.tab}`,
+      run: async (i, s) => ((await ctx.gate(s)) ? ctx.switchTab(i.tab, s) : cancelled()),
+    },
+    {
+      name: 'close_tab',
+      description: 'Close a helper tab this task opened, once you are done with it. The main tab, and a helper tab the user has looked at, stay open. Closing the working tab goes back to the main tab.',
+      inputSchema: obj({ tab: TAB }, ['tab']),
+      label: (i) => `Closing tab ${i.tab}`,
+      run: async (i, s) => ((await ctx.gate(s)) ? ctx.closeTab(i.tab, s) : cancelled()),
     },
     {
       name: 'navigate_history',

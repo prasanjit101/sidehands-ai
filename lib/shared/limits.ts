@@ -9,6 +9,8 @@ export const LIMITS = {
   consecutiveFailures: 6,
   waitForMaxMs: 30_000,
   navigationTimeoutMs: 30_000,
+  /** Helper tabs open at once (spec §3.7). */
+  helperTabs: 5,
 
   // Observation bounds (spec §9.1)
   snapshotMaxChars: 24_000,

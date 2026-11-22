@@ -1605,3 +1605,107 @@ describe('user attachments (spec §7.7)', () => {
     expect(r).toMatchObject({ ok: false, error: 'Files can be added to a new message, not while the task is running.' });
   });
 });
+
+// Spec §3.7: the agent's own background tabs. One attachment at a time: switching moves it, and only the task's own tabs
+// (its main tab and the helper tabs it opened) can be reached. Chrome's tab-group calls are faked; tabs are the fake's.
+describe('helper tabs (spec §3.7)', () => {
+  const exec = (name: string, input: unknown) => h.tools.find((t) => t.name === name)!.execute(input, { signal: new AbortController().signal });
+  const tabOf = (out: { data?: unknown }) => (out.data as { tab: number }).tab;
+  let group: ReturnType<typeof vi.fn>;
+  let groupUpdate: ReturnType<typeof vi.fn>;
+  beforeEach(() => {
+    group = vi.fn(async () => 77);
+    groupUpdate = vi.fn(async () => ({}));
+    (fakeBrowser.tabs as unknown as { group: unknown }).group = group;
+    (fakeBrowser.tabGroups as unknown as { update: unknown }).update = groupUpdate;
+  });
+  const running = async (task = 'Find socks and email the price') => {
+    const p = await sidebar({ active: true });
+    const sessionId = await p.start(task);
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    return { p, sessionId };
+  };
+
+  test('open_tab opens a background tab in a collapsed group named after the task and makes it the working tab', async () => {
+    const { p, sessionId } = await running();
+    h.sent = [];
+    const helper = tabOf(await exec('open_tab', { url: 'https://mail.test/' }));
+    expect(helper).not.toBe(p.tabId);
+    expect(h.target!.tabId).toBe(helper);
+    expect(h.sent).toContain('Page.navigate');
+    expect((await browser.tabs.query({ active: true }))[0]?.id).toBe(p.tabId);
+    expect(group).toHaveBeenCalledWith(expect.objectContaining({ tabIds: [helper] }));
+    expect(groupUpdate).toHaveBeenCalledWith(77, expect.objectContaining({ collapsed: true, title: expect.stringContaining('Find socks') }));
+    await vi.waitFor(() => expect(p.state()?.session?.helperTabs).toEqual([{ tabId: helper }]));
+    await p.send({ type: 'stop', sessionId });
+  });
+
+  test('open_tab refuses a relative or non-http URL without opening a tab', async () => {
+    const { p, sessionId } = await running();
+    const before = (await browser.tabs.query({})).length;
+    expect(await exec('open_tab', { url: '/inbox' })).toMatchObject({ status: 'invalid_input' });
+    expect(await exec('open_tab', { url: 'file:///etc/passwd' })).toMatchObject({ status: 'invalid_input' });
+    expect((await browser.tabs.query({})).length).toBe(before);
+    expect(h.target!.tabId).toBe(p.tabId);
+    await p.send({ type: 'stop', sessionId });
+  });
+
+  test("switch_tab refuses a tab that is not the task's and attaches nothing", async () => {
+    const { p, sessionId } = await running();
+    const users = await browser.tabs.create({ url: 'https://bank.test/' });
+    expect(await exec('switch_tab', { tab: users.id })).toMatchObject({ status: 'rejected' });
+    expect(h.target).toMatchObject({ tabId: p.tabId, attached: true });
+    await p.send({ type: 'stop', sessionId });
+  });
+
+  test('close_tab closes an untouched helper and goes back to the main tab; never the main tab or one the user brought to the front', async () => {
+    const { p, sessionId } = await running();
+    const mail = tabOf(await exec('open_tab', { url: 'https://mail.test/' }));
+    const docs = tabOf(await exec('open_tab', { url: 'https://docs.test/' }));
+    p.c.onTabActivated(docs, p.windowId!); // the user looks at it: theirs now
+    await vi.waitFor(() => expect(p.state()?.session?.helperTabs).toEqual([{ tabId: mail }, { tabId: docs, user: true }]));
+
+    expect(await exec('close_tab', { tab: p.tabId })).toMatchObject({ status: 'rejected' });
+    expect(await exec('close_tab', { tab: docs })).toMatchObject({ status: 'rejected' });
+    expect(await browser.tabs.get(docs)).toBeDefined();
+
+    expect(await exec('switch_tab', { tab: mail })).toMatchObject({ status: 'success' });
+    expect(h.target!.tabId).toBe(mail);
+    expect(await exec('close_tab', { tab: mail })).toMatchObject({ status: 'success' });
+    expect(await browser.tabs.get(mail)).toBeUndefined();
+    expect(h.target).toMatchObject({ tabId: p.tabId, attached: true });
+    await vi.waitFor(() => expect(p.state()?.session?.helperTabs).toEqual([{ tabId: docs, user: true }]));
+    await p.send({ type: 'stop', sessionId });
+  });
+
+  test('a helper tab over the limit is refused', async () => {
+    const { p, sessionId } = await running();
+    for (let i = 0; i < LIMITS.helperTabs; i++) expect(tabOf(await exec('open_tab', { url: `https://site${i}.test/` }))).toBeTypeOf('number');
+    const before = (await browser.tabs.query({})).length;
+    expect(await exec('open_tab', { url: 'https://one-more.test/' })).toMatchObject({ status: 'rejected' });
+    expect((await browser.tabs.query({})).length).toBe(before);
+    await p.send({ type: 'stop', sessionId });
+  }, 20_000); // each open_tab waits about a second for the fake page's load
+
+  test('when the user closes the helper tab the agent works in, the run goes back to the main tab and keeps running', async () => {
+    const { p, sessionId } = await running();
+    const helper = tabOf(await exec('open_tab', { url: 'https://mail.test/' }));
+    await browser.tabs.remove(helper).catch(() => {}); // the fake's remove throws after removing the tab
+    h.signal!({ type: 'detached', reason: 'target_closed' });
+    await vi.waitFor(() => expect(h.target).toMatchObject({ tabId: p.tabId, attached: true }));
+    await vi.waitFor(() => expect(p.state()?.session?.helperTabs).toEqual([]));
+    expect(p.state()?.session?.status).toBe('running');
+    await p.send({ type: 'stop', sessionId });
+  });
+
+  test('the next turn starts on the main tab', async () => {
+    const { p, sessionId } = await running();
+    await exec('open_tab', { url: 'https://mail.test/' });
+    h.end({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(p.state()?.session?.status).toBe('idle'));
+    expect(await p.send({ type: 'message', sessionId, text: 'Now reply to it' })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(2));
+    expect(h.target).toMatchObject({ tabId: p.tabId, attached: true });
+    await p.send({ type: 'stop', sessionId });
+  });
+});
