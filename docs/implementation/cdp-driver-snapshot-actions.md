@@ -179,10 +179,11 @@ OOPIF's root frame id equals its target id.
 | `Page.navigatedWithinDocument` for the main frame | `url` updated, epoch unchanged, signal `navigated {sameDocument:true}` |
 | subframes, child sessions, other tabs | nothing |
 
-Epochs are per tab across attachments, never per attachment: every attach starts one past the tab's last epoch in this
-worker (`lastEpoch`). The controller detaches while idle and re-attaches for the next turn, and navigations in between
-are never observed, so an epoch from an earlier attachment must never match again: a start-snapshot page tool or a ref
-bound to it would otherwise pass its epoch check on another document (spec §8.1, §9.6.3).
+Epochs are one sequence for the whole worker, across attachments and tabs: every attach and every new document takes
+the next number (`lastEpoch`). The controller detaches while idle and re-attaches for the next turn, and navigations in
+between are never observed, so an epoch from an earlier attachment must never match again: a start-snapshot page tool
+or a ref bound to it would otherwise pass its epoch check on another document (spec §8.1, §9.6.3). A run also moves
+between its tabs (spec §3.7), so a ref or a leave-page card from one tab must never match another tab's document.
 
 ### Popups and file choosers (spec §3.2, §9.4, A17)
 

@@ -13,7 +13,7 @@ import { completeCommand, filterCommands, parseSlash } from './commands';
 import { ActivityLog, AttentionCard, Result } from './Conversation';
 import { ATTACHMENT_ACCEPT, readAttachments, withThumbs } from './files';
 import { KeySettings, KeySetup, LimitsNote, PrivacyNote, Unlock } from './Credentials';
-import { ConfirmButton, Datasets, Debug, ErrorText, Grants, NotifySetting, PageTools } from './Panels';
+import { ConfirmButton, Datasets, Debug, ErrorText, Grants, HelperTabs, NotifySetting, PageTools } from './Panels';
 import { FileCards, Icon, IconButton } from './ui';
 
 /**
@@ -210,6 +210,7 @@ function Sidebar({ client, tabId }: { client: PanelClient; tabId: number }) {
 
       {s && <PageTools session={s} />}
       {s && <Grants session={s} send={send} />}
+      {s && <HelperTabs session={s} />}
 
       <ActivityLog entries={state.activity} datasets={state.datasets} />
       {s?.result && !hasResult && (

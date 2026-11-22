@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { App } from '../../entrypoints/sidepanel/App';
 import { PanelClient, type PortLike } from '../../entrypoints/sidepanel/client';
 import { AttentionCard } from '../../entrypoints/sidepanel/Conversation';
+import { HelperTabs } from '../../entrypoints/sidepanel/Panels';
 import { reveal } from '../../entrypoints/sidepanel/reveal';
 import type { PanelState } from '../../lib/shared/protocol';
 import type { AttentionRequest, SessionRecord } from '../../lib/shared/types';
@@ -351,5 +352,13 @@ describe('App', () => {
     const box = settings.match(/<label class="check"><input type="checkbox"([^>]*)> Notify me when a task needs me<\/label>/);
     expect(box).not.toBeNull();
     expect(box?.[1]).not.toContain('checked');
+  });
+});
+
+// Review of the helper-tab change (spec §3.7): a helper tab the user took is theirs, so Close all must not close it.
+describe('helper tabs list', () => {
+  it('lists only the tabs that are still the agent\'s', () => {
+    const session = { helperTabs: [{ tabId: 1 }, { tabId: 2, user: true }], updatedAt: 0 } as unknown as SessionRecord;
+    expect(renderToStaticMarkup(createElement(HelperTabs, { session }))).toContain('1 tab the agent opened');
   });
 });

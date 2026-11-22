@@ -1,4 +1,4 @@
-// Secondary sidebar sections: datasets (spec §9.5.5), task grants (§10.1), page tools (§9.6, A39),
+// Secondary sidebar sections: datasets (spec §9.5.5), task grants (§10.1), helper tabs (§3.7), page tools (§9.6, A39),
 // the debug view (§14: technical details live only here), and the notifications setting (§10, §12.1).
 
 import { useEffect, useState } from 'react';
@@ -240,6 +240,58 @@ export function Grants({ session, send }: { session: SessionRecord; send: Send }
         ))}
       </ul>
       <ErrorText error={error} />
+    </details>
+  );
+}
+
+// --- Helper tabs (spec §3.7) -----------------------------------------------------------------------------------
+
+const hostOf = (url: string) => {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+};
+
+/**
+ * The tabs the agent opened for this task and still has. Only the user's click shows one (the agent never does); Close
+ * all closes them. A tab the user took is theirs and is left out: it may hold their work, or a task of its own.
+ */
+export function HelperTabs({ session }: { session: SessionRecord }) {
+  const ids = (session.helperTabs ?? []).filter((x) => !x.user).map((x) => x.tabId);
+  const key = ids.join(',');
+  const [tabs, setTabs] = useState<{ id: number; title: string; url: string }[]>([]);
+  useEffect(() => {
+    let live = true;
+    // Live titles: the agent navigates these tabs, and the session record keeps only their ids.
+    void Promise.all(ids.map((id) => browser.tabs.get(id).catch(() => undefined))).then((all) => {
+      if (live) setTabs(all.flatMap((t) => (t?.id === undefined ? [] : [{ id: t.id, title: t.title || t.url || 'New tab', url: t.url ?? '' }])));
+    });
+    return () => void (live = false);
+  }, [key, session.updatedAt]);
+  if (!ids.length) return null;
+  return (
+    <details className="section helper-tabs">
+      <summary>
+        {ids.length} {ids.length === 1 ? 'tab' : 'tabs'} the agent opened
+      </summary>
+      <ul className="plain">
+        {tabs.map((t) => (
+          <li key={t.id} className="grant">
+            <div>
+              <div className="text">{t.title}</div>
+              <div className="muted">{hostOf(t.url)}</div>
+            </div>
+            <button type="button" onClick={() => void browser.tabs.update(t.id, { active: true })}>
+              Show
+            </button>
+          </li>
+        ))}
+      </ul>
+      <button type="button" onClick={() => ids.forEach((id) => void browser.tabs.remove(id).catch(() => {}))}>
+        Close all
+      </button>
     </details>
   );
 }

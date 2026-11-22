@@ -142,10 +142,10 @@ While a task runs on its tab, the agent may open its own tabs to look something 
 - `open_tab` opens an http(s) URL in a new background tab in the task tab's window, and the agent's tools then act on it. `switch_tab` moves them to another of the task's tabs; `close_tab` closes a helper tab. One tab is worked on at a time, and each turn starts on the task's tab.
 - The agent can reach only the task's own tabs: its main tab and the helper tabs it opened. Any other tab id is refused, and the user's other tabs are never read or controlled.
 - Helper tabs go in one collapsed tab group named after the task. A helper tab is appended to the window, never inserted into a group of the user's, which may be shared with other people.
-- At most 5 helper tabs are open at once. They are kept from Memory Saver's discarding while they stay open.
-- A helper tab the user brings to the front is theirs: the agent never closes it. The main tab is never closed by the agent.
+- At most 5 helper tabs are the agent's at once (tabs the user took don't count). They are kept from Memory Saver's discarding while they stay open.
+- A helper tab the user brings to the front is theirs: the agent no longer works in it or closes it, and goes back to the main tab if it was working there. The main tab is never closed by the agent.
 - If a helper tab closes while the agent works in it, the run goes back to the main tab and continues.
-- Helper tabs stay open across follow-up messages in the conversation. The sidebar lists them, shows one on the user's click, and closes them all on request.
+- Helper tabs stay open across follow-up messages in the conversation. The sidebar lists the agent's own, shows one on the user's click, and closes them on request.
 - Approvals, grants, dialogs, the leave-page guard, and popups apply on every tab of the task exactly as on its main tab. Grants end when the working tab's origin differs, as for a navigation (§10.1).
 - Tab ids from an earlier browser session are forgotten: they may name the user's tabs now.
 

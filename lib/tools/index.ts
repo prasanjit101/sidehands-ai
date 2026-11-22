@@ -781,7 +781,7 @@ export function buildHostTools(ctx: ToolContext, startTools: PageToolRecord[]): 
     },
     {
       name: 'click',
-      description: 'Click an element by ref from the latest snapshot. A click that loads another page returns once that page has loaded. A delivered click is not proof of its effect: verify it in data.observation (what changed) or with wait_for. Links that open new tabs are refused; use navigate with their URL.',
+      description: 'Click an element by ref from the latest snapshot. A click that loads another page returns once that page has loaded. A delivered click is not proof of its effect: verify it in data.observation (what changed) or with wait_for. Links that open new tabs are refused; use navigate or open_tab with their URL.',
       inputSchema: obj({ ref: REF }, ['ref']),
       label: (i) => `Clicking ${refText(i.ref)}`,
       run: act('click', 'reconcile', (i, s) => click(ctx.target, ctx.refs, { ref: i.ref }, s)),

@@ -114,6 +114,16 @@ describe('buildInstructions', () => {
     expect(text).toMatch(/rejected[^.]*rewrite/i);
   });
 
+  it("lets the agent work in its own helper tabs, never in the user's other tabs (spec §3.7)", () => {
+    const text = buildInstructions(base);
+    for (const tool of ['open_tab', 'switch_tab', 'close_tab']) expect(text).toContain(tool);
+    expect(text).not.toMatch(/there is no other target/);
+    const others = text.split('\n').find((line) => line.includes('Other tabs and windows')) ?? '';
+    expect(others).toMatch(/Never try to read or act on them/);
+    expect(others).not.toMatch(/do not open new tabs/);
+    expect(text).toMatch(/new tab[^.]*refused; use navigate with the link's URL, or open_tab/);
+  });
+
   it('says leave-page guards and new tabs pause for the user (spec §4, A17, Phase 0 P8)', () => {
     const text = buildInstructions(base);
     expect(text).toMatch(/leave-page guard/);

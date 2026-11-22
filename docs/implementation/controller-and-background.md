@@ -256,6 +256,30 @@ journal, and calls `buildRecoverySummary()`:
 - Every item is one sanitized line (no control characters or newlines, so page text cannot forge sections). The
   whole summary is capped at 5,000 characters.
 
+### Helper tabs (spec §3.7)
+
+- One attachment at a time. `useTab(s, run, tabId)` detaches the working tab and attaches another of the task's tabs
+  (`moveTo` → `attach(s, run, tabId)`), then clears page tools and rediscovers them. Each turn reattaches the main tab.
+- Every attachment change goes through one queue per run (`inTabChain`): tool switches, lifecycle returns to the main
+  tab (`leaveTab`), and a follow-up turn's reattach. Two at once would leave a tab attached with nothing watching it.
+- After an attach, `moveTo` checks again: a turn that ended meanwhile is detached (nothing stays attached while idle),
+  and a helper tab the user took meanwhile sends the run back to the main tab. If the main tab can't be attached
+  again, the run is interrupted. `closeTab` re-reads the tab right before closing, and `openTab` appends to the list
+  as it is after its awaits.
+- `openTab`: refuses at `LIMITS.helperTabs` (5) of the agent's own helper tabs, then `tabs.create({ active: false })`
+  with no index (appended, so never inside a group of the user's, which may be shared), `autoDiscardable: false`, and
+  `tabs.group` into `s.helperGroupId` if it is still in the task tab's window, else a new group named
+  `Agent · <task>`, collapsed.
+- `s.helperTabs` is persisted and pushed to the sidebar. `onTabActivated` marks a helper `user: true`: from then on the
+  agent can't switch to or close it, the model's tab list leaves it out, and a run working in it goes back to the main
+  tab. `useTab` also refuses a helper tab that is active, before that event arrives. `onTabRemoved` drops the id.
+- `closeTab` returns to the main tab first if needed, then `tabs.discard` and `tabs.remove`. Without the discard, a page
+  with a leave-page prompt made Chrome bring the tab forward to ask, and the call never returned (J30b).
+- A helper target that detaches (closed, crashed) returns the run to the main tab with a note; `canceled_by_user`
+  still stops the task.
+- Only the main tab updates `s.tabUrl` and `s.documentEpoch`; the journal records the working tab's id.
+- `openSession` forgets helper tabs from an earlier browser session: tab ids restart, so they may name the user's tabs.
+
 ### Budgets (spec §11.3)
 
 | Limit | Scope | On exceed |
@@ -347,6 +371,8 @@ a dataset with more than 500 columns is refused (JSON keeps every field) instead
 | Tab replaced: a panel already open for the old tab id keeps its `panel:<old id>` port. Not reproduced: on Chromium 156, `tabs.discard` keeps the tab id and fires no `tabs.onReplaced`, and no replacement was seen otherwise (prerender2 activates in place) | Reconcile the old `panel:<id>` port with the session's new id, once a Chrome path that fires `onReplaced` is found |
 | Earlier sessions: the newest 20 are listed; older ones are reached by Clear all or retention | Paging in the list |
 | Lifecycle history bounded by count | Per-tab windows |
+| Helper tabs stay open when the task's tab closes or the browser restarts; the user closes their group | Close the agent's untouched helper tabs in `onTabRemoved` for the main tab |
+| A helper tab Chrome brings forward by itself (a page's own leave-page prompt, Phase 0 P8) counts as the user's | Tell a Chrome-caused activation from the user's |
 | A notice follows the badge's entry into `!` only: a card that queues while the badge already shows `!`, and one that arrives while the user is on the task tab, get no notice and are not offered later | Re-offer once when the user switches away from the task tab while attention is pending |
 | A replaced task tab (prerender) leaves its old tab id in a notice already on screen: clicking it activates nothing, though the badge and the sidebar name the new id | Rebuild the notice for the new id in `onTabReplaced` |
 | A worker that dies inside the 1,000 ms diagnostics debounce loses the entries it logged in that second | Write on every entry, or flush on suspend |

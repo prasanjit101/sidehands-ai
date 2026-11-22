@@ -1877,6 +1877,93 @@ test('J20c a guarded page only the agent touched is left without a pause or a fo
   expect(await activations(ext)).not.toContain(a.tabId);
 });
 
+// J30 — spec §3.7: the agent opens its own helper tab in the background, reads it, goes back to A and closes it. The user's
+// tab B stays in front and can't be reached, and the helper never joins A's group, a group of the user's.
+test('J30 a helper tab is opened, read and closed in the background; a tab of the user is refused (spec §3.7)', async ({ ext }) => {
+  const a = await tab(ext, 'form.html');
+  const usersGroup = await ext.sw.evaluate((id) => chrome.tabs.group({ tabIds: [id] }), a.tabId);
+  const sb = track(await sidebarFor(ext, a.tabId));
+  await ensureReady(sb);
+  let b: Tab | undefined;
+  let helper = -1;
+  let helperGroup: { id: number; collapsed: boolean } | undefined;
+  const seen: ReturnType<typeof lastOutcome>[] = [];
+  const snaps: string[] = [];
+  stub!.script(
+    async () => {
+      await expect.poll(() => activeTabId(ext), { timeout: 20_000 }).not.toBe(a.tabId);
+      return callTool('open_tab', { url: fixtureUrl('table.html') });
+    },
+    async (req) => {
+      const out = lastOutcome(req);
+      seen.push(out);
+      helper = (out?.data as { tab: number }).tab;
+      helperGroup = await ext.sw.evaluate(async (id) => {
+        const t = await chrome.tabs.get(id);
+        return t.groupId === chrome.tabGroups.TAB_GROUP_ID_NONE ? undefined : chrome.tabGroups.get(t.groupId);
+      }, helper);
+      return callTool('inspect_page', {});
+    },
+    (req) => (snaps.push(snapshotText(req)), callTool('switch_tab', { tab: b!.tabId })),
+    (req) => (seen.push(lastOutcome(req)), callTool('switch_tab', { tab: a.tabId })),
+    (req) => (seen.push(lastOutcome(req)), callTool('inspect_page', {})),
+    async (req) => {
+      snaps.push(snapshotText(req));
+      await expect(sb.getByText('1 tab the agent opened')).toBeVisible();
+      return callTool('close_tab', { tab: helper });
+    },
+    (req) => (seen.push(lastOutcome(req)), callTool('finish', { status: 'success', summary: 'Checked the products.', evidence: 'Products table' })),
+    done(),
+  );
+  await startTask(sb, 'Look up the products in another tab, then come back here.');
+  b = track(await userTab(ext));
+  const before = await userState(b);
+  await b.page.keyboard.type(USER_TEXT, { delay: 10 });
+  await expect(statusOf(sb)).toHaveText(/Completed/, { timeout: 45_000 });
+  stub!.rethrow();
+
+  expect(seen.map((o) => o?.status)).toEqual(['success', 'rejected', 'success', 'success']);
+  expect(snaps[0]).toContain('Products');
+  expect(snaps[1]).toContain('Contact form');
+  expect(helperGroup).toMatchObject({ collapsed: true });
+  expect(helperGroup?.id).not.toBe(usersGroup);
+  expect(await ext.sw.evaluate((id) => chrome.tabs.get(id).then(() => true, () => false), helper)).toBe(false);
+  expect(await activeTabId(ext)).toBe(b.tabId);
+  expect(await activations(ext)).not.toContain(a.tabId);
+  expect(await activations(ext)).not.toContain(helper);
+  expect(await userState(b)).toEqual({ ...before, value: USER_TEXT });
+});
+
+// J30b — regression: closing a helper tab whose page has a leave-page prompt made Chrome bring that tab to the front to
+// ask, and close_tab never returned. The agent's own helper tab closes in the background without a prompt.
+test('J30b a helper tab with a leave-page prompt closes in the background without coming to the front (spec §3.7)', async ({ ext }) => {
+  const a = await tab(ext, 'form.html');
+  const sb = track(await sidebarFor(ext, a.tabId));
+  await ensureReady(sb);
+  let helper = -1;
+  const seen: ReturnType<typeof lastOutcome>[] = [];
+  stub!.script(
+    async () => {
+      await expect.poll(() => activeTabId(ext), { timeout: 20_000 }).not.toBe(a.tabId);
+      return callTool('open_tab', { url: fixtureUrl('dialogs.html') });
+    },
+    (req) => ((helper = (lastOutcome(req)?.data as { tab: number }).tab), callTool('inspect_page', { mode: 'interactive' })),
+    (req) => callTool('click', { ref: ref(req, /checkbox "Warn before leaving \(beforeunload\)"/) }),
+    (req) => (seen.push(lastOutcome(req)), callTool('close_tab', { tab: helper })),
+    (req) => (seen.push(lastOutcome(req)), callTool('finish', { status: 'success', summary: 'Closed it.', evidence: 'close_tab' })),
+    done(),
+  );
+  await startTask(sb, 'Turn on the leave warning in another tab, then close that tab.');
+  const b = track(await userTab(ext));
+  await expect(statusOf(sb)).toHaveText(/Completed/, { timeout: 30_000 });
+  stub!.rethrow();
+
+  expect(seen.map((o) => o?.status)).toEqual(['success', 'success']);
+  expect(await ext.sw.evaluate((id) => chrome.tabs.get(id).then(() => true, () => false), helper)).toBe(false);
+  expect(await activeTabId(ext)).toBe(b.tabId);
+  expect(await activations(ext)).toEqual([]);
+});
+
 // J20d — status.md A1: a page the user touched keeps its guard, and the card lets them allow the agent to leave it.
 // The agent then leaves it in the background: A is never brought forward.
 test('J20d Allow once on the leave-page card lets the agent leave a page the user touched, in the background (A14 A17)', async ({ ext }) => {

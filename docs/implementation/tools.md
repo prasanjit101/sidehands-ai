@@ -144,6 +144,16 @@ spec §8.3, §10; security review), or on a detached tab; a page that can't be r
      and manual steps (page tools, `request_user_input`, attention cards) still re-observe through the hint: the model
      must call `inspect_page` before acting.
 
+### Helper tabs (`open_tab`, `switch_tab`, `close_tab`; spec §3.7)
+
+- `ctx.target` is the working tab. `open_tab` checks the URL in its schema (`^https?://`, so nothing opens for a bad
+  one), asks the controller for a background tab (`ctx.openTab`), then runs the same `navigate` step as the `navigate`
+  tool on it. Its result adds `data.tab` and `data.tabs`.
+- `switch_tab` and `close_tab` pass the fence, then the controller decides: only the main tab and the helper tabs the
+  user hasn't taken are reachable. Every result lists those tabs in `data.tabs`, so the model can recover a lost id.
+- Refs, page tools and the observation baseline belong to one tab: the attachment changes, so `attach()` clears them
+  as it does for a new turn.
+
 ### WebMCP
 
 - `listTools()` refreshes through the controller. It revokes any webmcp grant whose tool (same name and origin) is now
@@ -211,6 +221,7 @@ spec §8.3, §10; security review), or on a detached tab; a page that can't be r
 | Leave-page guard only before dispatches that predictably leave the page: an action script that does not declare `navigate`/`submit` (a grant-covered `ui_state` one included), `select_option`/`set_checked` whose change handler navigates, and a button handler that sets `location` are not checked; on a guarded page Chrome then brings the tab forward. Not changed on purpose: dirty-form guards are common exactly where scripts, selects, and checkboxes fill forms, and checking every such dispatch would pause routine, authorized form work (spec §3.5). The undeclared navigation is still detected afterwards (A44: `uncertain`, grant revoked, a pause) | A "proceed here" card response that accepts the foreground for one step |
 | `page__*` calls carry no stated purpose, so the "agent's stated purpose" risk signal (spec §9.6.5) only applies to `webmcp_call`; name, description, schema, and annotations still apply to both. A purpose argument can't be added to a page's own schema without colliding with its fields | Route risky page tools through `webmcp_call` only |
 | One tool call at a time per conversation | Fine for v1; parallel calls would need per-tab input locks |
+| `switch_tab` and `close_tab` don't count against the action budget; only the model-request budget bounds a loop of them | Count them in `checkBudget` if a model ever loops on them |
 
 ## Needs verification on real Chrome
 

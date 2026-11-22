@@ -20,11 +20,11 @@ const live = new Map<number, TabTarget>();
 /** The latest attach per tab. Attaches to one tab run one after another (CLAUDE.md: one task, one tab). */
 const attaching = new Map<number, Promise<unknown>>();
 /**
- * Last document epoch per tab, across attachments: the controller detaches while idle, and a navigation in between is
- * never observed, so every attach starts a new epoch and none is ever reused (spec §8.1, §9.6.3).
- * ponytail: one number per tab ever attached in this worker's lifetime; prune on tab removal if that ever matters.
+ * Last document epoch, across attachments and tabs: the controller detaches while idle, and a navigation in between is
+ * never observed, so every attach starts a new epoch and none is ever reused (spec §8.1, §9.6.3). One sequence for all
+ * tabs: a run moves between its tabs (spec §3.7), and a ref or a card from one tab must never match another's document.
  */
-const lastEpoch = new Map<number, number>();
+let lastEpoch = -1;
 
 /** The OOPIF child session that owns `frameId`, or undefined for frames rendered by the tab's main session. */
 export function frameSession(t: object, frameId: string): string | undefined {
@@ -62,8 +62,7 @@ async function attachOnce(tabId: number, onSignal: (s: TargetSignal) => void, di
   let closed = false;
   /** File choosers are intercepted, on the main session and every OOPIF session, until one opens (spec §3.2). */
   let intercepting = false;
-  let epoch = (lastEpoch.get(tabId) ?? -1) + 1;
-  lastEpoch.set(tabId, epoch);
+  let epoch = ++lastEpoch;
   let mainFrameId: string | null = null;
   /** The document the user had interacted with (before this attach, or on a step they did), or -1 (status.md A1). */
   let touchedEpoch = epoch;
@@ -192,7 +191,7 @@ async function attachOnce(tabId: number, onSignal: (s: TargetSignal) => void, di
         if (p.frame?.parentId) return;
         mainFrameId = p.frame.id;
         url = String(p.frame.url ?? '') + String(p.frame.urlFragment ?? '');
-        lastEpoch.set(tabId, ++epoch); // new document: refs and contexts from the old one are invalid (spec §8.1)
+        epoch = ++lastEpoch; // new document: refs and contexts from the old one are invalid (spec §8.1)
         dialog = null;
         const userInitiated = !consumeAgentOrPage();
         if (userInitiated) touchedEpoch = epoch; // a page the user opened is theirs (status.md A1)

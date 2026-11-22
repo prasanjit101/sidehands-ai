@@ -147,7 +147,7 @@ describe('userTouched (status.md A1)', () => {
 });
 
 describe('navigation and epochs', () => {
-  // Epochs are per tab across attachments (below), so each test reads the epoch it started at.
+  // Epochs are one sequence across attachments and tabs (below), so each test reads the epoch it started at.
   test('main-frame document changes bump the epoch; subframes and other tabs do not', async () => {
     const t = await attach();
     const e0 = t.documentEpoch;
@@ -184,6 +184,15 @@ describe('navigation and epochs', () => {
     const second = await attach(); // navigations while detached are never observed
     expect(seen.has(second.documentEpoch)).toBe(false);
     expect(second.documentEpoch).toBeGreaterThan(first.documentEpoch);
+  });
+
+  // Review of the helper-tab change (spec §3.7): a run moves between tabs, so a ref or a card from one tab must never
+  // match the document of another.
+  test('two tabs never share a document epoch', async () => {
+    const a = await attachTabTarget(501, () => {});
+    const b = await attachTabTarget(502, () => {});
+    targets.push(a, b);
+    expect(b.documentEpoch).not.toBe(a.documentEpoch);
   });
 
   test('same-document navigations keep the epoch; only history traversal can be the user', async () => {

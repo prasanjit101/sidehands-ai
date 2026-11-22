@@ -281,6 +281,13 @@ plus prefs (spec §13).
 
 **Debug.** Shows the tab ID, connection, session, run and generation, engine, model, usage, WebMCP shape, and the environment error. It also offers the redacted diagnostics export: it sends `diagnostics_export`, saves the returned `json` as `gentic-diagnostics-<timestamp>.json` through `downloadText`, and falls back to pretty-printing whatever came back. The file holds `exportedAt`, `extensionVersion`, `userAgent`, the engine id and version, the environment error, the `session` summary for this tab (`status`, `failure`, model, provider, engine, generation, usage, timestamps, and a journal count per action status), and the diagnostics entries, each with a `kind` such as `run.end` (which carries its `cause`, plus a `reason` except for a worker restart), `attention.notice`, `tool.outcome`, or `grant.revoke`. It carries no key, typed field value, page text, task text, tab title, or URL.
 
+### Helper tabs (spec §3.7)
+
+`HelperTabs` (`Panels.tsx`), under the task grants: "N tabs the agent opened", from `session.helperTabs`. Titles and
+hosts are read live with `tabs.get`, since the record keeps only ids. **Show** activates one (the user's click; the
+agent never does), and **Close all** removes them one by one. Tabs the user took are left out of both: they are the
+user's, and may hold their work or a task of their own.
+
 ## Edge cases handled
 
 - A snapshot for another tab, malformed events, a late reply after a timeout, and events from a superseded Port are all ignored.

@@ -163,6 +163,16 @@ session keeps its model, so its provider is locked while a session has a task; s
 Switch away freely. The sidebar hides with the task's tab and the task keeps running. Coming back shows the same session.
 Only one task runs across the whole extension at a time; another tab's sidebar shows it and offers **Stop that task**.
 
+### Helper tabs
+
+When a task needs another site, like a lookup or your email, the agent opens it in a new tab in the background, works
+there, and comes back. It never switches the tab you're looking at. Its tabs go in a collapsed group named
+"Agent · <your task>", at most 5 at a time, and stay open for your follow-up messages.
+
+- The sidebar lists them under **N tabs the agent opened**. **Show** brings one up; **Close all** closes them.
+- A helper tab you bring to the front is yours: the agent stops using it and won't close it.
+- The agent never reads or controls your other tabs.
+
 ### When the agent needs you
 
 The task pauses and an **attention card** appears (the badge shows `!`) for:
@@ -315,7 +325,8 @@ Each task's requests go only to its own provider. The extension has no backend a
 
 ## Limits worth knowing
 
-- One running task at a time, on one tab. No multi-tab workflows.
+- One running task at a time, on its tab plus up to 5 helper tabs it opens itself. It never uses your other tabs.
+- Helper tabs stay open if you close the task's tab or restart the browser; close their group yourself.
 - Per-turn budget: 30 minutes, 150 model requests, 300 actions.
 - A page's own `window.open`, or a leave-page prompt the extension didn't predict, can still bring the tab to the front.
   The task then pauses with a card.

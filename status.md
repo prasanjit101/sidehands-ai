@@ -69,6 +69,16 @@ evidence.
   - Spec §3.2 records the rule. Unit tests 808 of 808; type check clean; e2e 61 passed, 0 failed (new: J20c, J20d, J20e,
     each seen failing first).
 
+- **Helper tabs** (spec §3.7, plan `docs/superpowers/plans/2026-11-22-helper-tabs.md`):
+  - `open_tab` opens a site in a background tab in a collapsed "Agent · <task>" group, `switch_tab` moves between
+    the task's tabs, `close_tab` closes the agent's own. The user's tab never changes, and other tabs are refused.
+  - A helper tab the user brings to the front is theirs: the agent leaves it. Closing discards the tab first, so a
+    leave-page prompt can't bring it forward (J30b, seen failing first). The sidebar lists them with Show and Close all.
+  - Security review: a taken helper tab could still be switched to; now refused (unit tests seen failing first).
+  - Independent review: races while the user acts during a tab switch (a taken tab being switched to or closed, a lost
+    update, a reattach after the turn ended, two attaches at once), a failed return to the main tab, epochs shared
+    between tabs, and Close all closing taken tabs. All fixed, each with a test seen failing first.
+
 ## Waiting on you
 
 1. **Review the two plans.** Choose how to run them: subagent-driven (recommended) or built directly in the session.
@@ -105,8 +115,8 @@ Each unit is planned, implemented, reviewed, tested, then committed.
 ## Phase 3: decisions needed before any work
 
 - **Several tasks at once:** breaks the "one running task at a time" rule. It needs your approval and a cap.
-- **Tasks across several tabs:** breaks "each task belongs to one tab". It needs a way for you to approve each extra
-  tab.
+- **Tasks across your own tabs:** reading or acting on tabs you opened breaks "each task belongs to one tab". It needs
+  a way for you to approve each one. (The agent's own helper tabs are done, spec §3.7.)
 - **Other browsers:** which ones? Brave, Opera and Vivaldi are mostly test passes. Firefox would mean rewriting the
   browser-control layer.
 - **Direct providers:** which ones (Anthropic, OpenAI, Google)? Recommendation: skip the AI SDK engine, since fx
