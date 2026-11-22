@@ -127,11 +127,13 @@ describe('parseCommand', () => {
     const imageFile = { kind: 'image', name: 'shot.png', mimeType: 'image/png', data: 'iVBORw0KGgo=' };
     const start = { type: 'start', tabId: 3, task: 'Read these', modelId: 'openai/gpt-6.1-sol' };
     const message = { type: 'message', sessionId: 's', generation: 1, text: 'and these' };
+    const resume = { type: 'resume', sessionId: 's', generation: 1 };
 
-    test('keeps valid text and image files on start and message', () => {
+    test('keeps valid text and image files on start, message and resume', () => {
       const files = [textFile, imageFile];
       expect(parseCommand({ id: 'c1', ...start, attachments: files })).toEqual({ ok: true, cmd: { id: 'c1', ...start, attachments: files } });
       expect(parseCommand({ id: 'c2', ...message, attachments: [textFile] })).toEqual({ ok: true, cmd: { id: 'c2', ...message, attachments: [textFile] } });
+      expect(parseCommand({ id: 'c3', ...resume, attachments: files })).toEqual({ ok: true, cmd: { id: 'c3', ...resume, attachments: files } });
     });
 
     test('no files keeps the command without the field', () => {
@@ -159,6 +161,7 @@ describe('parseCommand', () => {
     ])('rejects $why', ({ attachments }) => {
       expect(parseCommand({ id: 'c3', ...start, attachments })).toEqual({ ok: false, id: 'c3', error: 'Invalid command.' });
       expect(parseCommand({ id: 'c3', ...message, attachments })).toEqual({ ok: false, id: 'c3', error: 'Invalid command.' });
+      expect(parseCommand({ id: 'c3', ...resume, attachments })).toEqual({ ok: false, id: 'c3', error: 'Invalid command.' });
     });
   });
 });

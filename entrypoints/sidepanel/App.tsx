@@ -711,6 +711,8 @@ function ModelPicker(props: {
   );
 }
 
+const STEER_NO_FILES = 'Files can be attached once the task stops or finishes.';
+
 const REJECT_HINT: Partial<Record<SessionStatus, string>> = {
   needs_attention: 'Answer the pending request to continue.',
   stopping: 'Stopping…',
@@ -743,9 +745,11 @@ function Composer({
   // Stopped, failed or interrupted: Resume is the only way on, so this box drives it (spec §3.4). Not the paused states —
   // those are answered on the request's own card, and a resume there only reopens the gate (spec §4.1).
   const resumeMode = !!s && canResume(s.status, null);
-  // Only a start and a follow-up carry files (spec §7.7): steering and Resume have no attachment field, and their box is
-  // one line, so the paperclip and the chips stay off there.
-  const carryFiles = mode !== 'steer' && !resumeMode;
+  // A start, a follow-up and a Resume carry files; steering is text only (spec §7.7), so the paperclip stays visible but
+  // disabled, saying why.
+  const carryFiles = mode !== 'steer';
+  // A file message (the steering refusal above all) speaks of the box as it was; it goes when that changes.
+  useEffect(() => setFileError(null), [carryFiles]);
 
   const blocked =
     mode === 'reject' && !resumeMode
@@ -767,6 +771,12 @@ function Composer({
     const { attachments, errors } = await readAttachments(picked, { imageCapable, existing: files });
     setFiles(attachments);
     setFileError(errors.length > 0 ? errors.join(' ') : null);
+  };
+
+  // Pasted and dropped files go the way picked ones do; while steering they are refused with the reason.
+  const takeFiles = (picked: File[]) => {
+    if (carryFiles) void pickFiles(picked);
+    else setFileError(STEER_NO_FILES);
   };
 
   const submit = async () => {
@@ -796,18 +806,18 @@ function Composer({
     const attached = carryFiles && files.length > 0 ? files : undefined;
     const r = await run(
       resumeMode
-        ? { type: 'resume', sessionId: s!.sessionId, generation: s!.generation, ...(t && { text: t }) }
+        ? { type: 'resume', sessionId: s!.sessionId, generation: s!.generation, ...(t && { text: t }), ...(attached && { attachments: attached }) }
         : fresh || !s
           ? { type: 'start', tabId: state.tabId, task: t, modelId, ...(attached && { attachments: attached }) }
           : { type: 'message', sessionId: s.sessionId, generation: s.generation, text: t, ...(attached && { attachments: attached }) },
     );
     // Keep the user's words and files only when the worker certainly didn't act on them. After a lost reply the
-    // snapshot shows what happened; restoring would make Enter replay the task as steering (A03). The files go once
-    // the command has certainly been accepted, so a refused send leaves them in the box.
-    if (r.ok) {
+    // snapshot shows what happened; restoring would make Enter replay the task as steering (A03), and kept files would
+    // ride along, unseen, with the next Resume or follow-up. A refused send leaves both in the box.
+    if (r.ok || r.uncertain) {
       setFiles([]);
       setFileError(null);
-    } else if (!r.uncertain) setText((cur) => cur || t);
+    } else setText((cur) => cur || t);
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -847,24 +857,31 @@ function Composer({
         e.preventDefault();
         void submit();
       }}
+      // Files dropped on the box attach; elsewhere in the panel main.tsx swallows them.
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes('Files')) e.preventDefault();
+      }}
+      onDrop={(e) => {
+        if (!e.dataTransfer.files.length) return;
+        e.preventDefault();
+        takeFiles([...e.dataTransfer.files]);
+      }}
     >
       <label htmlFor="msg" className="sr-only">
         {resumeMode ? 'Guidance for the resumed task (optional)' : mode === 'steer' ? 'Steering message' : fresh ? 'Task' : 'Follow-up message'}
       </label>
-      {carryFiles && (
-        <input
-          ref={fileInput}
-          type="file"
-          hidden
-          multiple
-          accept={ATTACHMENT_ACCEPT}
-          onChange={(e) => {
-            const picked = [...(e.target.files ?? [])];
-            e.target.value = ''; // the same file can be chosen again
-            void pickFiles(picked);
-          }}
-        />
-      )}
+      <input
+        ref={fileInput}
+        type="file"
+        hidden
+        multiple
+        accept={ATTACHMENT_ACCEPT}
+        onChange={(e) => {
+          const picked = [...(e.target.files ?? [])];
+          e.target.value = ''; // the same file can be chosen again
+          void pickFiles(picked);
+        }}
+      />
       {menu.length > 0 && (
         <ul className="slash-menu" aria-label="Slash commands">
           {menu.map((c) => (
@@ -914,18 +931,25 @@ function Composer({
           setError(null);
         }}
         onKeyDown={onKeyDown}
+        // A screenshot pastes as a file, and so does a file copied in Finder or Explorer (its text is only its name).
+        // Copied spreadsheet cells carry an image of themselves too, so when the clipboard has other text, that pastes.
+        onPaste={(e) => {
+          const pasted = [...e.clipboardData.files];
+          const text = e.clipboardData.getData('text/plain').trim();
+          if (!pasted.length || (text && !pasted.every((f) => text.includes(f.name)))) return;
+          e.preventDefault();
+          takeFiles(pasted);
+        }}
       />
       <div className="compose-meta">
         {children}
         <div className="compose-actions">
-          {carryFiles && (
-            <IconButton
-              icon="attach"
-              label="Attach files"
-              disabled={files.length >= LIMITS.attachmentFilesMax}
-              onClick={() => fileInput.current?.click()}
-            />
-          )}
+          <IconButton
+            icon="attach"
+            label={carryFiles ? 'Attach files' : STEER_NO_FILES}
+            disabled={!carryFiles || files.length >= LIMITS.attachmentFilesMax}
+            onClick={() => fileInput.current?.click()}
+          />
           {running && s && (
             <IconButton
               icon="stop"

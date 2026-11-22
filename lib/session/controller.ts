@@ -186,8 +186,9 @@ function buildCommand(m: Record<string, unknown>, id: string): PanelCommand | nu
     case 'resume': {
       // Optional guidance the user typed before pressing Resume. Empty is the same as none.
       const text = m.text == null ? undefined : typeof m.text === 'string' && m.text.length <= TEXT_MAX ? m.text.trim() : null;
-      return sessionId && isInt(m.generation) && text !== null
-        ? { id, type: 'resume', sessionId, generation: m.generation, ...(text && { text }) }
+      const attachments = attachmentsInput(m.attachments);
+      return sessionId && isInt(m.generation) && text !== null && attachments
+        ? { id, type: 'resume', sessionId, generation: m.generation, ...(text && { text }), ...(attachments.length > 0 && { attachments }) }
         : null;
     }
     case 'new_session':
@@ -644,7 +645,7 @@ export class SessionController {
         return this.stop(this.fenced(s, cmd.generation), 'Stopped by you.');
       }
       case 'resume':
-        return this.resume(this.fenced(this.own(tabId, cmd.sessionId), cmd.generation), cmd.text);
+        return this.resume(this.fenced(this.own(tabId, cmd.sessionId), cmd.generation), cmd.text, cmd.attachments ?? []);
       case 'close': {
         const s = this.fenced(this.own(tabId, cmd.sessionId), cmd.generation);
         this.stop(s, 'Stopped: you closed the sidebar.');
@@ -887,16 +888,19 @@ export class SessionController {
     this.note(s, run.runId, { kind: 'user', text });
   }
 
-  private async resume(s: SessionRecord, text?: string): Promise<void> {
+  private async resume(s: SessionRecord, text?: string, files: readonly Attachment[] = []): Promise<void> {
     if (s.status === 'needs_attention') {
       // The sidebar-closed pause only reopens the gate of the live turn (spec §4.1); other pauses need their answer.
       const run = this.runs.get(s.sessionId);
       if (!run || run.attention?.req.category !== 'sidebar_closed') throw new Error('Answer the pending request first.');
+      // Reopening the gate starts no new prompt, so files would be dropped unseen (spec §7.7).
+      if (files.length) throw new Error('Files can’t be added when continuing a paused task; send them with your next message.');
       return this.answer(s, run, 'resume');
     }
     if (!canResume(s.status)) throw new Error('This task cannot be resumed.');
     if (s.browserSessionId !== this.bsid) throw new Error('This task belongs to an earlier browser session.');
     await this.preflight(s.modelId);
+    this.imagesAllowed(s.modelId, files);
     // spec §11.2: the original tab must still exist; never rebind to another tab.
     if (!(await browser.tabs.get(s.ownerTabId).catch(() => null))) throw new Error('The task tab is no longer open.');
     const { summary, unsafe } = await this.recoverySummary(s);
@@ -906,9 +910,11 @@ export class SessionController {
     const guidance = clip(text?.trim() ?? '', 4_000);
     const run = this.claim(s, 'resume');
     this.note(s, run.runId, { kind: 'status', text: 'Resuming from a fresh look at the page.' });
-    if (guidance) this.note(s, run.runId, { kind: 'user', text: guidance });
-    // Fresh conversation, new observation, recovery summary; nothing is replayed (spec §11.2).
-    void this.setupRun(s, run, guidance ? `${RESUME_INPUT}\n\nThe user added:\n${guidance}` : RESUME_INPUT, [], { summary, kind: 'resume', unsafe });
+    if (guidance || files.length) this.note(s, run.runId, { kind: 'user', text: guidance, ...(files.length > 0 && { files: files.map((f) => f.name) }) });
+    // Fresh conversation, new observation, recovery summary; nothing is replayed (spec §11.2). Files alone still get a
+    // line saying the user gave them, so they are not read as page content.
+    const added = guidance || (files.length ? 'The attached files.' : '');
+    void this.setupRun(s, run, added ? `${RESUME_INPUT}\n\nThe user added:\n${added}` : RESUME_INPUT, files, { summary, kind: 'resume', unsafe });
   }
 
   private async newSession(tabId: number): Promise<{ sessionId: string }> {

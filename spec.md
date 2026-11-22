@@ -445,7 +445,7 @@ v1 does not depend on checkpoints: Resume after an interruption starts a fresh c
 
 libfx 0.0.16 takes image prompt blocks directly (`{type:'image', data, mimeType}` with canonical base64), besides rich host-tool results for capable models. Screenshots still come back through the supported tool-result format; a user-attached image travels in the prompt itself. Feature-test image input with the pinned release. Text-only models must receive DOM/accessibility observations and an explicit indication when visual interpretation is unavailable.
 
-A user may attach files to a task or a follow-up message, never to steering or Resume:
+A user may attach files to a task, a follow-up message, or a Resume (they join the resumed run's first prompt), never to steering: the engine's steer takes text only, so while a task runs the paperclip stays visible but disabled and says why. Files are picked with the paperclip, pasted into the message box (a screenshot, or a file copied in the file manager; when the clipboard also holds other text than the files' names, as copied spreadsheet cells do, the text pastes instead), or dropped on it. A file dropped elsewhere in the panel is ignored rather than opened:
 
 | Input | Rule |
 | --- | --- |

@@ -87,7 +87,9 @@ export function buildRecoverySummary(
     for (const e of messages) {
       const text = 'text' in e ? e.text : '';
       const who = e.kind === 'user' && e.steering ? 'User (during the run)' : SPEAKER[e.kind];
-      lines.push(`- ${who}: ${one(text)}`);
+      // A message's files are named, not inlined: a Resume may carry files and no text (spec §7.7).
+      const files = e.kind === 'user' && e.files?.length ? ` (attached ${e.files.join(', ')})` : '';
+      lines.push(`- ${who}: ${one(text + files)}`);
     }
   }
 

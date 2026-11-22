@@ -8,6 +8,13 @@ const raw = new URLSearchParams(location.search).get('tabId');
 const tabId = Number(raw);
 const root = createRoot(document.getElementById('root')!);
 
+// A file dropped where nothing takes it would navigate the panel away to that file; only the message box takes drops.
+for (const type of ['dragover', 'drop'] as const) {
+  addEventListener(type, (e) => {
+    if (e.dataTransfer?.types.includes('Files')) e.preventDefault();
+  });
+}
+
 if (!raw || !Number.isSafeInteger(tabId) || tabId <= 0) {
   root.render(
     <div className="app">

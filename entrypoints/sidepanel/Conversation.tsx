@@ -62,7 +62,7 @@ function Entry({ e, datasets }: { e: ActivityEntry; datasets: DatasetSummary[] }
       return (
         <>
           <div className="who">{e.steering ? 'You · steering' : 'You'}</div>
-          <p className="text">{e.text}</p>
+          {e.text && <p className="text">{e.text}</p>}
           {e.files && e.files.length > 0 && <p className="text muted">Attached: {e.files.join(', ')}</p>}
         </>
       );

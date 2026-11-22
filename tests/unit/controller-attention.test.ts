@@ -1529,6 +1529,22 @@ describe('user attachments (spec §7.7)', () => {
     await vi.waitFor(() => expect(p.activity().some((e) => e.kind === 'user' && e.files?.[0] === 'notes.md')).toBe(true));
   });
 
+  test('a file sent with Resume reaches the resumed turn prompt, and the user entry names it', async () => {
+    const p = await sidebar();
+    const sessionId = await p.start('Fill the order form');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    await p.send({ type: 'stop', sessionId });
+    await vi.waitFor(() => expect(p.state()?.session?.status).toBe('stopped'));
+
+    expect(await p.send({ type: 'resume', sessionId, attachments: [notes] })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(2));
+    const blocks = h.inputs[1] as unknown as { type: string; text: string }[];
+    expect(blocks[0]!.text).toContain('Resume the task.');
+    expect(blocks[0]!.text).toContain('The user added:\nThe attached files.');
+    expect(blocks[0]!.text).toContain('<attachment name="notes.md" type="text/markdown">\n# Plan\n</attachment>');
+    await vi.waitFor(() => expect(p.activity().some((e) => e.kind === 'user' && e.files?.[0] === 'notes.md')).toBe(true));
+  });
+
   test('files cannot join a running turn as steering', async () => {
     const p = await sidebar();
     const sessionId = await p.start('Tidy up the drafts');

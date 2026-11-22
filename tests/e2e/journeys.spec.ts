@@ -800,6 +800,63 @@ test('J7c a steer sent during the final model response still reaches the model, 
   await expect(activityLog(sb).locator('li', { hasText: STEER })).toHaveCount(1);
 });
 
+/**
+ * Pastes one file into the message box: alone, as a screenshot does; with its name as text, as a file copied in Finder
+ * does; or with other text, as copied spreadsheet cells do.
+ */
+async function pasteFile(sb: Page, name: string, type: string, base64: string, text = ''): Promise<void> {
+  await sb.locator('#msg').evaluate(
+    (box, [name, type, base64, text]) => {
+      const dt = new DataTransfer();
+      dt.items.add(new File([Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))], name, { type }));
+      if (text) dt.setData('text/plain', text);
+      box.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    },
+    [name, type, base64, text] as const,
+  );
+}
+
+// J7d — spec §7.7: a pasted screenshot is refused while steering (with the reason), then attaches after Stop and
+// travels with Resume to the model as an image.
+test('J7d a pasted screenshot is refused while steering, then goes to the model with Resume', async ({ ext }) => {
+  const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+  const a = await tab(ext, 'form.html');
+  const sb = track(await sidebarFor(ext, a.tabId));
+  await ensureReady(sb);
+  stub!.script(callTool('wait_for', { text: 'This text never appears', timeoutMs: 8_000 }));
+  await startTask(sb, 'Wait for the page and report.');
+  await expect(activityLog(sb).getByText('Waiting for the page')).toBeVisible({ timeout: 20_000 });
+
+  await expect(sb.getByRole('button', { name: 'Files can be attached once the task stops or finishes.' })).toBeDisabled();
+  await pasteFile(sb, 'image.png', 'image/png', PNG);
+  await expect(sb.getByRole('status').filter({ hasText: 'Files can be attached once the task stops or finishes.' })).toBeVisible();
+  await expect(sb.getByRole('list', { name: 'Attached files' })).toHaveCount(0);
+
+  await sb.getByRole('button', { name: 'Stop', exact: true }).click();
+  await expect(statusOf(sb)).toHaveText(/Stopped/, { timeout: 20_000 });
+  // The refusal spoke of the running task; it goes once files can be attached.
+  await expect(sb.getByRole('status').filter({ hasText: 'Files can be attached once the task stops or finishes.' })).toHaveCount(0);
+  // Copied spreadsheet cells: the picture of them is not attached, their text is what pastes.
+  await pasteFile(sb, 'image.png', 'image/png', PNG, 'Name\tPrice\nSocks\t9');
+  await expect(sb.getByRole('list', { name: 'Attached files' })).toHaveCount(0);
+  // A file copied in Finder (its name as text) and a screenshot both attach.
+  await pasteFile(sb, 'shot.png', 'image/png', PNG, 'shot.png');
+  await expect(sb.getByRole('list', { name: 'Attached files' })).toContainText('shot.png');
+  await pasteFile(sb, 'image.png', 'image/png', PNG);
+  await expect(sb.getByRole('list', { name: 'Attached files' })).toContainText('image.png');
+
+  stub!.script(done('Seen.'));
+  const before = stub!.requests.length;
+  await sb.getByRole('button', { name: 'Resume' }).click();
+  await expect(statusOf(sb)).toHaveText(/Idle|Completed/, { timeout: 30_000 });
+  stub!.rethrow();
+  const resumed = stub!.requests[before]!;
+  expect(userTexts(resumed)[0]).toMatch(/^Resume the task\./);
+  expect(resumed.raw).toContain(PNG.slice(0, 40));
+  await expect(activityLog(sb).getByText('Attached: shot.png, image.png')).toBeVisible();
+  await expect(sb.getByRole('list', { name: 'Attached files' })).toHaveCount(0);
+});
+
 // J8 — A36, A41 (flag on) and A39 (flag off).
 test('J8 WebMCP page tools are offered; a purchase tool needs approval without "allow for task" (A36 A41) @webmcp', async ({ ext }) => {
   test.skip(!ext.webmcp, 'needs the WebMCP testing flag (webmcp-flag project or WEBMCP=1)');

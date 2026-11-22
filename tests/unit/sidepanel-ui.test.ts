@@ -270,6 +270,17 @@ describe('App', () => {
     expect(html).not.toContain('aria-label="Send"');
   });
 
+  // Files go with a start, a follow-up and a Resume (spec §7.7); steering is text only, and the paperclip says so.
+  it('offers the paperclip with Resume, and shows it disabled with the reason while the task runs', () => {
+    const paperclip = (html: string) => html.match(/<button[^>]*aria-label="(Attach files|Files can be attached[^"]*)"[^>]*>/)?.[0];
+    const stopped = paperclip(renderApp(panelState()));
+    expect(stopped).toContain('aria-label="Attach files"');
+    expect(stopped).not.toContain('disabled');
+    const running = paperclip(renderApp(panelState({ session: session({ status: 'running' }) })));
+    expect(running).toContain('aria-label="Files can be attached once the task stops or finishes."');
+    expect(running).toContain('disabled');
+  });
+
   // Review findings (regressions): the shown model must be the one sent, and a session's provider is its model's.
   it('a remembered OpenRouter model that is no longer offered is not sent: the shown, offered model is', () => {
     const vision = { id: 'openrouter:acme/vision', label: 'Acme Vision', image: true, tested: false, provider: 'openrouter' as const };

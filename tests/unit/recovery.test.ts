@@ -111,4 +111,12 @@ describe('buildRecoverySummary (spec §11.2)', () => {
     expect(s).toContain('User (during the run): also get the price');
     expect(s).toContain('No browser actions were recorded.');
   });
+
+  // Review finding (regression): a Resume with files and no text left a blank "- User:" line that named no file.
+  test('names the files a user message attached', () => {
+    const withFiles = (text: string, files: string[]) => ({ ...user(text), files }) as ActivityEntry;
+    const s = buildRecoverySummary({ task: null, activity: [withFiles('', ['notes.md', 'shot.png']), withFiles('use this', ['a.csv'])], actions: [] });
+    expect(s).toContain('- User: (attached notes.md, shot.png)');
+    expect(s).toContain('- User: use this (attached a.csv)');
+  });
 });
