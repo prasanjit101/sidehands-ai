@@ -173,6 +173,8 @@ function pageTab(doc: FakeDoc, nodes: Record<number, El>) {
     documentEpoch: 1,
     mainFrameId: 'MAIN',
     url: 'https://shop.test/',
+    userTouched: true,
+    userActed: () => {},
     async send(method: string, p: any = {}): Promise<any> {
       switch (method) {
         case 'DOM.resolveNode':

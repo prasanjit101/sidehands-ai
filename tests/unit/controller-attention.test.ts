@@ -86,6 +86,8 @@ vi.mock('../../lib/cdp/driver', async (orig) => ({
       handleDialog: vi.fn(async () => {}),
       expectNavigation: () => {},
       inFront: async () => false,
+      userTouched: true, // as the driver says when it can't tell
+      userActed: () => void (t.userTouched = true),
       consoleEntries: () => [],
     };
     h.target = t as unknown as typeof h.target;
@@ -350,6 +352,22 @@ describe('popup cards (A17)', () => {
     await vi.waitFor(() =>
       expect(p.state()?.session).toMatchObject({ status: 'needs_attention', pendingAttention: { category: 'popup', evidence: 'https://pay.example/' } }),
     );
+    await p.send({ type: 'stop', sessionId });
+  });
+});
+
+// status.md A1 (review finding): "I've completed this step" means the user worked on the task tab, so the page may now
+// hold their input, and its leave-page guard must be kept.
+describe('a step the user did on the tab (status.md A1)', () => {
+  test('makes the page it shows the user\'s', async () => {
+    const p = await sidebar();
+    const sessionId = await p.start('Sign in and pay');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    h.signal!({ type: 'popup', url: 'https://accounts.example/' });
+    await vi.waitFor(() => expect(p.state()?.session?.pendingAttention?.category).toBe('popup'));
+    (h.target as { userTouched: boolean }).userTouched = false; // a page only the agent had used
+    expect(await p.respond(sessionId, 'completed')).toMatchObject({ ok: true });
+    expect(h.target!.userTouched).toBe(true);
     await p.send({ type: 'stop', sessionId });
   });
 });

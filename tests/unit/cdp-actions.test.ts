@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from 'vitest';
-import { capturePage, click, fill, leaveGuard, navigate, navigateHistory, pressKey, readConsole, selectOption, waitFor } from '../../lib/cdp/actions';
+import { capturePage, click, fill, leaveGuard, navigate, navigateHistory, pressKey, readConsole, restoreLeaveGuard, selectOption, waitFor } from '../../lib/cdp/actions';
 import { RefRegistry } from '../../lib/cdp/snapshot';
 import type { CdpListener, TabTarget } from '../../lib/cdp/target';
 
@@ -101,7 +101,20 @@ function fakeTab(handlers: Record<string, Handler> = {}, page: Record<string, an
   // An ordinary page: the main-world window handle resolves and has no listeners.
   const defaults: Record<string, Handler> = {
     'DOM.resolveNode': (p) => ({ object: { objectId: `obj-${p.backendNodeId}` } }),
-    'Runtime.callFunctionOn': (p) => ({ result: { value: pageFn(p.functionDeclaration, p.objectId, (p.arguments ?? []).map((a: { value: unknown }) => a.value)) } }),
+    'Runtime.callFunctionOn': (p) => {
+      // Removing the leave-page guard: the page drops its beforeunload listeners and onbeforeunload (status.md A1).
+      if (p.functionDeclaration.includes('removeEventListener')) {
+        page.removed = p.arguments;
+        const gone = new Set(p.arguments.map((a: { objectId?: string }) => a.objectId).filter(Boolean));
+        const before = { listeners: page.listeners ?? [], onbeforeunload: page.onbeforeunload };
+        page.listeners = before.listeners.filter((l: { type: string; handler?: { objectId: string } }) => !(l.type === 'beforeunload' && gone.has(l.handler?.objectId)));
+        page.onbeforeunload = false;
+        page.putBack = () => Object.assign(page, before);
+        return { result: { type: 'function', objectId: 'put-back-1' } }; // the function that adds them back
+      }
+      if (p.objectId === 'put-back-1') return (page.putBack(), { result: {} });
+      return { result: { value: pageFn(p.functionDeclaration, p.objectId, (p.arguments ?? []).map((a: { value: unknown }) => a.value)) } };
+    },
     'Runtime.evaluate': (p) =>
       p.expression === 'window'
         ? { result: { type: 'object', objectId: 'window-1' } }
@@ -133,6 +146,8 @@ function fakeTab(handlers: Record<string, Handler> = {}, page: Record<string, an
     handleDialog: async () => {},
     expectNavigation: vi.fn(),
     inFront: async () => page.inFront === true,
+    userTouched: page.userTouched !== false,
+    userActed: () => {},
     consoleEntries: () => [],
   };
   const refs = new RefRegistry();
@@ -430,6 +445,64 @@ describe('leave-page guard (regression, Phase 0 P8)', () => {
     const f = fakeTab(isolated(false), { ...guarded, hit: { ok: true, navigates: true } });
     expect(await click(f.t, f.refs, { ref: f.ref('link', 'Next page') }, live())).toMatchObject(paused);
     expect(dispatched(f)).toEqual([]);
+  });
+
+  // status.md A1: a page nobody but the agent touched since the attach holds none of the user's input. Its guard is
+  // removed and the page is left in the background: no prompt, so no pause and no focus change.
+  describe('a page only the agent touched', () => {
+    const agentOnly = () => {
+      const page: Record<string, any> = {
+        userTouched: false,
+        hit: { ok: true, navigates: true },
+        onbeforeunload: true,
+        listeners: [
+          { type: 'beforeunload', useCapture: true, handler: { objectId: 'h-1' } },
+          { type: 'click', useCapture: false, handler: { objectId: 'h-2' } },
+        ],
+      };
+      return { f: fakeTab({ 'Page.navigate': () => ({ errorText: 'net::ERR_ABORTED' }) }, page), page };
+    };
+
+    test('navigate and a leaving click remove its beforeunload guard, then leave without a pause', async () => {
+      const nav = agentOnly();
+      expect(await navigate(nav.f.t, { url: 'https://shop.test/next' }, live())).not.toMatchObject({ status: 'needs_attention' });
+      expect(dispatched(nav.f)).toEqual(['Page.navigate']);
+      expect(nav.page.removed).toEqual([{ objectId: 'h-1' }, { value: true }]); // only the beforeunload listener, as registered
+      const tap = agentOnly();
+      expect(await click(tap.f.t, tap.f.refs, { ref: tap.f.ref('link', 'Next page') }, live())).not.toMatchObject({ status: 'needs_attention' });
+      expect(dispatched(tap.f)).toContain('Input.dispatchMouseEvent');
+    });
+
+    // Review finding: a step that stays on the page (an in-app link, a failed submit, a 204) must not leave it unguarded
+    // for the rest of its life; the user may keep working there.
+    test('the guard is put back after a step that stayed on the page, and not after one that left it', async () => {
+      const stay = agentOnly();
+      await navigate(stay.f.t, { url: 'https://shop.test/next' }, live()); // the navigation fails: same document
+      await restoreLeaveGuard(stay.f.t);
+      expect(stay.page.listeners.map((l: { type: string }) => l.type)).toEqual(['beforeunload', 'click']);
+      expect(stay.page.onbeforeunload).toBe(true);
+      expect(stay.f.methods()).toContain('Runtime.releaseObjectGroup');
+
+      const left = agentOnly();
+      await navigate(left.f.t, { url: 'https://shop.test/next' }, live());
+      (left.f.t as { documentEpoch: number }).documentEpoch = 2; // a new document: the old one's guard went with it
+      await restoreLeaveGuard(left.f.t);
+      expect(left.page.listeners.map((l: { type: string }) => l.type)).toEqual(['click']);
+      expect(left.f.methods()).toContain('Runtime.releaseObjectGroup');
+    });
+
+    test('a guard that cannot be removed still pauses, and nothing is sent', async () => {
+      const f = fakeTab({}, { ...guarded, userTouched: false }); // no handler object to remove
+      expect(await navigate(f.t, { url: 'https://shop.test/next' }, live())).toMatchObject(paused);
+      expect(dispatched(f)).toEqual([]);
+    });
+  });
+
+  test('a page touched before the attach keeps its guard: nothing is removed and the run pauses', async () => {
+    const f = fakeTab({}, { userTouched: true, listeners: [{ type: 'beforeunload', useCapture: false, handler: { objectId: 'h-1' } }] });
+    expect(await navigate(f.t, { url: 'https://shop.test/next' }, live())).toMatchObject(paused);
+    expect(dispatched(f)).toEqual([]);
+    expect(f.sent.filter((s) => /removeEventListener/.test(s.params?.functionDeclaration ?? ''))).toEqual([]);
   });
 
   test('a window.onbeforeunload property alone also counts as a guard', async () => {

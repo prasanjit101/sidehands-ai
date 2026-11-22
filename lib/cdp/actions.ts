@@ -6,7 +6,7 @@ import { LIMITS } from '../shared/limits';
 import type { ToolOutcome } from '../shared/types';
 import { frameSessionIds } from './driver';
 import { Aborted, defang, DOCUMENT_TEXT_FN, PAGE_CALL_TIMEOUT_MS, PAGE_IS_SECRET, PageTimeout, resolveRef, timed, type ElementRef, type RefRegistry } from './snapshot';
-import { held, type CdpTarget, type TabTarget } from './target';
+import { held, stickyActivation, type CdpTarget, type TabTarget } from './target';
 
 type Modifier = 'Alt' | 'Control' | 'Meta' | 'Shift';
 
@@ -370,19 +370,64 @@ const leaveGuardOutcome = (checked: boolean): ToolOutcome => ({
 });
 
 /**
- * The top document's sticky user activation, read in an isolated world, where the page cannot redefine
- * navigator.userActivation; undefined when it can't be read that way. Reading it grants nothing (no userGesture).
- * ponytail: a new isolated world per read (they go with the document); cache it per document epoch if reads get hot.
+ * Removes the top window's leave-page guard: its main-world beforeunload listeners and `onbeforeunload` (status.md A1).
+ * Called only for a page the user has not touched, or when the user allowed it: unsaved input on the page is lost, as
+ * it would be if the user left it themselves. Whatever is left (a listener without a handler object, one the page adds
+ * back) is found by the guard check that follows, which then pauses as before. restoreLeaveGuard() puts it back if
+ * the step stays on the page.
  */
-async function stickyActivation(t: CdpTarget): Promise<boolean | undefined> {
+export async function dropLeaveGuard(t: CdpTarget): Promise<void> {
+  await restoreLeaveGuard(t); // one at a time: the object group holds the last removal only
+  // Recorded first, so the group is released even when this fails half way.
+  removedGuards.set(t, { epoch: t.documentEpoch });
+  // A named group: handler objects come back only in the window handle's object group, and live until it is released.
+  const r = await t.send('Runtime.evaluate', { expression: 'window', returnByValue: false, silent: true, objectGroup: LEAVE_GROUP });
+  const objectId: string | undefined = r?.result?.objectId;
+  if (!objectId) throw new Error('no window handle');
+  const l = await t.send('DOMDebugger.getEventListeners', { objectId });
+  const found = (l?.listeners ?? []).filter((x: { type?: string; handler?: { objectId?: string } }) => x.type === 'beforeunload' && x.handler?.objectId);
+  // Returns the function that puts the guard back (in the same object group).
+  const putBack = await t.send('Runtime.callFunctionOn', {
+    objectId,
+    functionDeclaration: `function () {
+      var win = this, on = null, removed = [];
+      try { on = win.onbeforeunload; win.onbeforeunload = null; } catch (e) {}
+      for (var i = 0; i < arguments.length; i += 2) {
+        if (arguments[i] === on) continue; // the property's own handler: put back as the property
+        win.removeEventListener('beforeunload', arguments[i], arguments[i + 1]);
+        removed.push([arguments[i], arguments[i + 1]]);
+      }
+      return function () {
+        try { if (on && win.onbeforeunload == null) win.onbeforeunload = on; } catch (e) {}
+        removed.forEach(function (x) { win.addEventListener('beforeunload', x[0], x[1]); });
+      };
+    }`,
+    arguments: found.flatMap((x: { useCapture?: boolean; handler: { objectId: string } }) => [{ objectId: x.handler.objectId }, { value: x.useCapture === true }]),
+    returnByValue: false,
+  });
+  removedGuards.set(t, { epoch: t.documentEpoch, putBack: putBack?.result?.objectId });
+}
+
+const LEAVE_GROUP = 'gentic-leave';
+/** The guard dropLeaveGuard last removed, per tab: its document and the page function that puts it back. */
+const removedGuards = new WeakMap<CdpTarget, { epoch: number; putBack?: string }>();
+
+/**
+ * Puts back the guard dropLeaveGuard removed when the tab still shows that document: the step stayed on the page (an
+ * in-app link, a failed submit, a download), where the user may keep working. The tools layer calls it after every
+ * tool call. ponytail: a navigation the page starts after that (from a timer) meets the guard again, like any
+ * navigation the agent cannot predict (cdp doc, known limitations).
+ */
+export async function restoreLeaveGuard(t: CdpTarget): Promise<void> {
+  const r = removedGuards.get(t);
+  if (!r) return;
+  removedGuards.delete(t);
   try {
-    const world = await t.send('Page.createIsolatedWorld', { frameId: t.mainFrameId, worldName: 'gentic-activation' });
-    const contextId = world?.executionContextId;
-    if (typeof contextId !== 'number') return undefined;
-    const r = await t.send('Runtime.evaluate', { expression: 'navigator.userActivation.hasBeenActive', contextId, returnByValue: true, silent: true });
-    return typeof r?.result?.value === 'boolean' ? r.result.value : undefined;
-  } catch {
-    return undefined;
+    if (r.putBack && t.attached && t.documentEpoch === r.epoch) {
+      await t.send('Runtime.callFunctionOn', { objectId: r.putBack, functionDeclaration: 'function () { this(); }', returnByValue: true });
+    }
+  } finally {
+    if (t.attached) t.send('Runtime.releaseObjectGroup', { objectGroup: LEAVE_GROUP }).catch(noop);
   }
 }
 
@@ -417,6 +462,8 @@ export async function leaveGuard(t: TabTarget, signal: AbortSignal, failClosed: 
   try {
     // Only a hidden tab needs the user: showing the prompt there is what activates it (spec §3.2, Phase 0 P8).
     if (await timed(t.inFront(), CHECK_TIMEOUT_MS, signal)) return undefined;
+    // A page only the agent touched holds none of the user's input: its guard goes, so no prompt shows (status.md A1).
+    if (t.userTouched === false) await timed(dropLeaveGuard(t), CHECK_TIMEOUT_MS, signal);
     return (await timed(hasLeaveGuard(t, activates), CHECK_TIMEOUT_MS, signal)) ? leaveGuardOutcome(true) : undefined;
   } catch (e) {
     if (e instanceof Aborted || !t.attached) return failure(t, e, what);

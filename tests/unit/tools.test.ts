@@ -616,6 +616,52 @@ describe('leave-page guard for scripts and page tools (regression, Phase 0 P8)',
     expect(log.filter((l) => l === 'attention:manual_step')).toHaveLength(1);
   });
 
+  // status.md A1: on a page the user touched, the card lets them allow the agent to leave it. The guard is removed and
+  // the step is sent again, in the background, once; a guard that is still there then is declined, not asked again.
+  test('Allow once on a leave-page card removes the guard and sends the step again, without a second card', async () => {
+    const guardedOut: ToolOutcome = { status: 'needs_attention', summary: 'Leaving this page would show a leave-page prompt', data: { reason: 'beforeunload', checked: true } };
+    const { ctx, cards, journal, sent } = fakeCtx({ page: 'guarded', answer: 'allow_once' });
+    vi.mocked(navigate).mockResolvedValueOnce(guardedOut).mockResolvedValueOnce({ status: 'success', summary: 'Navigated to https://shop.test/next' });
+    expect(await run(ctx, 'navigate', { url: 'https://shop.test/next' })).toMatchObject({ status: 'success' });
+    expect(cards.map((c) => [c.category, c.responses])).toEqual([['manual_step', ['allow_once', 'completed', 'stop']]]);
+    expect(cards[0]!.proposal).toMatch(/Allow once/);
+    expect(sent.filter((m) => m === 'Runtime.callFunctionOn')).toHaveLength(1); // the guard removal
+    expect(journal.map((j) => j.status)).toEqual(['cancelled', 'verified']);
+
+    const again = fakeCtx({ page: 'guarded', answer: 'allow_once' });
+    vi.mocked(navigate).mockReset().mockResolvedValue(guardedOut);
+    expect(await run(again.ctx, 'navigate', { url: 'https://shop.test/next' })).toMatchObject({ status: 'rejected', hint: expect.stringMatching(/Do not send this again/) });
+    expect(again.cards).toHaveLength(1);
+  });
+
+  // Review finding: Allow once is about the page the card was raised for. If the tab shows another document by the time
+  // the user answers (they left it themselves, or it redirected), no guard is removed and nothing is sent again.
+  test('Allow once after the page changed removes nothing and sends nothing again', async () => {
+    const { ctx, target, sent } = fakeCtx({ page: 'guarded' });
+    vi.mocked(ctx.requestAttention).mockImplementation(async () => {
+      target.documentEpoch = 2;
+      return { response: 'allow_once' };
+    });
+    vi.mocked(navigate).mockResolvedValue({ status: 'needs_attention', summary: 'Leaving this page would show a leave-page prompt', data: { reason: 'beforeunload', checked: true } });
+    const out = await run(ctx, 'navigate', { url: 'https://shop.test/next' });
+    expect(out.hint).toMatch(/Do not retry it; call inspect_page/);
+    expect(navigate).toHaveBeenCalledTimes(1);
+    expect(sent).not.toContain('Runtime.callFunctionOn');
+  });
+
+  // Review finding: a refusal is about one document. A later document at the same URL (a reload, a return visit) is
+  // another page, and leaving it asks again instead of being declined unseen.
+  test('a later document at the same URL gets its own card', async () => {
+    const { ctx, target, cards } = fakeCtx({ answer: 'completed' });
+    vi.mocked(navigate).mockResolvedValue({ status: 'needs_attention', summary: 'Leaving this page would show a leave-page prompt', data: { reason: 'beforeunload', checked: true } });
+    const tool = buildHostTools(ctx, []).tools.find((t) => t.name === 'navigate')!;
+    const go = () => tool.execute({ url: 'https://shop.test/next' }, { signal: new AbortController().signal });
+    await go();
+    target.documentEpoch = 2;
+    expect((await go()).status).toBe('needs_attention');
+    expect(cards).toHaveLength(2);
+  });
+
   test('a consequential page tool is not called on a guarded page; a read-only one still is', async () => {
     const order = pageTool({ name: 'place_order', description: 'Place the order in the cart', inputSchema: { type: 'object' } });
     const { ctx, journal } = fakeCtx({ page: 'guarded', pageTools: [order, pageTool()] });

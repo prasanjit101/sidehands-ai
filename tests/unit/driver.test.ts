@@ -72,6 +72,64 @@ describe('attachTabTarget', () => {
   });
 });
 
+// status.md A1: a page the user interacted with before the attach may hold their unsaved input, so its leave-page guard
+// is kept. Read once, at attach, where the page cannot fake it; every later document is the agent's.
+describe('userTouched (status.md A1)', () => {
+  const activation = (value: unknown) => {
+    const base = dbg.api.sendCommand.getMockImplementation()!;
+    dbg.api.sendCommand.mockImplementation(async (target: any, method: string, params?: any): Promise<any> => {
+      if (method === 'Page.createIsolatedWorld') return value === 'hang' ? new Promise(() => {}) : { executionContextId: 5 };
+      if (params?.contextId === 5) return { result: { value } };
+      return base(target, method, params);
+    });
+  };
+
+  test('a page with user activation at attach is touched until the tab shows another document', async () => {
+    activation(true);
+    const t = await attach();
+    expect(t.userTouched).toBe(true);
+    dbg.emit({ tabId: TAB }, 'Page.frameNavigated', main('https://a.test/next'));
+    expect(t.userTouched).toBe(false);
+  });
+
+  test('a page nobody interacted with is not touched', async () => {
+    activation(false);
+    expect((await attach()).userTouched).toBe(false);
+  });
+
+  // Review finding: a pause hands the tab to the user (a login, "do that step yourself"); the page may then hold their input.
+  test('a step the user did on the tab makes the page it shows theirs, until the next document', async () => {
+    activation(false);
+    const t = await attach();
+    t.userActed();
+    expect(t.userTouched).toBe(true);
+    dbg.emit({ tabId: TAB }, 'Page.frameNavigated', main('https://a.test/next'));
+    expect(t.userTouched).toBe(false);
+  });
+
+  test('a document that replaced the page while its activation was read counts as touched', async () => {
+    const base = dbg.api.sendCommand.getMockImplementation()!;
+    dbg.api.sendCommand.mockImplementation(async (target: any, method: string, params?: any): Promise<any> => {
+      if (method === 'Page.createIsolatedWorld') {
+        dbg.emit({ tabId: TAB }, 'Page.frameNavigated', main('https://a.test/redirected'));
+        return { executionContextId: 5 };
+      }
+      if (params?.contextId === 5) return { result: { value: false } };
+      return base(target, method, params);
+    });
+    expect((await attach()).userTouched).toBe(true);
+  });
+
+  test('an activation that cannot be read counts as touched, and a page that never answers does not hold up the attach', async () => {
+    activation('yes');
+    expect((await attach()).userTouched).toBe(true);
+    activation('hang');
+    const started = Date.now();
+    expect((await attach()).userTouched).toBe(true);
+    expect(Date.now() - started).toBeLessThan(3_000);
+  });
+});
+
 describe('navigation and epochs', () => {
   // Epochs are per tab across attachments (below), so each test reads the epoch it started at.
   test('main-frame document changes bump the epoch; subframes and other tabs do not', async () => {

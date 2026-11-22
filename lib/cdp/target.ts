@@ -33,6 +33,23 @@ export function held(t: CdpTarget, signal: AbortSignal): boolean {
   return signal.aborted || t.dispatchOpen?.() === false;
 }
 
+/**
+ * The top document's sticky user activation, read in an isolated world, where the page cannot redefine
+ * navigator.userActivation; undefined when it can't be read that way. Reading it grants nothing (no userGesture).
+ * ponytail: a new isolated world per read (they go with the document); cache it per document epoch if reads get hot.
+ */
+export async function stickyActivation(t: CdpTarget): Promise<boolean | undefined> {
+  try {
+    const world = await t.send('Page.createIsolatedWorld', { frameId: t.mainFrameId, worldName: 'gentic-activation' });
+    const contextId = world?.executionContextId;
+    if (typeof contextId !== 'number') return undefined;
+    const r = await t.send('Runtime.evaluate', { expression: 'navigator.userActivation.hasBeenActive', contextId, returnByValue: true, silent: true });
+    return typeof r?.result?.value === 'boolean' ? r.result.value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** High-level signals the driver raises to the session controller. */
 export type TargetSignal =
   | {
@@ -81,6 +98,16 @@ export interface TabTarget extends CdpTarget {
    * page: `Emulation.setFocusEmulationEnabled` makes even a hidden tab report `visible` and `hasFocus()`.
    */
   inFront(): Promise<boolean>;
+  /**
+   * False only while the tab shows a document that had no user activation when this attachment began, and no step the
+   * user did since: anything done on it was the agent's, so it holds none of the user's unsaved input and its
+   * leave-page guard may be removed (status.md A1). True for the document the user had interacted with, and when that
+   * could not be read. ponytail: input the user gives the tab outside a card (switching to it mid-turn) is not seen; a
+   * "user input" signal from the driver would cover that if it ever matters.
+   */
+  readonly userTouched: boolean;
+  /** The user did a step on the tab (answered a card with "completed"): the document it shows now counts as touched. */
+  userActed(): void;
   /** Recent errors/warnings, oldest first, bounded. */
   consoleEntries(): ConsoleEntry[];
 }

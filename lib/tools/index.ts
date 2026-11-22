@@ -6,6 +6,7 @@
 import {
   capturePage,
   click,
+  dropLeaveGuard,
   fill,
   hover,
   leaveGuard,
@@ -14,6 +15,7 @@ import {
   pressKey,
   readConsole,
   redactSecrets,
+  restoreLeaveGuard,
   scroll,
   selectOption,
   setChecked,
@@ -244,7 +246,7 @@ function askFor(out: ToolOutcome, dialog: boolean, what: string): Ask | null {
         (d as { checked?: unknown }).checked === false
           ? 'Could not check whether leaving this page would show a prompt that brings the tab to the front. Nothing was done.'
           : 'This page asks before it is left, and that prompt would bring the tab to the front. Nothing was done.',
-      proposal: 'If the task should leave this page, do that step yourself on the tab, then confirm here.',
+      proposal: 'Allow once to let the agent leave it in the background; anything unsaved on the page is lost. Or do that step yourself on the tab, then confirm here.',
       evidence: `Requested: ${what}`,
     };
   }
@@ -1033,8 +1035,8 @@ export function buildHostTools(ctx: ToolContext, startTools: PageToolRecord[]): 
     return next;
   };
 
-  // Pages the user was already asked to leave during this run. A retry there can only raise the same card (spec §10).
-  const refusedLeave = new Set<string>();
+  // Documents the user was already asked to leave during this run. A retry there can only raise the same card (spec §10).
+  const refusedLeave = new Set<number>();
 
   const wrap = (d: ToolDef): HostToolSpec => ({
     name: d.name,
@@ -1053,44 +1055,58 @@ export function buildHostTools(ctx: ToolContext, startTools: PageToolRecord[]): 
         const label = logged(d.label(i), 300);
         const id = ctx.activityStart({ tool: d.name, status: 'running', summary: label, script: d.script?.(i) });
         let out: ToolOutcome;
-        let dialog = false;
-        let off = () => {};
-        try {
-          off = ctx.target.on((m, p) => {
-            if (m === 'Page.javascriptDialogOpening' && p?.type !== 'alert') dialog = true;
-          });
-          out = await d.run(i, signal);
-        } catch (e) {
-          out = thrown(ctx, e);
-        } finally {
-          off();
-        }
-        // Spec §3.5, A14, A17: an outcome that needs the user pauses the run here, not on the model's say-so (§13).
-        let ask = askFor(out, dialog, label);
-        const leaving = (out.data as { reason?: unknown } | undefined)?.reason === 'beforeunload';
-        // A second refusal for the same page can only repeat the card: the page did not change, so the user did not
-        // leave it. It is declined instead, with a status the model must not resend unchanged (spec §10, §13).
-        if (ask && leaving && refusedLeave.has(ctx.target.url)) {
-          ask = null;
-          out = {
-            status: 'rejected',
-            summary: 'Leaving this page is still blocked by its leave-page prompt and the page has not changed; nothing was sent.',
-            hint: 'Do not send this again. Ask the user to leave the page themselves, or finish the task.',
-            data: out.data,
-          };
-        } else if (ask && leaving) refusedLeave.add(ctx.target.url);
-        if (ask) {
-          const r = await ctx.requestAttention({ ...ask, responses: ['completed', 'stop'] });
+        // Runs once, or twice when the user allows leaving a guarded page: the retry then meets no guard, or is
+        // declined below because the page is in refusedLeave (status.md A1).
+        for (;;) {
+          let dialog = false;
+          let off = () => {};
+          try {
+            off = ctx.target.on((m, p) => {
+              if (m === 'Page.javascriptDialogOpening' && p?.type !== 'alert') dialog = true;
+            });
+            out = await d.run(i, signal);
+          } catch (e) {
+            out = thrown(ctx, e);
+          } finally {
+            off();
+          }
+          // A guard removed for this step goes back if the page is still there (status.md A1). No signal: Stop too.
+          await timed(restoreLeaveGuard(ctx.target), PAGE_CALL_TIMEOUT_MS).catch((e) => diag('tools.leave_guard_not_restored', { error: String((e as Error)?.name ?? 'Error') }));
+          // Spec §3.5, A14, A17: an outcome that needs the user pauses the run here, not on the model's say-so (§13).
+          let ask = askFor(out, dialog, label);
+          const leaving = (out.data as { reason?: unknown } | undefined)?.reason === 'beforeunload';
+          // A second refusal for the same page can only repeat the card: the page did not change, so the user did not
+          // leave it. It is declined instead, with a status the model must not resend unchanged (spec §10, §13).
+          if (ask && leaving && refusedLeave.has(ctx.target.documentEpoch)) {
+            ask = null;
+            out = {
+              status: 'rejected',
+              summary: 'Leaving this page is still blocked by its leave-page prompt and the page has not changed; nothing was sent.',
+              hint: 'Do not send this again. Ask the user to leave the page themselves, or finish the task.',
+              data: out.data,
+            };
+          } else if (ask && leaving) refusedLeave.add(ctx.target.documentEpoch);
+          if (!ask) break;
+          const shown = ctx.target.documentEpoch;
+          const r = await ctx.requestAttention({ ...ask, responses: leaving ? ['allow_once', 'completed', 'stop'] : ['completed', 'stop'] });
+          // Allow once is for the page on the card: another document by now gets nothing removed and nothing resent.
+          const changed = ctx.target.documentEpoch !== shown;
+          if (leaving && r.response === 'allow_once' && !changed) {
+            // The user lets the agent leave: the guard goes, so the step is sent again without a prompt (status.md A1).
+            await timed(dropLeaveGuard(ctx.target), PAGE_CALL_TIMEOUT_MS, signal).catch((e) => diag('tools.leave_guard_kept', { error: String((e as Error)?.name ?? 'Error') }));
+            continue;
+          }
           out = {
             ...out,
             hint:
-              r.response !== 'completed'
+              r.response !== 'completed' && !(r.response === 'allow_once' && changed)
                 ? 'The run was stopped.'
                 : leaving
-                  ? // The user confirmed without leaving the page: retrying would only pause again (spec §3.5).
-                    'The page still guards against being left, so nothing was sent. Do not retry it: ask the user to leave the page themselves, or finish the task.'
+                  ? // The page may have changed, and a retry would only pause again.
+                    `${changed ? 'The tab shows another page now; nothing was sent.' : 'The user reports they did this step on the tab.'} Do not retry it; call inspect_page to see the page now.`
                   : 'The user reports it is handled. Call inspect_page before continuing.',
           };
+          break;
         }
         const datasetId = (out.data as { datasetId?: unknown } | undefined)?.datasetId;
         const shot = await shotUrl(out);

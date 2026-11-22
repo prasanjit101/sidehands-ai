@@ -53,7 +53,11 @@ unchanged.
 5. A thrown error becomes an outcome (`thrown()`: detached → `error`, `PageTimeout` → `needs_attention`, anything
    else → `error` "The tool failed unexpectedly." with the defanged message in `evidence`: the model gets it, the
    activity log does not, spec §14).
-6. `needs_attention` → `askFor()` picks the card, then `requestAttention(..., ['completed','stop'])` is awaited:
+6. `needs_attention` → `askFor()` picks the card, then `requestAttention(..., ['completed','stop'])` is awaited
+   (a leave-page card also offers `allow_once`: if the tab still shows the same document, `dropLeaveGuard()` removes
+   its guard and the tool runs once more; still guarded then, the second refusal below declines it. Another document
+   by then: nothing is removed or resent. After every run, `restoreLeaveGuard()` puts back a guard the step did not
+   leave; refusals are per document, not per URL):
 
    | Outcome | Card |
    | --- | --- |
@@ -201,6 +205,7 @@ spec §8.3, §10; security review), or on a detached tab; a page that can't be r
 | `redactTokens` copies three regexes from `redactSecrets` (without its long-id rule) | Export a no-ids variant from `lib/cdp/actions.ts` |
 | A frame nested inside an OOPIF (same process as it) has no session here, so action scripts there get `not_found` | Walk every OOPIF session's frame tree |
 | Dialog detection watches `Page.javascriptDialogOpening` events, and the page-tool step uses a `data.reason` marker | Have `actions.ts` and the bridge put `data.dialog` / `data.reason` in their outcomes |
+| Allow once on a leave-page card runs the tool again from the start: an action script or consequential page tool asks for approval a second time, and the call counts twice against the action budget | Re-dispatch only the step after the approval, if it ever matters |
 | An action script in a frame is checked against the top page's leave-page guard, though it may only navigate its frame (an extra pause, never a missed one) | Check the target frame's own guard and predict its scope |
 | A page tool without risk signals is not guard-checked; if it navigates a guarded page, Chrome shows the prompt | Check before every page-tool call (more pauses on guarded pages) |
 | Leave-page guard only before dispatches that predictably leave the page: an action script that does not declare `navigate`/`submit` (a grant-covered `ui_state` one included), `select_option`/`set_checked` whose change handler navigates, and a button handler that sets `location` are not checked; on a guarded page Chrome then brings the tab forward. Not changed on purpose: dirty-form guards are common exactly where scripts, selects, and checkboxes fill forms, and checking every such dispatch would pause routine, authorized form work (spec §3.5). The undeclared navigation is still detected afterwards (A44: `uncertain`, grant revoked, a pause) | A "proceed here" card response that accepts the foreground for one step |

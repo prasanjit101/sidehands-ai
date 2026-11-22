@@ -175,6 +175,7 @@ The task pauses and an **attention card** appears (the badge shows `!`) for:
 | **Popup / new tab** | The page opened one. The browser shows it in front. |
 | **File upload** | You choose the file; the agent can't. |
 | **Uncertain outcome / manual step** | The agent couldn't confirm an action; check the page, then continue. |
+| **Leaving a page you worked on** | The page warns before it is left, and you had used it, so it may hold unsaved input. **Allow once** lets the agent leave it in the background (anything unsaved there is lost); or leave it yourself and confirm. On pages only the agent has used, the warning is removed and the agent leaves without asking. |
 | **You navigated** | You moved the task tab yourself, so the task paused. |
 
 Buttons: **Allow once**, **Allow this tool for this task**, **Reject**, **Accept** / **Dismiss**, **I've completed this

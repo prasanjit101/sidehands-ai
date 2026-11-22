@@ -1843,6 +1843,113 @@ test('J20b a guarded page that was never interacted with is left without a pause
   expect(await activations(ext)).not.toContain(a.tabId);
 });
 
+// J20c — status.md A1: the guards of a page only the agent touched are removed, so the agent leaves it in the
+// background without a pause or a focus change. Its own clicks arm both kinds of guard (an onbeforeunload handler and a
+// capturing listener) and give the page the activation that makes Chrome show the prompt.
+test('J20c a guarded page only the agent touched is left without a pause or a focus change (A14 A17)', async ({ ext }) => {
+  const a = await tab(ext, 'dialogs.html'); // nobody touches it before the task
+  const sb = track(await sidebarFor(ext, a.tabId));
+  await ensureReady(sb);
+  const seen: ReturnType<typeof lastOutcome>[] = [];
+  let snap = '';
+  stub!.script(
+    async () => {
+      await expect.poll(() => activeTabId(ext), { timeout: 20_000 }).not.toBe(a.tabId);
+      return callTool('inspect_page', { mode: 'interactive' });
+    },
+    (req) => ((snap = snapshotText(req)), callTool('click', { ref: refIn(snap, /checkbox "Warn before leaving \(beforeunload\)"/) })),
+    (req) => (seen.push(lastOutcome(req)), callTool('click', { ref: refIn(snap, /checkbox "Warn before leaving \(listener\)"/) })),
+    async (req) => {
+      seen.push(lastOutcome(req));
+      expect(await a.page.evaluate(() => [typeof window.onbeforeunload, (window as unknown as { listenerArmed?: boolean }).listenerArmed])).toEqual(['function', true]);
+      return callTool('navigate', { url: fixtureUrl('form.html') });
+    },
+    (req) => (seen.push(lastOutcome(req)), callTool('finish', { status: 'success', summary: 'On the contact form.', evidence: 'form.html' })),
+    done(),
+  );
+  await startTask(sb, 'Turn on both leave warnings, then go to the contact form.');
+  const b = track(await userTab(ext));
+  await expect(statusOf(sb)).toHaveText(/Completed/, { timeout: 30_000 });
+  stub!.rethrow();
+  expect(seen.map((o) => o?.status)).toEqual(['success', 'success', 'success']);
+  expect(a.page.url()).toContain('form.html');
+  expect(await activeTabId(ext)).toBe(b.tabId);
+  expect(await activations(ext)).not.toContain(a.tabId);
+});
+
+// J20d — status.md A1: a page the user touched keeps its guard, and the card lets them allow the agent to leave it.
+// The agent then leaves it in the background: A is never brought forward.
+test('J20d Allow once on the leave-page card lets the agent leave a page the user touched, in the background (A14 A17)', async ({ ext }) => {
+  const a = await tab(ext, 'dialogs.html');
+  await a.page.locator('#guard').check(); // the user's own input on the page
+  const sb = track(await sidebarFor(ext, a.tabId));
+  await ensureReady(sb);
+  const seen: ReturnType<typeof lastOutcome>[] = [];
+  stub!.script(
+    async () => {
+      await expect.poll(() => activeTabId(ext), { timeout: 20_000 }).not.toBe(a.tabId);
+      return callTool('navigate', { url: fixtureUrl('form.html') });
+    },
+    (req) => (seen.push(lastOutcome(req)), callTool('finish', { status: 'success', summary: 'On the contact form.', evidence: 'form.html' })),
+    done(),
+  );
+  await startTask(sb, 'Go to the contact form.');
+  const b = track(await userTab(ext));
+  const c = card(sb);
+  await expect(c.getByRole('heading', { name: 'Your action is needed on the page' })).toBeVisible({ timeout: 20_000 });
+  await sleep(500);
+  expect(await activeTabId(ext)).toBe(b.tabId);
+  expect(a.page.url()).toContain('dialogs.html');
+  await goTo(sb);
+  await c.getByRole('button', { name: 'Allow once' }).click();
+  await expect(statusOf(sb)).toHaveText(/Completed/, { timeout: 20_000 });
+  stub!.rethrow();
+  expect(seen[0]).toMatchObject({ status: 'success' });
+  expect(a.page.url()).toContain('form.html');
+  expect(await activations(ext)).not.toContain(a.tabId);
+});
+
+// J20e — status.md A1 (review finding): a step that only looks like it leaves (an in-app link) stays on the page, so
+// the guards removed for it are put back; leaving later still works without a pause.
+test('J20e guards removed for a step that stayed on the page are put back (A14 A17)', async ({ ext }) => {
+  const a = await tab(ext, 'dialogs.html');
+  const sb = track(await sidebarFor(ext, a.tabId));
+  await ensureReady(sb);
+  const seen: ReturnType<typeof lastOutcome>[] = [];
+  let snap = '';
+  let guards: boolean[] = [];
+  stub!.script(
+    async () => {
+      await expect.poll(() => activeTabId(ext), { timeout: 20_000 }).not.toBe(a.tabId);
+      return callTool('inspect_page', { mode: 'interactive' });
+    },
+    (req) => ((snap = snapshotText(req)), callTool('click', { ref: refIn(snap, /checkbox "Warn before leaving \(beforeunload\)"/) })),
+    (req) => (seen.push(lastOutcome(req)), callTool('click', { ref: refIn(snap, /checkbox "Warn before leaving \(listener\)"/) })),
+    (req) => (seen.push(lastOutcome(req)), callTool('click', { ref: refIn(snap, /link "In-app link"/) })),
+    async (req) => {
+      seen.push(lastOutcome(req));
+      // The page's beforeunload listeners as Chrome lists them (useCapture of each), read outside the extension.
+      const cdp = await a.page.context().newCDPSession(a.page);
+      const win = await cdp.send('Runtime.evaluate', { expression: 'window' });
+      const { listeners } = await cdp.send('DOMDebugger.getEventListeners', { objectId: win.result.objectId! });
+      guards = listeners.filter((l) => l.type === 'beforeunload').map((l) => l.useCapture).sort();
+      await cdp.detach();
+      return callTool('navigate', { url: fixtureUrl('form.html') });
+    },
+    (req) => (seen.push(lastOutcome(req)), callTool('finish', { status: 'success', summary: 'On the contact form.', evidence: 'form.html' })),
+    done(),
+  );
+  await startTask(sb, 'Turn on both leave warnings, open the in-app link, then go to the contact form.');
+  const b = track(await userTab(ext));
+  await expect(statusOf(sb)).toHaveText(/Completed/, { timeout: 30_000 });
+  stub!.rethrow();
+  expect(seen.map((o) => o?.status)).toEqual(['success', 'success', 'success', 'success']);
+  expect(guards).toEqual([false, true]); // the onbeforeunload handler and the capturing listener, both back
+  expect(a.page.url()).toContain('form.html');
+  expect(await activeTabId(ext)).toBe(b.tabId);
+  expect(await activations(ext)).not.toContain(a.tabId);
+});
+
 // J21 — A17: a prompt() on background A is answered with the user's text from the sidebar card.
 test('J21 a prompt dialog on background A is answered with text from the sidebar (A17)', async ({ ext }) => {
   const a = await tab(ext, 'dialogs.html');

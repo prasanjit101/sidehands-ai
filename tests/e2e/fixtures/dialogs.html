@@ -10,6 +10,8 @@
 <button id="confirm">Confirm</button>
 <button id="prompt">Prompt</button>
 <label><input id="guard" type="checkbox"> Warn before leaving (beforeunload)</label>
+<label><input id="guard-listener" type="checkbox"> Warn before leaving (listener)</label>
+<p><a id="spa" href="form.html">In-app link</a></p>
 <p>Result: <output id="result"></output></p>
 <script>
   const out = document.getElementById('result');
@@ -25,6 +27,18 @@
   });
   // ?guard arms the guard on load, with no user gesture: Chrome then shows no prompt when the page is left.
   if (new URLSearchParams(location.search).has('guard')) window.onbeforeunload = (ev) => { ev.preventDefault(); ev.returnValue = ''; };
+  // The same guard as a capturing addEventListener listener; window.listenerArmed shows it is on.
+  const warn = (ev) => { ev.preventDefault(); ev.returnValue = ''; };
+  document.getElementById('guard-listener').addEventListener('change', (e) => {
+    window.listenerArmed = e.target.checked;
+    if (e.target.checked) addEventListener('beforeunload', warn, true);
+    else removeEventListener('beforeunload', warn, true);
+  });
+  // An in-app (router) link: it looks like it leaves the page, but stays on it and only changes the URL.
+  document.getElementById('spa').addEventListener('click', (e) => {
+    e.preventDefault();
+    history.pushState({}, '', '?step=2');
+  });
   document.getElementById('guard').addEventListener('change', (e) => {
     window.onbeforeunload = e.target.checked
       ? (ev) => { ev.preventDefault(); ev.returnValue = ''; }

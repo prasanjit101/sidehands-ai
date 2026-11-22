@@ -1,6 +1,6 @@
 # Project status
 
-Updated 2026-11-10. `spec.md` §17 has the phase plan. `docs/implementation/acceptance-matrix.md` has the detailed test
+Updated 2026-11-22. `spec.md` §17 has the phase plan. `docs/implementation/acceptance-matrix.md` has the detailed test
 evidence.
 
 ## Done
@@ -53,6 +53,22 @@ evidence.
   - Five e2e tests left behind by the sidebar redesign and the libfx 0.0.16 upgrade were fixed (J2, J4, J8, J24, P12).
   - Unit tests 786 of 786; type check clean; e2e 57 passed, 0 failed (new: J16b, J18b, J20b, J22b).
 
+- **A1: fewer leave-page pauses (2026-11-22).** Navigation used to pause on any page with a `beforeunload` listener
+  once anything had been clicked there, and the agent's own clicks counted. Now:
+  - A page that had no user activation when the turn began is the agent's: its guard is removed before the agent
+    leaves, so no prompt shows and nothing comes to the front (J20c, both an `onbeforeunload` handler and a capturing
+    listener).
+  - A page the user had worked on keeps its guard and pauses as before; the card adds **Allow once**, which removes the
+    guard and sends the step in the background (J20d). Anything unsaved on that page is lost, as the card says.
+  - The instructions tell the model to try another way (another control, the link's URL, site search, scroll,
+    `wait_for`) before asking, and that a question pauses the whole task.
+  - Review fixes: a guard removed for a step that stayed on the page (in-app link, failed submit) is put back (J20e);
+    a card answered "completed" marks the page as the user's, so its guard is kept; Allow once does nothing if the tab
+    shows another page by then; refusals are per document, not per URL; a navigation during the attach-time read
+    counts as touched. Known: Allow once re-asks a script's or page tool's approval (rare; tools.md).
+  - Spec §3.2 records the rule. Unit tests 806 of 806; type check clean; e2e 61 passed, 0 failed (new: J20c, J20d, J20e,
+    each seen failing first).
+
 ## Waiting on you
 
 1. **Review the two plans.** Choose how to run them: subagent-driven (recommended) or built directly in the session.
@@ -64,7 +80,7 @@ evidence.
    | F2 | File pickers inside iframes are intercepted, so they don't take focus | S | done |
    | F3 | Wheel scrolling for lists and maps that ignore normal scrolling | S | done |
    | F4 | Clicking controls in a cross-origin iframe nested inside another | M | skip (rare) |
-   | V1 | "Proceed here" button on the leave-page pause; the tab may come to the front | M | ✅ needs your OK |
+   | V1 | "Proceed here" button on the leave-page pause; the tab may come to the front | M | replaced by A1 (no focus change) |
    | V2 | Don't pause on the leave-page warning when Chrome wouldn't show it | S | done |
    | V3 | Report what a click changed on the page (menu opened, error shown) | M | done (`data.observation`) |
    | V4 | Record form submits sent in the background, so recovery knows if one went out | M | ✅ |

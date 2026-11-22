@@ -573,8 +573,21 @@ Chrome **activates** a background tab to show its `beforeunload` prompt, whateve
 (spec §3.2), so nothing the agent does may leave a guarded page. A tab the user is already looking at
 (`TabTarget.inFront()`: the active tab of a focused window) is not guarded: nothing would be brought forward, so the
 navigation is dispatched and a real prompt is answered on the `dialog` card the driver raises. Not from the page:
-`Emulation.setFocusEmulationEnabled` makes even a hidden tab report `visible` and `hasFocus()`. The check
-(`hasLeaveGuard`):
+`Emulation.setFocusEmulationEnabled` makes even a hidden tab report `visible` and `hasFocus()`.
+
+On a page only the agent has used (`TabTarget.userTouched === false`, spec §3.2), `dropLeaveGuard` first removes the
+guard: `Runtime.evaluate('window')` in the object group `gentic-leave` (handler objects come back only in a named
+group), `DOMDebugger.getEventListeners`, then one `Runtime.callFunctionOn` that sets `onbeforeunload = null` and calls
+`removeEventListener('beforeunload', handler, useCapture)` for each listener with a handler object;
+the page function returns a function that puts them back, kept in the group. After every tool call the tools layer
+calls `restoreLeaveGuard`: when the tab still shows that document (the step stayed on the page: an in-app link, a
+failed submit, a download), the guard goes back (J20e); the group is released either way. The driver sets
+`userTouched` at attach (once per turn) from the page's sticky activation, read as in step 3 below with a 1 s bound;
+unknown, or a document that replaced the page during the read, counts as touched. `userActed()` (the controller calls
+it when a card is answered "completed": the user did a step on the tab) makes the current document touched too. Every
+other later document is the agent's. The check below then runs as usual, so a guard that could not be removed (no handler object, a listener from
+another world, one the page adds back) still pauses (J20c). The card's **Allow once** response does the same removal
+for a page the user touched, then sends the step again, once (J20d). The check (`hasLeaveGuard`):
 
 1. `Runtime.evaluate({expression: 'window', returnByValue: false})` with no `contextId`: the main world's default
    context of the main frame. An isolated-world `window` handle lists none of the page's listeners (P8).
@@ -659,7 +672,9 @@ check whether leaving this page would show a leave-page prompt…".
 | A `resolveNode` that answers after its timeout inside `resolveRef` leaves one unreleased remote object until navigation | Use object groups and `Runtime.releaseObjectGroup` |
 | Frame bounds and the WebMCP summary are not in the snapshot | The tools layer appends the WebMCP summary from `listPageTools()` |
 | Leave-page guard checks listener presence, not "will prompt": it still pauses for a handler that never calls `preventDefault`. (A page without sticky activation, where Chrome shows no prompt, is left by navigate, history, scripts, and page tools: `navigator.userActivation.hasBeenActive`, read in an isolated world; a click or key grants activation itself, so it always checks) | None planned |
-| Leave-page guard pauses every top-level submit or link click on a page with a dirty-form guard, even when the page clears the guard in its submit handler, saves through `fetch` with `preventDefault`, or routes the link with pushState. Chrome would show no prompt there | Add a "proceed here (the tab may come to the front)" response to the card (spec §3.5 allows an explicit user action) that re-dispatches with the check skipped |
+| On a page the user touched, the leave-page guard pauses every top-level submit or link click when the page has a dirty-form guard, even when the page clears the guard in its submit handler, saves through `fetch` with `preventDefault`, or routes the link with pushState. Chrome would show no prompt there. (A page only the agent used has its guard removed instead; on the user's page, **Allow once** does that) | None planned |
+| `userTouched` sees the user's work on the tab only through the attach-time activation and cards answered "completed". Input the user gives the tab outside a card (switching to it mid-turn) is not seen, so that page's guard can be removed | A driver signal for user input on the tab |
+| A navigation the page starts after `restoreLeaveGuard` put a guard back (from a timer) meets it, and the prompt brings the tab forward, as for any navigation the agent can't predict | None planned |
 | Leave-page guard checks the top-level `window` only. An iframe's own guard is missed, including for `frame`-scoped navigations, which skip the check | Check the navigating frame's main world |
 | Navigation from arbitrary click/key handlers (`javascript:` links, router code, `select` change handlers) is not predicted, so it can still raise the prompt. So can Enter with focus inside an iframe when no ref is given (`activeElement` is the frame) | Check the guard before every click/key on a guarded page, at the cost of more pauses |
 | A `_top` link inside an iframe is compared for `#fragment` sameness against the iframe's URL, not the top's | Read the top URL from the target |

@@ -4,12 +4,14 @@
 
 import { diag } from '../shared/diag';
 import { LIMITS } from '../shared/limits';
-import type { CdpListener, ConsoleEntry, TabTarget, TargetSignal } from './target';
+import { stickyActivation, type CdpListener, type ConsoleEntry, type TabTarget, type TargetSignal } from './target';
 
 const PROTOCOL_VERSION = '1.3';
 const AUTO_ATTACH = { autoAttach: true, waitForDebuggerOnStart: false, flatten: true, filter: [{ type: 'iframe' }] };
 const CONSOLE_TEXT_MAX = 1_000;
 const DIALOG_TEXT_MAX = 2_000;
+/** A page under a dialog never answers the activation read; the attach does not wait for it longer than this. */
+const ACTIVATION_READ_MS = 1_000;
 
 /** frameId -> flattened child session, per target. An OOPIF's root frame id equals its target id. */
 const frameSessions = new WeakMap<object, Map<string, string>>();
@@ -63,6 +65,8 @@ async function attachOnce(tabId: number, onSignal: (s: TargetSignal) => void, di
   let epoch = (lastEpoch.get(tabId) ?? -1) + 1;
   lastEpoch.set(tabId, epoch);
   let mainFrameId: string | null = null;
+  /** The document the user had interacted with (before this attach, or on a step they did), or -1 (status.md A1). */
+  let touchedEpoch = epoch;
   let url = '';
   let expectUntil = 0;
   let requestedAt = 0;
@@ -250,6 +254,12 @@ async function attachOnce(tabId: number, onSignal: (s: TargetSignal) => void, di
     get url() {
       return url;
     },
+    get userTouched() {
+      return epoch === touchedEpoch;
+    },
+    userActed() {
+      touchedEpoch = epoch;
+    },
     send,
     dispatchOpen,
     on(listener) {
@@ -314,6 +324,11 @@ async function attachOnce(tabId: number, onSignal: (s: TargetSignal) => void, di
     const { frameTree } = await send('Page.getFrameTree');
     mainFrameId = frameTree.frame.id;
     url = String(frameTree.frame.url ?? '') + String(frameTree.frame.urlFragment ?? '');
+    // Whether the user had touched this page before the agent: unknown, or no answer in time, counts as touched.
+    // A document that replaced the page during the read was not the one read.
+    const read = epoch;
+    const active = await Promise.race([stickyActivation(target), new Promise<undefined>((r) => setTimeout(r, ACTIVATION_READ_MS))]);
+    touchedEpoch = active === false && epoch === read ? -1 : epoch;
     // OOPIF child sessions (spec §9.3). Best effort: same-process frames work without it.
     await send('Target.setAutoAttach', AUTO_ATTACH).catch((e) => diag('cdp.auto_attach_failed', { error: String(e).slice(0, 200) }));
   } catch (e) {
