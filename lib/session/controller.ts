@@ -1665,8 +1665,9 @@ export class SessionController {
     run.attention = null; // a duplicate answer now finds nothing
     s.pendingAttention = null;
     diag('attention.response', { sessionId: s.sessionId, category: p.req.category, response });
-    // The user worked on the tab: the page may hold their input now, so its leave-page guard is kept (status.md A1).
-    if (response === 'completed') run.target?.userActed();
+    // The user had the tab in hand (a step done there, or Resume from the sidebar reopened on it): the page may hold
+    // their input now, so its leave-page guard is kept (status.md A1). Other answers are given in the sidebar.
+    if (response === 'completed' || response === 'resume') run.target?.userActed();
     await p.onRespond?.(response, text).catch((e) => diag('attention.handler_failed', { error: errName(e) }));
     if (run.dead) return p.resolvers.forEach((r) => r({ response: 'cancelled' }));
     const answer: AttentionAnswer = { response, text };

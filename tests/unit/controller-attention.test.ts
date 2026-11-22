@@ -906,6 +906,22 @@ describe('closing the sidebar during a run (spec §4.1, A04 A05 A09)', () => {
     await again.send({ type: 'stop', sessionId });
   });
 
+  // Security review: the sidebar reopens only on the task tab, so the user had the page in front of them.
+  test('Resume after the sidebar was reopened makes the page the user\'s (status.md A1)', async () => {
+    const p = await sidebar({ active: true });
+    const sessionId = await p.start('Open the pricing page');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    p.close();
+    await past(DISCONNECT_SKEW_MS + 200);
+    await vi.waitFor(async () => expect(await statusIn(sessionId)).toBe('needs_attention'));
+    (h.target as { userTouched: boolean }).userTouched = false; // a page only the agent had used
+    const again = p.reopen();
+    await vi.waitFor(() => expect(again.state()?.session?.pendingAttention?.category).toBe('sidebar_closed'));
+    expect(await again.send({ type: 'resume', sessionId })).toMatchObject({ ok: true });
+    expect(h.target!.userTouched).toBe(true);
+    await again.send({ type: 'stop', sessionId });
+  });
+
   test('a close reported with no view connected (no port disconnect follows) still stops the run (regression)', async () => {
     const p = await sidebar();
     const sessionId = await p.start('Open the pricing page');

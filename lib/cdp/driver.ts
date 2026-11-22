@@ -194,7 +194,9 @@ async function attachOnce(tabId: number, onSignal: (s: TargetSignal) => void, di
         url = String(p.frame.url ?? '') + String(p.frame.urlFragment ?? '');
         lastEpoch.set(tabId, ++epoch); // new document: refs and contexts from the old one are invalid (spec §8.1)
         dialog = null;
-        signal({ type: 'navigated', url, epoch, sameDocument: false, userInitiated: !consumeAgentOrPage() });
+        const userInitiated = !consumeAgentOrPage();
+        if (userInitiated) touchedEpoch = epoch; // a page the user opened is theirs (status.md A1)
+        signal({ type: 'navigated', url, epoch, sameDocument: false, userInitiated });
         return;
       }
       case 'Page.navigatedWithinDocument': {

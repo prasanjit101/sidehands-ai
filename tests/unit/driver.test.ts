@@ -88,6 +88,7 @@ describe('userTouched (status.md A1)', () => {
     activation(true);
     const t = await attach();
     expect(t.userTouched).toBe(true);
+    t.expectNavigation(); // the agent's navigate
     dbg.emit({ tabId: TAB }, 'Page.frameNavigated', main('https://a.test/next'));
     expect(t.userTouched).toBe(false);
   });
@@ -103,7 +104,22 @@ describe('userTouched (status.md A1)', () => {
     const t = await attach();
     t.userActed();
     expect(t.userTouched).toBe(true);
+    t.expectNavigation(); // the agent's navigate
     dbg.emit({ tabId: TAB }, 'Page.frameNavigated', main('https://a.test/next'));
+    expect(t.userTouched).toBe(false);
+  });
+
+  // Security review: a document the user opened themselves (omnibox, back button) is theirs, card or no card.
+  test('a document the user navigated to is theirs; one the agent or the page navigated to is not', async () => {
+    activation(false);
+    const t = await attach();
+    dbg.emit({ tabId: TAB }, 'Page.frameNavigated', main('https://a.test/typed'));
+    expect(t.userTouched).toBe(true);
+    t.expectNavigation();
+    dbg.emit({ tabId: TAB }, 'Page.frameNavigated', main('https://a.test/agent'));
+    expect(t.userTouched).toBe(false);
+    dbg.emit({ tabId: TAB }, 'Page.frameRequestedNavigation', { frameId: 'MAIN', url: 'https://a.test/redirect', disposition: 'currentTab' });
+    dbg.emit({ tabId: TAB }, 'Page.frameNavigated', main('https://a.test/redirect'));
     expect(t.userTouched).toBe(false);
   });
 

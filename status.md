@@ -63,10 +63,10 @@ evidence.
   - The instructions tell the model to try another way (another control, the link's URL, site search, scroll,
     `wait_for`) before asking, and that a question pauses the whole task.
   - Review fixes: a guard removed for a step that stayed on the page (in-app link, failed submit) is put back (J20e);
-    a card answered "completed" marks the page as the user's, so its guard is kept; Allow once does nothing if the tab
+    a page the user opened, a card answered "completed", or Resume marks the page as the user's, so its guard is kept; Allow once does nothing if the tab
     shows another page by then; refusals are per document, not per URL; a navigation during the attach-time read
     counts as touched. Known: Allow once re-asks a script's or page tool's approval (rare; tools.md).
-  - Spec §3.2 records the rule. Unit tests 806 of 806; type check clean; e2e 61 passed, 0 failed (new: J20c, J20d, J20e,
+  - Spec §3.2 records the rule. Unit tests 808 of 808; type check clean; e2e 61 passed, 0 failed (new: J20c, J20d, J20e,
     each seen failing first).
 
 ## Waiting on you

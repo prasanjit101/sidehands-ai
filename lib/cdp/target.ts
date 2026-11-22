@@ -106,7 +106,7 @@ export interface TabTarget extends CdpTarget {
    * "user input" signal from the driver would cover that if it ever matters.
    */
   readonly userTouched: boolean;
-  /** The user did a step on the tab (answered a card with "completed"): the document it shows now counts as touched. */
+  /** The user had the tab in hand (a card answered "completed", or Resume): the document it shows now counts as touched. */
   userActed(): void;
   /** Recent errors/warnings, oldest first, bounded. */
   consoleEntries(): ConsoleEntry[];
