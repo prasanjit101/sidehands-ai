@@ -276,7 +276,8 @@ an app's notifications without telling the page).
 
 **Delete** (Settings). Clear history deletes this tab's conversation and datasets (disabled while the task is active,
 including at the confirm step); Clear everything deletes every session that is not running, in every browser lifetime,
-plus prefs (spec §13).
+plus prefs (spec §13). Both rows are `.split` rows, and a confirm step there takes the whole row and stands in place of
+that row's description, since the question says the same thing.
 
 **Debug.** Shows the tab ID, connection, session, run and generation, engine, model, usage, WebMCP shape, and the environment error. It also offers the redacted diagnostics export: it sends `diagnostics_export`, saves the returned `json` as `gentic-diagnostics-<timestamp>.json` through `downloadText`, and falls back to pretty-printing whatever came back. The file holds `exportedAt`, `extensionVersion`, `userAgent`, the engine id and version, the environment error, the `session` summary for this tab (`status`, `failure`, model, provider, engine, generation, usage, timestamps, and a journal count per action status), and the diagnostics entries, each with a `kind` such as `run.end` (which carries its `cause`, plus a `reason` except for a worker restart), `attention.notice`, `tool.outcome`, or `grant.revoke`. It carries no key, typed field value, page text, task text, tab title, or URL.
 

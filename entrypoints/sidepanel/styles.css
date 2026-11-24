@@ -1487,6 +1487,17 @@ li.earlier .actions button {
   font-size: var(--fs-xs);
 }
 
+/* A confirm step in a .split row takes the whole row: the question is a sentence, and the control column sizes itself
+   to its widest button, which squeezed the label beside it to one character a line. The row's own description says
+   the same thing, so the question stands in its place rather than repeating it. */
+.split > .confirm {
+  grid-column: 1 / -1;
+}
+
+.split:has(> .confirm) > div > .muted {
+  display: none;
+}
+
 /* Settings cards read as one stack of blocks: the provider name is the title, not a label. */
 .card > h2 + .muted {
   margin-top: -2px;
