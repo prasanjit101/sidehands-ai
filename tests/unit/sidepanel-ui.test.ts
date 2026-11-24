@@ -199,6 +199,9 @@ function renderApp(state: PanelState): string {
 
 const resumeButton = (html: string) => html.match(/<button[^>]*>Resume<\/button>/)?.[0];
 
+/** What the model trigger names: the provider and the model the composer would send. */
+const modelTrigger = (html: string) => html.match(/id="model"[^>]*><span>([^<]+)<\/span>/)![1];
+
 describe('App', () => {
   it('offers Resume for a stopped session when no other task holds the run slot', () => {
     const b = resumeButton(renderApp(panelState()));
@@ -324,25 +327,33 @@ describe('App', () => {
     const vision = { id: 'openrouter:acme/vision', label: 'Acme Vision', image: true, tested: false, provider: 'openrouter' as const };
     const credentials = { ...panelState().credentials, openrouter: { state: 'set' as const, remembered: false, passkey: null } };
     const html = renderApp(panelState({ session: null, credentials, models: [vision], lastModelId: 'openrouter:gone/model' }));
-    expect(html).toMatch(/<option value="openrouter:acme\/vision" selected="">/);
+    expect(modelTrigger(html)).toBe('OpenRouter · Acme Vision');
     expect(html).not.toContain('gone/model');
   });
 
-  it("a session's provider is its model's: the picker shows it, locked, and its key state decides the composer", () => {
+  // The menu lists every provider, in the order the extension supports them (spec §7.2.1), the current one marked.
+  it('the model menu offers every provider, in order, with the one in use marked', () => {
+    const html = renderApp(panelState({ session: null }));
+    const providers = [...html.matchAll(/class="model-item model-provider"[^>]*><span>([^<]+)<\/span>/g)].map((m) => m[1]);
+    expect(providers).toEqual(['Vercel AI Gateway', 'OpenRouter', 'OpenCode Go']);
+    expect(html).toMatch(/aria-current="true"><span>Vercel AI Gateway<\/span>/);
+  });
+
+  it("a session's provider is its model's: the trigger names it, the menu cannot leave it, and its key decides the composer", () => {
     const credentials = { ...panelState().credentials, 'opencode-go': { state: 'set' as const, remembered: false, passkey: null } };
-    const html = renderApp(panelState({ session: session({ modelId: 'opencode-go:kimi-k3', status: 'completed' }), credentials, lastModelId: 'anthropic/claude-sonnet-5.5' }));
-    expect(html).toMatch(/<select id="provider" disabled=""[^>]*>/);
-    expect(html).toMatch(/<option value="opencode-go" selected="">/);
-    // OpenCode Console (pay-as-you-go) is no longer offered.
-    const providers = html.match(/<select id="provider"[^>]*>(.*?)<\/select>/s)![1]!;
-    expect([...providers.matchAll(/<option value="([^"]+)"/g)].map((m) => m[1])).toEqual(['gateway', 'openrouter', 'opencode-go']);
+    const kimi = { id: 'opencode-go:kimi-k3', label: 'Kimi K3', image: true, tested: true, provider: 'opencode-go' as const };
+    const html = renderApp(panelState({ session: session({ modelId: kimi.id, status: 'completed' }), credentials, models: [kimi], lastModelId: 'anthropic/claude-sonnet-5.5' }));
+    expect(modelTrigger(html)).toBe('OpenCode Go · Kimi K3');
+    // The provider is fixed for a session, so there is no way back to the others (spec §7.2).
+    expect(html).not.toContain('‹ Providers');
+    expect(html).toContain('This session uses OpenCode Go.');
     expect(html).toContain('id="msg"'); // the follow-up composer, with the OpenCode Go key set
     expect(html).not.toContain('Connect to Vercel AI Gateway');
   });
 
   it('an empty model choice shows the custom-ID field, not a curated model that looks selected', () => {
     const html = renderApp(panelState({ session: null, lastModelId: '' }));
-    expect(html).toMatch(/<option value="__custom__" selected="">/);
+    expect(modelTrigger(html)).toBe('Gateway · Choose a model');
     expect(html).toContain('id="custom-model"');
   });
 

@@ -1,7 +1,7 @@
 // Tab-specific sidebar (spec §3, §6.1, §14). Renders the worker's PanelState and sends commands; it
 // never owns the agent loop. The tab comes only from ?tabId= (main.tsx), never the active tab.
 
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { CURATED_MODELS, isValidModelId, modelOption, PROVIDERS, providerOf } from '../../lib/agent/models';
 import { acceptsMessage, canResume, isActive } from '../../lib/session/state';
 import { LIMITS } from '../../lib/shared/limits';
@@ -142,7 +142,6 @@ function Sidebar({ client, tabId }: { client: PanelClient; tabId: number }) {
   const tab = useTabInfo(tabId);
   const send = client.send;
   const [choice, setChoice] = useState<string | null>(null);
-  const [providerChoice, setProviderChoice] = useState<ProviderId | null>(null);
   // Hooks must all run on every render: the first one has no state yet, so nothing may come after the early return.
   const [view, setView] = useState<View>('chat');
   // A request that needs an answer is answered in the conversation: show it even if the user was elsewhere.
@@ -167,8 +166,8 @@ function Sidebar({ client, tabId }: { client: PanelClient; tabId: number }) {
   // The model is fixed once a session has a task (spec §2, §7.2), and so is its provider.
   const sessionModel = s?.task ? s.modelId : null;
   const preferred = choice ?? sessionModel ?? state.lastModelId ?? models[0]?.id ?? '';
-  // A session's provider is its model's; otherwise the user's pick, else the preferred model's.
-  const provider = sessionModel ? providerOf(sessionModel) : (providerChoice ?? providerOf(preferred));
+  // A session's provider is its model's, otherwise the preferred model's (spec §7.2).
+  const provider = providerOf(sessionModel ?? preferred);
   const ofProvider = models.filter((m) => m.provider === provider);
   // What is shown is what is sent: OpenRouter and OpenCode Go accept only an offered model (a remembered one may be gone);
   // the Gateway also takes a custom ID.
@@ -204,16 +203,10 @@ function Sidebar({ client, tabId }: { client: PanelClient; tabId: number }) {
       )}
       {state.otherRunning && state.otherRunning.tabId !== tabId && <OtherRunning other={state.otherRunning} send={send} />}
 
-      {/* Until this provider has a key, choosing one is part of starting: it stays in the chat flow; afterwards it moves
-          to Settings, so the conversation is all that is left here. */}
+      {/* Until this provider has a key, choosing one is part of starting: the picker stays in the chat flow; afterwards it
+          moves to the composer, so the conversation is all that is left here. */}
       {!keyReady && !providerLocked && (
-        <ProviderPicker
-          value={provider}
-          onChange={(p) => {
-            setProviderChoice(p);
-            setChoice(null);
-          }}
-        />
+        <ModelPicker models={models} provider={provider} value={modelId} onChange={setChoice} session={s} tabId={tabId} send={send} />
       )}
       {credential.state === 'not_set' && <KeySetup key={provider} provider={provider} send={send} />}
       {credential.state === 'locked' && <Unlock key={provider} provider={provider} credential={credential} send={send} />}
@@ -296,17 +289,8 @@ function Sidebar({ client, tabId }: { client: PanelClient; tabId: number }) {
       {(keyReady || (s && isActive(s.status)) || resumable) && (
         <footer className="composer" hidden={view !== 'chat'}>
           <Composer state={state} send={send} modelId={modelId} imageCapable={modelOption(modelId, state.models).image}>
-            {/* Where requests go is part of choosing a model, so it sits next to it. */}
-            <ProviderPicker
-              compact
-              value={provider}
-              locked={sessionModel !== null}
-              onChange={(p) => {
-                setProviderChoice(p);
-                setChoice(null);
-              }}
-            />
-            <ModelPicker models={ofProvider} provider={provider} value={modelId} onChange={setChoice} session={s} tabId={tabId} send={send} />
+            {/* Where requests go is part of choosing a model, so it is one menu: the provider, then its models. */}
+            <ModelPicker models={models} provider={provider} value={modelId} onChange={setChoice} session={s} tabId={tabId} send={send} />
           </Composer>
         </footer>
       )}
@@ -624,48 +608,13 @@ function ClearHistory({ state, send }: { state: PanelState; send: Send }) {
   );
 }
 
-const CUSTOM = '__custom__';
-
-/** Where model requests go (spec §7.2). Each provider has its own key; a session keeps its model's (`locked`). */
-function ProviderPicker(props: {
-  value: ProviderId;
-  /** In the composer's one-line model row: the value is the label, so the label is for screen readers only. */
-  compact?: boolean;
-  locked?: boolean;
-  onChange(p: ProviderId): void;
-}) {
-  const { value, compact, locked, onChange } = props;
-  return (
-    <div className="model provider">
-      <label htmlFor="provider" className={compact ? 'sr-only' : undefined}>
-        Provider
-      </label>
-      <select
-        id="provider"
-        disabled={locked}
-        value={value}
-        title={PROVIDERS[value].label}
-        onChange={(e) => onChange(e.target.value as ProviderId)}
-      >
-        {(Object.keys(PROVIDERS) as ProviderId[]).map((p) => (
-          // In the composer's one-line row the short name is the value: the full one would truncate next to the model.
-          <option key={p} value={p}>
-            {compact ? PROVIDERS[p].short : PROVIDERS[p].label}
-          </option>
-        ))}
-      </select>
-      {!compact && locked && (
-        <p className="muted">This session uses {PROVIDERS[value].label}. Start a new session to use another provider.</p>
-      )}
-      {!compact && !locked && value !== 'gateway' && (
-        <p className="muted">Only models that accept images and text and support tools are offered.</p>
-      )}
-    </div>
-  );
-}
-
+/**
+ * Where model requests go (spec §7.2), as one drill-down menu: the trigger names the provider and the model, and the
+ * menu opens one level down on that provider's models, with Back to the others. A pick is remembered at once, so
+ * closing the panel without starting a task loses nothing.
+ */
 function ModelPicker(props: {
-  /** This provider's models. */
+  /** Every provider's models; the menu shows the ones for the provider in view. */
   models: ModelOption[];
   provider: ProviderId;
   value: string;
@@ -674,58 +623,133 @@ function ModelPicker(props: {
   tabId: number;
   send: Send;
 }) {
-  const { models, value, onChange, session, provider } = props;
+  const { models, provider, value, onChange, session, send } = props;
   const [customMode, setCustomMode] = useState(false);
-  const { run, busy, error } = useCommand(props.send);
-  const list = useCommand(props.send);
-  // OpenRouter's and OpenCode Go's lists are fetched on demand (by the worker, from that provider).
-  const needList = provider !== 'gateway' && models.length === 0;
+  const [view, setView] = useState<ProviderId | null>(null);
+  // The provider whose list has come back, so a list that is still being fetched does not say it is unavailable.
+  const [listed, setListed] = useState<ProviderId | null>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const menuId = useId();
+  const { run, busy, error } = useCommand(send);
+  const list = useCommand(send);
+  const locked = session?.task ? session.modelId : null;
+  // A session's provider is its model's, so its models are the only ones there are to show while it has a task.
+  const shown = locked !== null ? provider : view;
+  // OpenRouter's and OpenCode Go's lists are fetched on demand: for the provider in use (a remembered model needs its
+  // list to be shown, even with the menu closed), and for the one the menu looks at.
+  const want = shown ?? provider;
+  const listing = want === 'gateway' || models.some((m) => m.provider === want) ? null : want;
   useEffect(() => {
-    if (needList) void list.run({ type: 'list_models', provider });
-  }, [needList, provider]);
+    if (listing) void list.run({ type: 'list_models', provider: listing }).then(() => setListed(listing));
+  }, [listing]);
   // Only the Gateway takes custom IDs; the others offer only the models their lists support (spec §7.2).
-  // An empty or non-curated Gateway value is custom, so the select never shows a curated model it isn't using
+  // An empty or non-curated Gateway value is custom, so the trigger never names a curated model it isn't using
   // (customMode survives typing a curated ID; it is lost on remount, value isn't).
   const custom = provider === 'gateway' && (customMode || !models.some((m) => m.id === value));
-  const locked = session?.task ? session.modelId : null;
-  if (needList) {
-    return (
-      <div className="model">
-        <p className="muted" role="status">
-          {list.busy ? `Loading ${PROVIDERS[provider].label} models…` : `${PROVIDERS[provider].label}’s model list isn’t available.`}
-        </p>
-        {!list.busy && (
-          <button type="button" onClick={() => void list.run({ type: 'list_models', provider })}>
-            Try again
-          </button>
-        )}
-        <ErrorText error={list.error} />
-      </div>
-    );
-  }
+  const label = value === '' ? 'Choose a model' : modelOption(value, models).label;
+  const close = () => menu.current?.hidePopover();
+  // The pick is the setting: told to the worker now, and shown next time in any tab (spec §7.2).
+  const pick = (id: string) => {
+    onChange(id);
+    void send({ type: 'set_model', modelId: id }).catch(() => {});
+    close();
+    setCustomMode(false);
+  };
   return (
     <div className="model">
-      <label htmlFor="model" className="sr-only">
-        Model
-      </label>
-      <select
+      <button
+        type="button"
         id="model"
-        title={value}
-        value={custom ? CUSTOM : value}
-        onChange={(e) => {
-          const v = e.target.value;
-          setCustomMode(v === CUSTOM);
-          onChange(v === CUSTOM ? '' : v);
+        className="model-trigger"
+        popoverTarget={menuId}
+        title={`${PROVIDERS[provider].label} · ${value || 'no model chosen'}`}
+      >
+        <span>
+          {PROVIDERS[provider].short} · {label}
+        </span>
+        <Icon name="down" size={12} />
+      </button>
+      <div
+        popover="auto"
+        id={menuId}
+        ref={menu}
+        className="model-menu"
+        // It opens where the pick is, not at the top of a list: the provider in use (spec §7.2).
+        onBeforeToggle={(e) => {
+          if (e.newState === 'open') setView(provider);
         }}
       >
-        {models.map((m) => (
-          <option key={m.id} value={m.id}>
-            {m.label}
-            {m.tested ? '' : ' (untested)'}
-          </option>
-        ))}
-        {provider === 'gateway' && <option value={CUSTOM}>Custom model ID (untested)…</option>}
-      </select>
+        {shown === null ? (
+          (Object.keys(PROVIDERS) as ProviderId[]).map((p) => (
+            <button key={p} type="button" className="model-item model-provider" aria-current={p === provider} onClick={() => setView(p)}>
+              <span>{PROVIDERS[p].label}</span>
+              <span aria-hidden="true">›</span>
+            </button>
+          ))
+        ) : (
+          <>
+            {locked !== null ? (
+              <p className="muted">This session uses {PROVIDERS[provider].label}. Start a new session to use another provider.</p>
+            ) : (
+              <button type="button" className="model-item model-back" onClick={() => setView(null)}>
+                ‹ Providers
+              </button>
+            )}
+            {/* Go also offers text-only models, labeled as such (spec §7.2.1). */}
+            {shown === 'openrouter' && <p className="muted">Only models that accept images and text and support tools are offered.</p>}
+            {listing ? (
+              <div className="model-status">
+                <p className="muted" role="status">
+                  {list.busy || listed !== listing ? `Loading ${PROVIDERS[listing].label} models…` : `${PROVIDERS[listing].label}’s model list isn’t available.`}
+                </p>
+                {!list.busy && listed === listing && (
+                  <button
+                    type="button"
+                    className="model-item model-retry"
+                    onClick={() => void list.run({ type: 'list_models', provider: listing })}
+                  >
+                    Try again
+                  </button>
+                )}
+                <ErrorText error={list.error} />
+              </div>
+            ) : (
+              <>
+                {models
+                  .filter((m) => m.provider === shown)
+                  .map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      className={m.id === value ? 'model-item current' : 'model-item'}
+                      aria-current={m.id === value}
+                      onClick={() => pick(m.id)}
+                    >
+                      <span>
+                        {m.label}
+                        {m.tested ? '' : ' (untested)'}
+                      </span>
+                    </button>
+                  ))}
+                {shown === 'gateway' && (
+                  <button
+                    type="button"
+                    className="model-item"
+                    onClick={() => {
+                      // The field under the trigger is where the ID is typed, so the menu gets out of the way.
+                      setCustomMode(true);
+                      onChange('');
+                      close();
+                    }}
+                  >
+                    <span>Custom model ID (untested)…</span>
+                  </button>
+                )}
+              </>
+            )}
+          </>
+        )}
+      </div>
       {custom && (
         <div className="model-extra">
           <label htmlFor="custom-model">

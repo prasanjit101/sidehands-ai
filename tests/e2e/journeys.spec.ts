@@ -2304,15 +2304,34 @@ test('J26 the toolbar button on tab B gives B its own sidebar while A\'s task ru
 
 // --- Model providers (spec §7.2, §13) ----------------------------------------------------------------------------------
 
-/** Choose `provider` in A's sidebar and connect it with a dummy key (only the stub ever sees it). */
+/** Choose `provider` from the model menu and connect it with a dummy key (only the stub ever sees it). */
 async function connectProvider(sb: Page, provider: 'openrouter' | 'opencode-go', keyLabel: string, key: string): Promise<void> {
-  await sb.locator('#provider').selectOption(provider);
+  await openProviderMenu(sb, provider);
+  // Its list comes from the worker (list_models) once the menu is on that provider; its first row is the pick.
+  await expect.poll(() => menuRows(sb)).not.toHaveLength(0);
+  await sb.locator('.model-menu button:not(.model-back):not(.model-retry)').first().click();
   await sb.getByLabel(keyLabel).fill(key);
   await sb.getByRole('button', { name: 'Save key' }).click();
   await expect(sb.locator('#msg')).toBeVisible();
   const gotIt = sb.getByRole('button', { name: 'Got it' });
   if (await gotIt.isVisible()) await gotIt.click();
 }
+
+const PROVIDER_LABEL = { gateway: 'Vercel AI Gateway', openrouter: 'OpenRouter', 'opencode-go': 'OpenCode Go' } as const;
+
+/** The menu's rows: what the provider in view offers, in order (the selected row's ✓ is drawn, not text). */
+const menuRows = (sb: Page) => sb.locator('.model-menu button:not(.model-back):not(.model-retry)').allTextContents();
+
+/** Open the model menu one level down, on `provider`: it opens on the provider in use, so Back comes first. */
+async function openProviderMenu(sb: Page, provider: keyof typeof PROVIDER_LABEL): Promise<void> {
+  await sb.locator('#model').click();
+  const back = sb.locator('.model-menu button.model-back');
+  if (await back.isVisible()) await back.click();
+  await sb.locator('.model-menu button').filter({ hasText: PROVIDER_LABEL[provider] }).click();
+}
+
+/** Pick the row that says `text` in the open menu; picking a model closes the menu. */
+const menuPick = (sb: Page, text: string) => sb.locator('.model-menu button').filter({ hasText: text }).click();
 
 /** Forget the provider's key and the remembered model, so later journeys start on the Gateway as before. */
 async function resetProvider(ext: ExtensionBrowser, sb: Page, tabId: number, provider: string): Promise<void> {
@@ -2335,7 +2354,10 @@ test('J27 an OpenRouter session offers only image- and tool-capable models and w
   const sb = track(await sidebarFor(ext, a.tabId));
   try {
     await connectProvider(sb, 'openrouter', 'OpenRouter API key', 'sk-or-v1-e2e-dummy-0123456789');
-    await expect.poll(() => sb.locator('#model option').allTextContents()).toEqual(['Acme Vision Agent (untested)']);
+    // Only models that take images and text and call tools are offered, and a picked one is the session's model.
+    await sb.locator('#model').click();
+    await expect.poll(() => menuRows(sb)).toEqual(['Acme Vision Agent (untested)']);
+    await menuPick(sb, 'Acme Vision Agent (untested)');
 
     stub!.script(
       callTool('inspect_page', { mode: 'interactive' }),
@@ -2359,16 +2381,24 @@ test('J27 an OpenRouter session offers only image- and tool-capable models and w
   }
 });
 
-// J29 — spec §7.2.1, §13: OpenCode Go offers only zero-retention, non-training models on a family it speaks, all
-// labeled untested. A chat-completions model runs through Go's OpenAI endpoint with the Go key and one
-// `x-opencode-session` for the conversation, and the screenshot reaches the model as an image.
+// J29 — spec §7.2.1, §13: OpenCode Go offers only zero-retention, non-training models on a family it speaks, none
+// labeled untested (every one of them has passed a live run). A chat-completions model runs through Go's OpenAI
+// endpoint with the Go key and one `x-opencode-session` for the conversation, and the screenshot reaches the model as
+// an image.
 test('J29 an OpenCode Go session offers only retention-free models and runs a chat-completions model through Go alone', async ({ ext }) => {
   const a = await tab(ext, 'form.html');
   const sb = track(await sidebarFor(ext, a.tabId));
   try {
     await connectProvider(sb, 'opencode-go', 'OpenCode Go API key', 'oc_sk_e2e_go_0123456789');
-    await expect.poll(() => sb.locator('#model option').allTextContents()).toEqual(['Kimi K3 (untested)', 'Qwen3.8 Flash (untested)']);
-    await sb.locator('#model').selectOption('opencode-go:kimi-k3');
+    await sb.locator('#model').click();
+    // None of Go's models is labeled untested: every one of them has passed a live run.
+    await expect.poll(() => menuRows(sb)).toEqual(['Kimi K3', 'Qwen3.8 Flash']);
+    await menuPick(sb, 'Kimi K3');
+    // The pick is remembered at once: another tab's sidebar opens on it, with no task started (spec §7.2).
+    const other = await tab(ext, 'user-tab.html');
+    const otherSb = track(await sidebarFor(ext, other.tabId));
+    await expect(otherSb.locator('#model')).toHaveText('OpenCode Go · Kimi K3');
+    await goTo(sb); // the new tab took the front; this sidebar drives the task
 
     stub!.script(
       callTool('inspect_page', { mode: 'interactive' }),
@@ -2400,8 +2430,9 @@ test('J29b an OpenCode Go messages-family model runs a tool turn with a screensh
   const sb = track(await sidebarFor(ext, a.tabId));
   try {
     await connectProvider(sb, 'opencode-go', 'OpenCode Go API key', 'oc_sk_e2e_go_0123456789');
-    await expect.poll(() => sb.locator('#model option').allTextContents()).toContain('Qwen3.8 Flash (untested)');
-    await sb.locator('#model').selectOption('opencode-go:qwen3.8-flash');
+    await sb.locator('#model').click();
+    await expect.poll(() => menuRows(sb)).toContain('Qwen3.8 Flash');
+    await menuPick(sb, 'Qwen3.8 Flash');
 
     stub!.script(
       callTool('inspect_page', { mode: 'interactive' }),

@@ -51,6 +51,8 @@ export type PanelCommandBody =
   | { type: 'credential_forget'; provider: ProviderId }
   /** The provider's supported models; OpenRouter's are fetched and then included in `state.models`. */
   | { type: 'list_models'; provider: ProviderId }
+  /** Remember the model the user picked, whether or not a task starts with it (spec §7.2). */
+  | { type: 'set_model'; modelId: string }
   | { type: 'dataset_page'; datasetId: string; offset: number; limit: number }
   | { type: 'dataset_export'; datasetId: string; format: 'json' | 'csv' }
   | { type: 'dataset_delete'; datasetId: string }

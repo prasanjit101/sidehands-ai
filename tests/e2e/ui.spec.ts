@@ -37,8 +37,8 @@ test('the panel renders its own type scale, not the browser’s 75% extension de
 
   // Meta is a step down from that body text, never smaller than the caps labels above it in the hierarchy.
   const meta = await sb.evaluate(() => {
-    const select = document.querySelector('.model > select') as HTMLElement | null;
-    return select ? getComputedStyle(select).fontSize : null;
+    const trigger = document.querySelector('#model') as HTMLElement | null;
+    return trigger ? getComputedStyle(trigger).fontSize : null;
   });
   if (meta) expect(parseFloat(meta)).toBeGreaterThanOrEqual(12);
 

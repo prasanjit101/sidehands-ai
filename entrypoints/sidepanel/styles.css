@@ -1707,20 +1707,42 @@ button.send:disabled {
   align-items: center;
   gap: 4px 6px;
   min-width: 0;
+  anchor-scope: --model;
 }
 
-.model > select {
-  /* Without field-sizing a select is as wide as its widest option, which pushes the chevron far from the value. */
-  field-sizing: content;
-  width: auto;
-  max-width: 14em;
+/* The trigger names the provider and the model in one line; the tooltip carries the whole value. */
+.model-trigger {
+  anchor-name: --model;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  /* The row decides: the span gives way with an ellipsis. */
+  max-width: 100%;
   min-width: 0;
-  padding: 3px 5px 2px;
+  min-height: 24px;
+  padding: 2px 5px;
   border-color: transparent;
   background: transparent;
   color: var(--muted);
   font-size: var(--fs-xs);
+  font-weight: 500;
+}
+
+.model-trigger > span {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-trigger > svg {
+  flex: 0 0 auto;
+  color: var(--faint);
+}
+
+.model-trigger:hover {
+  color: var(--fg);
+  background: var(--surface-2);
 }
 
 /* The model ID is the value that gives way in a 380 px row: its whole text stays in the tooltip. */
@@ -1728,74 +1750,75 @@ button.send:disabled {
   flex: 1 1 auto;
 }
 
-.model > select:hover {
-  color: var(--fg);
-  background: var(--surface-2);
-}
-
 .model-extra,
 .model > p,
-.model > button,
 .model > .notice-inline {
   flex: 1 0 100%;
   margin: 0;
   font-size: var(--fs-sm);
 }
 
-/* The provider picker in a panel keeps its label: there is room, and it changes more than a model does. */
-.model.provider {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 6px 10px;
-  align-items: center;
-}
-
-.model.provider > label {
-  margin: 0;
-  font-size: var(--fs-xs);
-  font-weight: 500;
-  color: var(--muted);
-}
-
-.model.provider > select {
-  width: 100%;
-  height: 30px;
-  padding: 2px 7px;
+/* One drill-down menu (the Popover API, no library) beside its trigger: it opens upward in the composer, at the
+   bottom of the panel, and flips below when there is no room above. anchor-scope on .model keeps the two pickers
+   that can be mounted at once from claiming each other's anchor. */
+.model-menu {
+  position-anchor: --model;
+  position-area: block-start span-inline-end;
+  position-try-fallbacks: flip-block;
+  inset: auto;
+  margin: 4px 0;
+  min-width: 14em;
+  max-width: calc(100vw - 16px);
+  max-height: 50vh;
+  overflow: auto;
+  padding: 5px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
   color: var(--fg);
-}
-
-.model.provider > *:not(select):not(label) {
-  grid-column: 1 / -1;
-  margin: 0;
   font-size: var(--fs-sm);
 }
 
-/* In the composer's model row it is one of two quiet values, split by a rule. Both are meta: the message is the
-   thing in this card. The provider always shows in full (it is short and it changes what the model list means);
-   the model ID is the one that gives way, with the whole value in its tooltip. */
-.compose .model.provider {
-  display: flex;
-  flex: 0 0 auto;
-  min-width: 0;
+/* Rows, not buttons with chrome: the whole row is the target, 30 px tall. */
+.model-menu button {
+  justify-content: space-between;
+  width: 100%;
+  min-height: 30px;
+  padding: 0 9px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font-weight: 500;
 }
 
-.compose .model.provider > select {
-  field-sizing: content;
-  width: auto;
-  height: auto;
-  max-width: 12em;
-  min-width: 0;
-  padding: 3px 8px 2px 4px;
-  border: 0;
-  border-right: 1px solid var(--border);
-  border-radius: 0;
-  background: transparent;
+.model-menu button:hover {
+  background: var(--surface-2);
+}
+
+.model-menu button[aria-current='true'] > span:first-child {
+  color: var(--accent-ink);
+}
+
+/* The selected model's mark, drawn rather than typed: the row's text stays the model's name. */
+.model-menu .current::after {
+  content: '✓';
+  color: var(--accent);
+}
+
+.model-menu .model-back,
+.model-menu .model-retry {
+  justify-content: flex-start;
   color: var(--muted);
   font-size: var(--fs-xs);
-  text-overflow: ellipsis;
 }
 
-.compose .model.provider > select:hover {
-  color: var(--accent-ink);
-  background: transparent;
+.model-menu > p,
+.model-status > p {
+  margin: 2px 9px 6px;
+  line-height: 1.45;
+}
+
+.model-status > .error {
+  margin: 4px 9px;
 }

@@ -245,6 +245,8 @@ function buildCommand(m: Record<string, unknown>, id: string): PanelCommand | nu
     case 'credential_forget':
     case 'list_models':
       return isProvider(m.provider) ? { id, type: m.type, provider: m.provider } : null;
+    case 'set_model':
+      return isStr(m.modelId, ID_MAX) && isValidModelId(m.modelId) ? { id, type: 'set_model', modelId: m.modelId } : null;
     case 'ack_infobar_notice':
     case 'diagnostics_export':
       return { id, type: m.type };
@@ -753,6 +755,10 @@ export class SessionController {
         return this.markAll();
       case 'list_models':
         return this.listModels(cmd.provider);
+      case 'set_model':
+        // The pick is the setting: remembered when it is made, not only when a task starts with it (spec §7.2).
+        await prefs.set({ lastModelId: cmd.modelId });
+        return this.markAll();
       case 'dataset_page': {
         const d = await this.dataset(tabId, cmd.datasetId);
         const rows = d.rows.slice(cmd.offset, cmd.offset + Math.min(cmd.limit, LIMITS.datasetPageMax));

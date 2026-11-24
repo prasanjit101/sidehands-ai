@@ -1385,6 +1385,14 @@ describe('model providers (spec §7.2, §13)', () => {
     await new SessionController().ready;
     expect((await prefs.get()).lastModelId).toBe('opencode-go:kimi-k3');
   });
+
+  // The pick is the setting (spec §7.2): remembered when it is made, not only when a task starts with it.
+  test('a model picked without starting a task is remembered, and the next snapshot carries it', async () => {
+    const p = await sidebar();
+    expect(await p.send({ type: 'set_model', modelId: 'opencode-go:kimi-k3' })).toMatchObject({ ok: true });
+    expect((await prefs.get()).lastModelId).toBe('opencode-go:kimi-k3');
+    await vi.waitFor(() => expect(p.state()?.lastModelId).toBe('opencode-go:kimi-k3'));
+  });
 });
 
 // Spec §3.5, §10, §14, A15: the notice mirrors the `!` badge — one per entry into `!`, cleared when it leaves, only
