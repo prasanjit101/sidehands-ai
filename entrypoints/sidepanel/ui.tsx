@@ -65,8 +65,8 @@ export interface CardFile {
 }
 
 /**
- * Attached files as small cards (spec §7.7): an image shows itself, anything else shows its kind. They are what the
- * message carried, so they read as objects, not as a run-on list of names.
+ * Attached files as small cards (spec §7.7): an image shows itself, anything else shows its kind and its name in one
+ * line. They are what the message carried, so they read as objects, not as a run-on list of names.
  */
 export function FileCards({ label, files, onRemove }: { label: string; files: readonly CardFile[]; onRemove?(at: number): void }) {
   // A conversation stored by an earlier build names its files and nothing else: the card still reads its name, and
@@ -76,10 +76,16 @@ export function FileCards({ label, files, onRemove }: { label: string; files: re
   return (
     <ul className="file-cards" aria-label={label}>
       {cards.map(({ f, at }) => (
-        <li key={`${f.name} ${at}`} className="file-card">
-          <div className="file-thumb">
-            {f.thumb ? <img src={f.thumb} alt="" /> : <Icon name={f.kind === 'image' ? 'image' : 'file'} size={18} />}
-          </div>
+        <li key={`${f.name} ${at}`} className={`file-card ${f.thumb ? 'image' : 'file'}`}>
+          {f.thumb ? (
+            <div className="file-thumb">
+              <img src={f.thumb} alt="" />
+            </div>
+          ) : (
+            <span className="file-kind">
+              <Icon name={f.kind === 'image' ? 'image' : 'file'} size={14} />
+            </span>
+          )}
           <div className="file-name" title={f.name}>
             {f.name}
           </div>

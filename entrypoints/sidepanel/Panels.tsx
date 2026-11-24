@@ -30,7 +30,7 @@ export function ConfirmButton(props: {
       <span>{props.prompt}</span>
       <button
         type="button"
-        className="danger"
+        className="danger solid"
         disabled={props.disabled}
         onClick={() => {
           setAsking(false);

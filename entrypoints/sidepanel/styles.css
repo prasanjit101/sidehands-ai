@@ -20,8 +20,9 @@
   --surface-3: #1f2724;
   --fg: #e7efe9;
   --muted: #8c9a92;
-  /* Micro-labels and meta only: still above 4.5:1 on every surface below, so the quietest text stays readable. */
-  --faint: #7a877f;
+  /* Micro-labels and meta only: still above 4.5:1 on every surface below (4.7:1 on the lightest), so the quietest
+     text stays readable — including the 11 px caps labels on the warn and accent tints. */
+  --faint: #84918a;
   --border: #1e2622;
   --border-strong: #2b3531;
 
@@ -50,9 +51,13 @@
 
   /* Type: one scale. Body, message and composer text are --fs-md; anything secondary is a step down, meta
      another, and the caps micro-label is the floor. A 380 px sidebar beside 16 px page content is read at arm's
-     length, so the baseline is 14 px, not 13 (spec §14). Nothing picks its own size. */
-  --fs-2xs: 11px; /* caps label, chip */
-  --fs-xs: 12px; /* meta, caption, pill, name */
+     length, so the baseline is 14 px, not 13 (spec §14). Nothing picks its own size.
+
+     11 px exists only for uppercase micro-labels, where the caps and the tracking carry the word. Any running text,
+     including a chip, caption, file name or menu note, is 12 px or more: lowercase meta set smaller than the caps
+     above it reads as debris rather than as hierarchy. */
+  --fs-2xs: 11px; /* caps micro-label only: .label, .who, .menu-label */
+  --fs-xs: 12px; /* meta: chip, pill, caption, file name, menu note, helper text */
   --fs-sm: 13px; /* secondary body: cards, buttons, code, tool rows */
   --fs-md: 14px; /* body, message and composer text */
   --fs-lg: 15px; /* task title, card title */
@@ -72,9 +77,10 @@
   --shadow-composer: 0 -12px 24px -18px rgba(0, 0, 0, 0.9);
 
   /* System UI on purpose: an extension page loads no remote font (spec §13), and the platform's own face is the
-     one that renders sharpest at 380 px. */
-  font: var(--fs-md) / var(--lh) -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Text', 'Segoe UI', system-ui,
-    'Helvetica Neue', sans-serif;
+     one that renders sharpest at 380 px. Named once, because the scale has to be re-declared on `body` (below). */
+  --font-ui: -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Text', 'Segoe UI', system-ui, 'Helvetica Neue',
+    sans-serif;
+  font: var(--fs-md) / var(--lh) var(--font-ui);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   accent-color: var(--accent);
@@ -95,6 +101,10 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--fg);
+  /* Chrome gives every extension document a built-in `body { font-size: 75%; font-family: system-ui }`. Declared
+     only on :root, the scale never reached inherited text: body, messages and the composer all rendered at 75% of
+     14 px — smaller than the 12–13 px meta around them. The font is therefore declared here, where inheritance starts. */
+  font: var(--fs-md) / var(--lh) var(--font-ui);
 }
 
 /* Shell: a pinned header, one scrolling body, a pinned composer. */
@@ -229,6 +239,7 @@ label.check {
   display: flex;
   gap: 7px;
   align-items: center;
+  min-height: 28px;
   font-weight: normal;
   font-size: var(--fs-md);
   color: var(--fg);
@@ -260,8 +271,10 @@ input:focus-visible,
 select:focus-visible,
 textarea:focus-visible {
   outline: none;
-  border-color: var(--accent-border);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  /* A visible ring, not a tint of the surface: at 1.1:1 the old soft ring was invisible, so a keyboard user could
+     not see which field they were in (WCAG 1.4.11 needs 3:1 for the indicator). */
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 28%, transparent);
 }
 
 textarea {
@@ -311,16 +324,24 @@ button.primary:hover:not(:disabled) {
   border-color: var(--accent-hover);
 }
 
-/* Destructive: reads as destructive at rest, not only on hover. */
+/* Destructive: reads as destructive at rest (red label), without becoming the loudest thing on a settings page full
+   of them. The press that actually destroys gets `.solid` — see ConfirmButton. */
 button.danger {
   color: var(--danger);
-  background: var(--danger-soft);
-  border-color: var(--danger-border);
+  background: var(--surface-2);
+  border-color: var(--border);
 }
 
-button.danger:hover:not(:disabled) {
-  background: #341a1d;
-  border-color: var(--danger);
+button.danger:hover:not(:disabled),
+button.danger:focus-visible {
+  background: var(--danger-soft);
+  border-color: var(--danger-border);
+  color: var(--danger);
+}
+
+button.danger.solid {
+  background: var(--danger-soft);
+  border-color: var(--danger-border);
 }
 
 :focus-visible {
@@ -328,12 +349,14 @@ button.danger:hover:not(:disabled) {
   outline-offset: 2px;
 }
 
-/* Icon-only button: the label is the tooltip (title) and the accessible name. */
+/* Icon-only button: the label is the tooltip (title) and the accessible name. `flex: none` so it keeps its 28 px
+   click target in a flex row (the header and composer would otherwise shrink it to 22 px). */
 button.icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 5px;
+  flex: none;
   padding: 0;
   width: 28px;
   min-height: 28px;
@@ -506,7 +529,7 @@ ul.plain {
 .menu-scope,
 .menu-note {
   margin: 2px 8px 4px;
-  font-size: var(--fs-2xs);
+  font-size: var(--fs-xs);
   line-height: 1.45;
 }
 
@@ -555,11 +578,11 @@ ul.plain {
 
 .artifact-chip {
   flex: 0 0 auto;
-  min-height: 22px;
-  height: 22px;
+  min-height: 24px;
+  height: 24px;
   padding: 0 9px;
   gap: 5px;
-  font-size: var(--fs-2xs);
+  font-size: var(--fs-xs);
   font-weight: 600;
   color: var(--muted);
   background: transparent;
@@ -608,9 +631,9 @@ ul.plain {
 }
 
 .chip {
-  font-size: var(--fs-2xs);
+  font-size: var(--fs-xs);
   font-weight: 650;
-  padding: 3px 7px;
+  padding: 3px 8px;
 }
 
 .pill.running,
@@ -828,6 +851,24 @@ pre.code.full {
 
 /* Conversation */
 
+/* Before the first task: the panel is empty, and an empty console says what it is for. Two lines, no illustration, no
+   calls to action — the composer below is the action. */
+.empty {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 2px;
+}
+
+.empty > h2 {
+  margin: 0;
+}
+
+.empty > p {
+  margin: 0;
+  max-width: 48ch;
+}
+
 .log {
   list-style: none;
   padding: 0;
@@ -901,12 +942,12 @@ pre.code.full {
   color: var(--ok);
 }
 
-/* Attached files, as cards: the picture if there is one, otherwise the kind of file. Small enough that several
-   sit in one row of a 380 px panel. */
+/* Attached files (spec §7.7): an image shows itself; anything else is one line — its kind, its name, its remove
+   button. The 4:3 well a text file used to get made a CSV taller than the panel's composer for one filename. */
 .file-cards {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
   margin: 2px 0 0;
   padding: 0;
   list-style: none;
@@ -915,13 +956,23 @@ pre.code.full {
 .file-card {
   position: relative;
   display: flex;
-  flex-direction: column;
-  gap: 5px;
-  width: 96px;
-  padding: 5px;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 30px;
+  padding: 4px 5px 4px 8px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface-2);
+}
+
+/* An image is its own preview, so its card is a small column: the picture, then the name. */
+.file-card.image {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  width: 96px;
+  padding: 5px;
 }
 
 /* In your own message the cards sit on the green tint: they take the page's darker well instead of stacking two
@@ -949,18 +1000,30 @@ pre.code.full {
   display: block;
 }
 
+.file-kind {
+  display: flex;
+  flex: 0 0 auto;
+  color: var(--faint);
+}
+
 .file-name {
-  font-size: var(--fs-2xs);
+  font-size: var(--fs-xs);
   line-height: 1.35;
   color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
+  max-width: 22ch;
 }
 
-/* A name is worth reading in full: it wraps to two lines before it is cut. */
+/* A name is worth reading in full: a picture's card gives it two lines before it is cut. */
+.file-card.image .file-name {
+  max-width: none;
+}
+
 @supports (-webkit-line-clamp: 2) {
-  .file-name {
+  .file-card.image .file-name {
     display: -webkit-box;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
@@ -970,19 +1033,27 @@ pre.code.full {
   }
 }
 
-/* The remove button rides on the card's corner, so it keeps its own size and scrim against `button.icon`, which is
-   a step more specific in the base rules. */
+/* The remove button rides on a picture's corner; in a one-line card it is the last thing in the row, where a 24 px
+   target cannot cover the name it removes. */
 .file-card button.file-remove {
   position: absolute;
   top: 3px;
   right: 3px;
-  width: 20px;
-  min-height: 20px;
+  width: 24px;
+  min-height: 24px;
   border: 0;
   border-radius: var(--radius-pill);
   background: var(--scrim);
   color: var(--fg);
   backdrop-filter: blur(4px);
+}
+
+.file-card.file button.file-remove {
+  position: static;
+  width: 24px;
+  min-height: 24px;
+  margin-left: 1px;
+  background: transparent;
 }
 
 .file-card button.file-remove:hover:not(:disabled) {
@@ -1029,7 +1100,7 @@ pre.code.full {
   align-items: center;
   gap: 7px;
   padding: 7px 10px;
-  font-size: var(--fs-2xs);
+  font-size: var(--fs-xs);
   color: var(--muted);
 }
 
@@ -1084,6 +1155,8 @@ pre.code.full {
 
 .md {
   overflow-wrap: anywhere;
+  /* A wide panel (the app allows up to 720 px) keeps a line length near 65 characters instead of running across it. */
+  max-width: 68ch;
 }
 
 .md > :first-child {
@@ -1153,7 +1226,7 @@ pre.code.full {
 /* One step above the text for each level: a heading in a 380 px panel earns its rank by weight and rhythm, not by
    shouting. */
 .md h1 {
-  font-size: 17px;
+  font-size: 18px;
 }
 
 .md h2 {
@@ -1234,11 +1307,13 @@ pre.code.full {
   font-weight: 600;
 }
 
-/* A tool call, folded: one quiet line per action, openable for its own detail. */
+/* A tool call, folded: one quiet line per action, openable for its own detail. Its padding is what makes the line a
+   28 px click target instead of a 21 px one. */
 details.tool > summary {
   cursor: pointer;
   font-size: var(--fs-sm);
   color: var(--muted);
+  padding: 4px 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1291,6 +1366,7 @@ details.page-tools > summary {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-height: 28px;
   list-style: none;
 }
 
@@ -1429,8 +1505,10 @@ li.earlier .actions button {
 }
 
 /* Dataset preview tables: the cell truncation and sticky header are for this scrolling box only. A markdown table
-   in the conversation must not inherit them (it has its own .md rules). */
+   in the conversation must not inherit them (it has its own .md rules). Full width, so a wide panel spreads the
+   columns instead of leaving the table in the corner. */
 .table-wrap table {
+  width: 100%;
   border-collapse: collapse;
   font-size: var(--fs-sm);
 }
@@ -1464,7 +1542,7 @@ li.earlier .actions button {
 .composer {
   flex: 0 0 auto;
   position: relative;
-  padding: 12px var(--pad) 14px;
+  padding: 12px var(--pad) 10px;
   border-top: 1px solid var(--border);
   background: var(--bg);
   box-shadow: var(--shadow-composer);
@@ -1475,7 +1553,7 @@ li.earlier .actions button {
   flex-direction: column;
   gap: 8px;
   margin: 0;
-  padding: 10px 10px 8px 12px;
+  padding: 9px 10px 8px 12px;
   border: 1px solid var(--border-strong);
   border-radius: 16px;
   background: var(--surface);
@@ -1483,16 +1561,17 @@ li.earlier .actions button {
 }
 
 .compose:focus-within {
-  border-color: var(--accent-border);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);
 }
 
-/* Grows with the text (field-sizing) and never shows a resize handle. */
+/* Grows with the text (field-sizing) and never shows a resize handle. Its line box is the message's: 14 px text on the
+   body's line height, with the box's own padding trimmed to what centers that line. */
 .compose textarea {
   field-sizing: content;
-  min-height: 22px;
+  min-height: 24px;
   max-height: 180px;
-  padding: 3px 0;
+  padding: 1px 0;
   border: 0;
   background: transparent;
   resize: none;
@@ -1562,17 +1641,19 @@ li.earlier .actions button {
 
 .compose-actions .icon.stop {
   color: var(--danger);
+  background: var(--danger-soft);
 }
 
 .compose-actions .icon.stop:hover:not(:disabled) {
   background: var(--danger-soft);
+  border-color: var(--danger-border);
   color: var(--danger);
 }
 
 button.send {
-  width: 32px;
-  height: 32px;
-  min-height: 32px;
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
   padding: 0;
   border-radius: var(--radius-pill);
   display: inline-flex;
@@ -1582,8 +1663,8 @@ button.send {
 
 /* Resume after Stop: a word, not an arrow, since it starts a fresh run rather than sending a message. */
 button.resume {
-  height: 32px;
-  padding: 0 16px;
+  height: 28px;
+  padding: 0 14px;
   border-radius: var(--radius-pill);
   white-space: nowrap;
 }
@@ -1596,9 +1677,15 @@ button.send:disabled {
   color: var(--faint);
 }
 
+/* The live region for file errors stays mounted (a region filled in the same commit it appears is often missed by a
+   screen reader), but an empty one must not take a flex gap: that gap was a blank strip under the controls. */
+.compose > p[role='status']:empty {
+  margin-top: -8px;
+}
+
 .compose .muted {
   font-size: var(--fs-xs);
-  margin: 0 0 2px 2px;
+  margin: 0 0 0 2px;
   line-height: 1.45;
 }
 
@@ -1617,7 +1704,7 @@ button.send:disabled {
   width: auto;
   max-width: 14em;
   min-width: 0;
-  padding: 3px 5px;
+  padding: 3px 5px 2px;
   border-color: transparent;
   background: transparent;
   color: var(--muted);
@@ -1687,7 +1774,7 @@ button.send:disabled {
   height: auto;
   max-width: 12em;
   min-width: 0;
-  padding: 4px 8px 4px 4px;
+  padding: 3px 8px 2px 4px;
   border: 0;
   border-right: 1px solid var(--border);
   border-radius: 0;

@@ -48,6 +48,7 @@ You can fetch these documentation index and read their latest documentation when
 - Vercel AI elements for building UI for AI applications : https://elements.ai-sdk.dev/llms.txt
 - Fx library : https://fx.sh/llms.txt
 - WXT extension framework docs: https://wxt.dev/llms.txt
+- Opencode go : https://opencode.ai/docs/console/go.md
 
 ## Available Project Scripts
 

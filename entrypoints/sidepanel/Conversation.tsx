@@ -22,7 +22,16 @@ import { FileCards, Icon } from './ui';
 
 type ToolEntry = Extract<ActivityEntry, { kind: 'tool' }>;
 
-export function ActivityLog({ entries, datasets }: { entries: ActivityEntry[]; datasets: DatasetSummary[] }) {
+export function ActivityLog({
+  entries,
+  datasets,
+  paused = false,
+}: {
+  entries: ActivityEntry[];
+  datasets: DatasetSummary[];
+  /** The session is waiting for the user (spec §10): the tool that blocked is not still running. */
+  paused?: boolean;
+}) {
   // Follow new entries only while the reader is already at the bottom: the sentinel below the log is in view, so the
   // page (or whichever ancestor scrolls) is at the end. Container-agnostic, unlike a window scroll listener.
   const atBottom = useRef(true);
@@ -48,7 +57,7 @@ export function ActivityLog({ entries, datasets }: { entries: ActivityEntry[]; d
       <ol className="log" aria-label="Conversation and activity">
         {entries.map((e) => (
           <li key={e.id} className={`entry kind-${e.kind}`}>
-            <Entry e={e} datasets={datasets} />
+            <Entry e={e} datasets={datasets} paused={paused} />
           </li>
         ))}
       </ol>
@@ -57,7 +66,7 @@ export function ActivityLog({ entries, datasets }: { entries: ActivityEntry[]; d
   );
 }
 
-function Entry({ e, datasets }: { e: ActivityEntry; datasets: DatasetSummary[] }) {
+function Entry({ e, datasets, paused }: { e: ActivityEntry; datasets: DatasetSummary[]; paused: boolean }) {
   switch (e.kind) {
     case 'user':
       return (
@@ -78,7 +87,7 @@ function Entry({ e, datasets }: { e: ActivityEntry; datasets: DatasetSummary[] }
         </>
       );
     case 'tool':
-      return <ToolRow e={e} datasets={datasets} />;
+      return <ToolRow e={e} datasets={datasets} paused={paused} />;
     case 'status':
       return <p className="text muted">{e.text}</p>;
     case 'error':
@@ -110,15 +119,18 @@ export function Result({ text, evidence }: { text: string; evidence?: string }) 
 
 const TOOL_STATUS: Record<string, string> = { running: 'running', success: 'done' };
 
-function ToolRow({ e, datasets }: { e: ToolEntry; datasets: DatasetSummary[] }) {
-  const status = TOOL_STATUS[e.status] ?? e.status.replace(/_/g, ' ');
+function ToolRow({ e, datasets, paused }: { e: ToolEntry; datasets: DatasetSummary[]; paused: boolean }) {
+  // Waiting on the user is not running: the same row must not disagree with the header's status.
+  const waiting = paused && e.status === 'running';
+  const status = waiting ? 'waiting' : (TOOL_STATUS[e.status] ?? e.status.replace(/_/g, ' '));
+  const tone = waiting ? 'needs_attention' : e.status;
   // A screenshot is the outcome itself: it is the card, not a row to open.
-  if (e.shot) return <ShotCard e={e} status={status} />;
+  if (e.shot) return <ShotCard e={e} status={status} tone={tone} />;
   const dataset = e.datasetId ? datasets.find((d) => d.datasetId === e.datasetId) : undefined;
   return (
     <details className="tool">
       <summary>
-        <span className="mono">{e.tool}</span> <span className={`chip ${e.status}`}>{status}</span>{' '}
+        <span className="mono">{e.tool}</span> <span className={`chip ${tone}`}>{status}</span>{' '}
         <span className="text">{e.summary}</span>
       </summary>
       <dl className="facts">
@@ -153,7 +165,7 @@ function ToolRow({ e, datasets }: { e: ToolEntry; datasets: DatasetSummary[] }) 
 }
 
 /** A screenshot the agent took: a small card in the conversation, the whole tab when clicked (capture_page). */
-function ShotCard({ e, status }: { e: ToolEntry; status: string }) {
+function ShotCard({ e, status, tone }: { e: ToolEntry; status: string; tone: string }) {
   const [zoom, setZoom] = useState(false);
   // Escape, like a click, closes it: the overlay covers the panel, so it must not trap the reader there.
   useEffect(() => {
@@ -179,7 +191,7 @@ function ShotCard({ e, status }: { e: ToolEntry; status: string }) {
       <figcaption>
         <Icon name="image" />
         <span className="text">{e.summary}</span>
-        <span className={`chip ${e.status}`}>{status}</span>
+        <span className={`chip ${tone}`}>{status}</span>
       </figcaption>
     </figure>
   );
@@ -238,7 +250,8 @@ function buttonLabel(r: AttentionResponseKind, req: AttentionRequest): string {
     case 'resume':
       return 'Resume';
     case 'reject':
-      return 'Reject';
+      // Declining a question is not rejecting a request: the button says what it does.
+      return req.category === 'information' ? 'Don’t answer' : 'Reject';
     case 'stop':
       return 'Stop task';
     case 'provide_info':
@@ -310,7 +323,8 @@ export function AttentionCard({ req, sessionId, send }: { req: AttentionRequest;
       )}
       {req.proposal && (
         <>
-          <div className="label">Proposed</div>
+          {/* A question is not a proposal: the card names what the agent is asking for. */}
+          <div className="label">{req.category === 'information' ? 'Question' : 'Proposed'}</div>
           <p className="text">{reveal(req.proposal)}</p>
         </>
       )}
@@ -331,9 +345,9 @@ export function AttentionCard({ req, sessionId, send }: { req: AttentionRequest;
         <>
           <label htmlFor="att-text">{isPrompt ? 'Text to enter' : 'Your answer'}</label>
           {isPrompt ? (
-            <input id="att-text" value={text} onChange={(e) => setText(e.target.value)} disabled={sent} />
+            <input id="att-text" autoFocus value={text} onChange={(e) => setText(e.target.value)} disabled={sent} />
           ) : (
-            <textarea id="att-text" rows={3} value={text} onChange={(e) => setText(e.target.value)} disabled={sent} />
+            <textarea id="att-text" rows={3} autoFocus value={text} onChange={(e) => setText(e.target.value)} disabled={sent} />
           )}
         </>
       )}
@@ -347,7 +361,9 @@ export function AttentionCard({ req, sessionId, send }: { req: AttentionRequest;
           <button
             key={r}
             type="button"
-            className={r === 'allow_once' || r === 'completed' || r === 'resume' ? 'primary' : r === 'stop' || r === 'reject' ? 'danger' : undefined}
+            // Reject is a decline, not a destruction: on an approval card it is the safe answer, so it must not
+            // out-shout the primary the way a red button does. Only Stop ends the task and reads as destructive.
+            className={r === 'allow_once' || r === 'completed' || r === 'resume' ? 'primary' : r === 'stop' ? 'danger' : undefined}
             disabled={sent}
             onClick={() => respond(r)}
           >

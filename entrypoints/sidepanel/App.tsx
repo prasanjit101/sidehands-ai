@@ -212,7 +212,9 @@ function Sidebar({ client, tabId }: { client: PanelClient; tabId: number }) {
       {s && <Grants session={s} send={send} />}
       {s && <HelperTabs session={s} />}
 
-      <ActivityLog entries={state.activity} datasets={state.datasets} />
+      {keyReady && fresh && !state.activity.length && !state.environmentError && <EmptyState />}
+
+      <ActivityLog entries={state.activity} datasets={state.datasets} paused={!!s?.pendingAttention} />
       {s?.result && !hasResult && (
         <div className="entry kind-result">
           <Result text={s.result.text} evidence={s.result.evidence} />
@@ -227,13 +229,13 @@ function Sidebar({ client, tabId }: { client: PanelClient; tabId: number }) {
       </div>
 
       <div className="panel" id="panel-output" hidden={view !== 'output'}>
-        <ViewBar title="Output of this task" onBack={() => setView('chat')} />
+        <ViewBar title="Collected data" onBack={() => setView('chat')} />
         {state.datasets.length > 0 ? (
           <section className="card">
             <Datasets datasets={state.datasets} send={send} />
           </section>
         ) : (
-          <p className="muted">Nothing collected yet. Ask the agent to extract something and it is kept here to preview or export.</p>
+          <p className="muted">Ask the agent to extract something and it is kept here to preview or export.</p>
         )}
       </div>
 
@@ -312,6 +314,23 @@ function TabIdentity({ title, tabId }: { title?: string; tabId: number }) {
   );
 }
 
+/**
+ * Before the first task the conversation is empty, and a blank console answers nothing. Two lines say what the panel is
+ * for; the composer under it is the only call to action, so none is repeated here.
+ */
+function EmptyState() {
+  return (
+    <section className="empty" aria-labelledby="empty-h">
+      <h2 id="empty-h">Give this tab a task</h2>
+      <p className="muted">
+        The agent works on this tab while you use others: it reads the page, clicks, fills forms, scrolls, takes
+        screenshots, and collects what it finds into a table you can export.
+      </p>
+      <p className="muted">You can stop it at any time, and it never brings this tab to the front.</p>
+    </section>
+  );
+}
+
 function describe(s: SessionRecord | null, state: PanelState): string {
   if (!s) return 'Ready for a task on this tab.';
   switch (s.status) {
@@ -372,7 +391,7 @@ function Header({ state, tab, send, view, onView }: { state: PanelState; tab: { 
               aria-pressed={view === 'output'}
               onClick={() => onView(view === 'output' ? 'chat' : 'output')}
             >
-              <Icon name="data" /> {outputs === 1 ? '1 output' : `${outputs} outputs`}
+              <Icon name="data" /> {outputs === 1 ? '1 table' : `${outputs} tables`}
             </button>
           )}
           {live && <span className="live-line">{live}</span>}
@@ -394,6 +413,27 @@ function SessionMenu({ state, tab, send }: { state: PanelState; tab: { title?: s
   const earlier = state.earlier;
   const menu = useRef<HTMLDetailsElement>(null);
   const close = () => menu.current?.removeAttribute('open');
+  // A <details> is dismissed by nothing but its own trigger, which is not how a menu behaves: Escape returns to the
+  // trigger, and a press anywhere else closes it. Both run before the press lands, so a click on another control still
+  // does what it looks like it does.
+  useEffect(() => {
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      const el = menu.current;
+      if (e.key !== 'Escape' || !el?.open) return;
+      close();
+      (el.querySelector('summary') as HTMLElement | null)?.focus();
+    };
+    const onPress = (e: Event) => {
+      const el = menu.current;
+      if (el?.open && !(e.target instanceof Node && el.contains(e.target))) close();
+    };
+    document.addEventListener('keydown', onKey);
+    document.addEventListener('pointerdown', onPress, true);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('pointerdown', onPress, true);
+    };
+  }, []);
   // Each action that acts on the session closes the menu; the confirm step of a delete must keep it open.
   const pick = (fn: () => void) => () => {
     close();
@@ -916,6 +956,9 @@ function Composer({
         id="msg"
         ref={input}
         rows={1}
+        // The panel is opened to type in it: the box takes the caret instead of asking for a click (a view switch
+        // keeps the element mounted, so this happens once).
+        autoFocus
         value={text}
         placeholder={placeholder}
         aria-describedby={hint ? 'msg-hint' : undefined}
