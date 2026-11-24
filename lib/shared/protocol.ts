@@ -93,7 +93,7 @@ export interface PanelState {
   /** A running task on another tab blocks starting here (spec §3.1). */
   otherRunning: { sessionId: string; generation: number; tabId: number; title: string } | null;
   infobarNoticeSeen: boolean;
-  /** Fatal environment problem (no JSPI, engine failed to load). */
+  /** Fatal environment problem (e.g. the extension failed to start). */
   environmentError: string | null;
 }
 
