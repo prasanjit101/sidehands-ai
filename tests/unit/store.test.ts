@@ -59,8 +59,8 @@ const session = (sessionId: string): SessionRecord => ({
   tabUrl: 'https://example.com/',
   task: 'scrape',
   modelId: 'openai/gpt-5',
-  engineId: 'fx',
-  engineVersion: '0.0.13',
+  engineId: 'ai-sdk',
+  engineVersion: '7.0.180',
   status: 'completed',
   currentRunId: null,
   generation: 1,
@@ -163,7 +163,7 @@ test('clearSessionData removes every record of that session and nothing else', a
     await store.appendActivity([status(id, `${id}-a`, 1), status(id, `${id}-b`, 2)]);
     await store.putAction(action(id, `${id}-act`, 1));
     await store.putDataset(dataset(id, `${id}-ds`, 2, 1));
-    await store.putCheckpoint({ id: `${id}-cp`, sessionId: id, engineId: 'fx', engineVersion: '0.0.13', bytes: new Uint8Array([1, 2, 3]), createdAt: 1 });
+    await store.putCheckpoint({ id: `${id}-cp`, sessionId: id, engineId: 'ai-sdk', engineVersion: '7.0.180', bytes: new Uint8Array([1, 2, 3]), createdAt: 1 });
   }
   expect((await recordsFor('s1')).length).toBe(6);
 
@@ -177,7 +177,7 @@ test('clearSessionData removes every record of that session and nothing else', a
 });
 
 test('only the latest checkpoint per session is kept', async () => {
-  const cp = (id: string, sessionId: string) => ({ id, sessionId, engineId: 'fx', engineVersion: '0.0.13', bytes: new Uint8Array([1]), createdAt: 1 });
+  const cp = (id: string, sessionId: string) => ({ id, sessionId, engineId: 'ai-sdk', engineVersion: '7.0.180', bytes: new Uint8Array([1]), createdAt: 1 });
   await mod.store.putCheckpoint(cp('old', 's1'));
   await mod.store.putCheckpoint(cp('other', 's2'));
   await mod.store.putCheckpoint(cp('new', 's1'));

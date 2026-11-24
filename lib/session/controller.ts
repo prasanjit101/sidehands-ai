@@ -13,15 +13,14 @@
 import type { Browser } from 'wxt/browser';
 import { appendText, promptInput } from '../agent/attachments';
 import { buildInstructions } from '../agent/instructions';
-import { CHAT_URLS, CURATED_MODELS, isOpencode, isValidModelId, modelOption, OPENCODE_MODELS_URL, opencodeModels, OPENROUTER_MODELS_URL, openRouterModels, PROVIDERS, providerModelId, providerOf } from '../agent/models';
+import { CURATED_MODELS, GATEWAY_MODELS_URL, gatewayModelIds, isValidModelId, modelOption, OPENCODE_GO_MODELS_URL, opencodeGoModels, OPENROUTER_MODELS_URL, openRouterModels, PROVIDERS, providerModelId, providerOf } from '../agent/models';
 import { attachTabTarget } from '../cdp/driver';
 import { defang, inspectPage, RefRegistry } from '../cdp/snapshot';
 import type { TabTarget, TargetSignal } from '../cdp/target';
 import { keyVault } from '../credentials/vault';
 import { FIELDS_MAX, inferFields, mergeRows, toCsv, toJson } from '../data/export';
-import { fxEngine } from '../engine/fx';
+import { aiSdkEngine } from '../engine/ai-sdk';
 import { createGatewayFetch } from '../engine/gateway-fetch';
-import { createRouteFetch } from '../engine/route-fetch';
 import type { AgentEngine, EngineConversation, EngineEvent, EnginePrompt, EngineTurn, EngineTurnResult } from '../engine/types';
 import { clearAttentionNotice, showAttentionNotice } from '../shared/attention-notice';
 import { diag, diagRestore, diagSnapshot } from '../shared/diag';
@@ -56,7 +55,7 @@ import { actionLine, buildRecoverySummary, unfinishedActions } from './recovery'
 import { acceptsMessage, canResume, isActive, transition, type SessionEvent } from './state';
 import { getBrowserSessionId, prefs, store } from './store';
 
-const engine: AgentEngine = fxEngine;
+const engine: AgentEngine = aiSdkEngine;
 
 // ---------------------------------------------------------------------------------------------------
 // Trust boundary: panel ports and commands (spec §13 "validate extension messages, sender, session, schema")
@@ -75,7 +74,7 @@ const RESPONSES = new Set<unknown>([
 const isStr = (v: unknown, max: number): v is string => typeof v === 'string' && v.length > 0 && v.length <= max;
 const isText = (v: unknown): v is string => isStr(v, TEXT_MAX) && v.trim() !== '';
 const isInt = (v: unknown, min = 0): v is number => Number.isSafeInteger(v) && (v as number) >= min;
-const PROVIDER_IDS: readonly ProviderId[] = ['gateway', 'openrouter', 'opencode', 'opencode-go'];
+const PROVIDER_IDS: readonly ProviderId[] = ['gateway', 'openrouter', 'opencode-go'];
 const isProvider = (v: unknown): v is ProviderId => PROVIDER_IDS.includes(v as ProviderId);
 
 /** A passkey enrollment from the sidebar: a public handle and the one PRF output it produced. */
@@ -86,10 +85,10 @@ function passkeyInput(x: unknown): PasskeyInput | null {
     : null;
 }
 
-/** The image types libfx takes (PNG, JPEG, GIF, WebP). */
+/** The image types the engine takes (PNG, JPEG, GIF, WebP). */
 const IMAGE_MIMES: readonly ImageMime[] = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 
-/** Decoded length of canonical base64, or -1 (libfx accepts nothing else, including non-zero pad bits). */
+/** Decoded length of canonical base64, or -1 (anything else is refused, including non-zero pad bits). */
 const B64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 function decodedBytes(data: string): number {
   if (data.length === 0 || data.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) return -1;
@@ -101,7 +100,7 @@ function decodedBytes(data: string): number {
 
 /**
  * Files attached to a start or message command, or null when the list is malformed and the command must be
- * refused. The bounds (lib/shared/limits.ts) stay below libfx's own 8-image, 3.75 MiB, 6 MiB prompt limits.
+ * refused. The bounds are in lib/shared/limits.ts.
  */
 function attachmentsInput(v: unknown): Attachment[] | null {
   if (v === undefined) return [];
@@ -115,7 +114,7 @@ function attachmentsInput(v: unknown): Attachment[] | null {
     if (r.kind === 'image') {
       const size = typeof r.data === 'string' && IMAGE_MIMES.includes(r.mimeType as ImageMime) ? decodedBytes(r.data) : -1;
       if (size <= 0 || size > LIMITS.attachmentImageBytes) return null;
-      // The bytes must be the declared type (libfx refuses a prompt otherwise): the first 12 bytes decide it.
+      // The bytes must be the declared type (a provider may refuse the prompt otherwise): the first 12 bytes decide it.
       const head = Uint8Array.from(atob((r.data as string).slice(0, 16)), (c) => c.charCodeAt(0));
       if (imageTypeOf(head) !== r.mimeType) return null;
       imageBytes += size;
@@ -362,8 +361,8 @@ interface Run {
   /** User messages no turn could take as steering: folded into the next turn start, else a follow-up when it settles. */
   queued: string[];
   /**
-   * Steering the turn accepted that no model request has carried yet (spec §3.6): shown already; a follow-up if the turn
-   * ends without it, "not delivered" if the run ends. Cleared when a model request starts (gatewayFetch()).
+   * Steering the turn accepted that the engine has not delivered yet (spec §3.6): shown already; a follow-up if the turn
+   * ends without it, "not delivered" if the run ends. Each leaves on its steering_applied (onEngineEvent()).
    */
   steered: string[];
   /** Checkpoint + detach after a settled turn; the next turn waits for it. */
@@ -426,12 +425,14 @@ function originOf(url: string): string {
 }
 
 /** User-facing failure with a next step; provider vs browser vs engine stay distinct (spec §14, §15). */
-/** `provider` names the model provider in the message ("AI Gateway", "OpenRouter", "OpenCode Console"). */
+/** `provider` names the model provider in the message ("AI Gateway", "OpenRouter", "OpenCode Go"). */
 function failureFor(e: unknown, provider: ProviderId = 'gateway'): FailureNote {
   if (e instanceof Failure) return { text: e.message, action: e.action, cause: e.endCause };
   // Everything below is the provider or the network talking; only a Failure knows another cause (spec §15).
   const note = (text: string, action: string): FailureNote => ({ text, action, cause: 'provider_or_network' });
   const err = e as { name?: unknown; status?: unknown } | null;
+  // The engine's own message names the provider and says it was the content filter (lib/engine/ai-sdk.ts).
+  if (err?.name === 'ContentFilterError') return note(errMessage(e), 'Change the task or choose another model, then Resume.');
   if (err?.name === 'GatewayHttpError' && typeof err.status === 'number') {
     const s = err.status;
     if (s === 413) return note('The conversation became too large for this model.', 'Start a new session with a narrower task.');
@@ -442,7 +443,7 @@ function failureFor(e: unknown, provider: ProviderId = 'gateway'): FailureNote {
       return note(`The AI Gateway refused the request (HTTP ${s}).`, 'Check the model ID, or start a new session with another model.');
     }
     // Other providers: 403 can also mean the model is not in the user's plan, or moderation (OpenRouter), and 402 a
-    // spent balance (lib/engine/route-fetch.ts).
+    // spent balance (lib/engine/ai-sdk.ts).
     const name = PROVIDERS[provider].label;
     if (s === 401) return note(`${name} rejected your key.`, `Check or re-enter your ${PROVIDERS[provider].short} key, then Resume.`);
     if (s === 403) {
@@ -466,9 +467,10 @@ export class SessionController {
   /** OpenRouter models this extension supports (loadOpenRouterModels); empty until loaded. */
   private openRouter: ModelOption[] = [];
   private openRouterLoad: Promise<boolean> | null = null;
-  /** Each OpenCode provider's supported models, filled by loadOpencodeModels; empty until loaded. */
-  private readonly opencode = new Map<'opencode' | 'opencode-go', ModelOption[]>();
-  private opencodeLoad: Promise<boolean> | null = null;
+  /** OpenCode Go models this extension supports (loadGoModels); empty until loaded. */
+  private goModels: ModelOption[] = [];
+  private goLoaded = false;
+  private goLoad: Promise<boolean> | null = null;
   private readonly history: LifecycleInput[] = [];
   private readonly chains = new Map<number, Promise<void>>();
   private readonly pendingActivity = new Map<string, ActivityEntry>();
@@ -596,14 +598,16 @@ export class SessionController {
   private async init(): Promise<void> {
     // Spec §15: start from the ring the lost worker left behind, so the export explains a restart too.
     await diagRestore();
+    diag('runtime', { engine: engine.id, version: engine.version, ua: navigator.userAgent.slice(0, 200) });
+    // OpenCode Console is no longer a provider: its key and passkey blob must not linger (lib/credentials/vault.ts names),
+    // and a model remembered from it would preselect an ID nothing accepts.
     try {
-      await engine.checkSupport();
-    } catch (e) {
-      // Spec §14: user terms; the engine's own message goes to the diagnostics.
-      diag('engine.unsupported', { message: errMessage(e).slice(0, 200) });
-      this.envError = "This browser can't run the agent engine. Update Chrome or Edge to version 142 or newer, then reload the extension.";
+      await Promise.all([browser.storage.session.remove('opencodeKey'), browser.storage.local.remove('opencodeKeyPasskey')]);
+      const last = (await prefs.get()).lastModelId;
+      if (last && !isValidModelId(last)) await prefs.set({ lastModelId: null });
+    } catch {
+      // Best-effort: nothing reads them any more.
     }
-    diag('runtime', { engine: engine.id, version: engine.version, supported: this.envError === null, ua: navigator.userAgent.slice(0, 200) });
     this.bsid = await getBrowserSessionId();
     const ours = new Set<number>();
     for (const s of await store.allSessions()) {
@@ -807,15 +811,18 @@ export class SessionController {
     if (this.envError) throw new Error(this.envError);
     if (!isValidModelId(modelId)) throw new Error('Choose a valid model ID (provider/model).');
     const provider = providerOf(modelId);
-    // Other providers: only models that take images and text and call tools (spec §7.2).
-    if (isOpencode(provider)) {
-      const models = await this.opencodeList(provider);
+    // Other providers: only the models their lists offer (spec §7.2, §7.2.1).
+    if (provider === 'opencode-go') {
+      const models = await this.goList();
       if (!models) throw new Error(`Couldn’t load ${PROVIDERS[provider].label}’s model list. Check your connection, then try again.`);
+      if (!models.length) {
+        throw new Error(
+          'OpenCode Go offers no model this extension can use right now (zero data retention, no training on your data, tool support). Choose another provider.',
+        );
+      }
       if (!models.some((m) => m.id === modelId)) {
         throw new Error(
-          provider === 'opencode-go'
-            ? 'That model isn’t on the OpenCode Go shortlist this extension offers: choose one of the models in the picker, or start a new session with one.'
-            : `That ${PROVIDERS[provider].short} model isn’t available here: only models that accept images and text, support tools, and speak chat completions. Choose another, or start a new session with one.`,
+          'That OpenCode Go model isn’t available here: only models with zero data retention that don’t train on your data and support tools. Choose one in the picker, or start a new session with one.',
         );
       }
     }
@@ -896,8 +903,8 @@ export class SessionController {
     }
     // Steering is text only: it joins the running turn's next request (spec §3.6).
     if (files.length) throw new Error('Files can be added to a new message, not while the task is running.');
-    // Steering (spec §3.6, A47): shown once the turn accepts it; the engine adds it to its next model request. Tracked from
-    // before the call, which queues it synchronously: any model request that starts after that carries it.
+    // Steering (spec §3.6, A47): shown once the turn accepts it, and undelivered until the engine moves it into the
+    // conversation (steering_applied, onEngineEvent). Tracked from before the call, so that event always finds it.
     if (run.turn?.steer && engine.capabilities.steer) {
       run.steered.push(text);
       try {
@@ -1047,8 +1054,8 @@ export class SessionController {
 
   private async listModels(provider: ProviderId): Promise<{ models: ModelOption[]; lastModelId: string | null }> {
     const lastModelId = (await prefs.get()).lastModelId;
-    if (isOpencode(provider)) {
-      const models = (await this.opencodeList(provider)) ?? [];
+    if (provider === 'opencode-go') {
+      const models = (await this.goList()) ?? [];
       this.markAll();
       return { models, lastModelId };
     }
@@ -1062,7 +1069,9 @@ export class SessionController {
     if (key) {
       try {
         const curated = new Set(CURATED_MODELS.map((m) => m.id));
-        const ids = await engine.listModels(key, createGatewayFetch());
+        const response = await createGatewayFetch()(GATEWAY_MODELS_URL, { method: 'GET' });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const ids = gatewayModelIds(await response.json());
         // Suggestions only: custom IDs are labeled untested (spec §7.2).
         suggested = ids.filter((id) => isValidModelId(id) && providerOf(id) === 'gateway' && !curated.has(id)).slice(0, 500).map((id) => modelOption(id));
       } catch (e) {
@@ -1072,38 +1081,32 @@ export class SessionController {
     return { models: [...CURATED_MODELS, ...suggested], lastModelId };
   }
 
-  /** OpenCode Console's models for one of its plans, or null when the catalog could not be loaded (spec §7.2). */
-  private async opencodeList(provider: 'opencode' | 'opencode-go'): Promise<ModelOption[] | null> {
-    const cached = this.opencode.get(provider);
-    if (cached) return cached;
-    await this.loadOpencodeModels();
-    return this.opencode.get(provider) ?? null;
+  /** OpenCode Go's models (possibly none qualify), or null when its catalog could not be loaded (spec §7.2.1). */
+  private async goList(): Promise<ModelOption[] | null> {
+    if (!this.goLoaded) await this.loadGoModels();
+    return this.goLoaded ? this.goModels : null;
   }
 
-  /**
-   * Console's catalog is public (no key) and fetched once per worker; both plans filter it the same way.
-   */
-  private async loadOpencodeModels(): Promise<boolean> {
-    this.opencodeLoad ??= (async () => {
+  /** Go's catalog is public (no key) and fetched once per worker; opencode.ai is the only destination. */
+  private async loadGoModels(): Promise<boolean> {
+    this.goLoad ??= (async () => {
       try {
-        const send = createGatewayFetch({ origin: PROVIDERS.opencode.origin });
-        const response = await send(OPENCODE_MODELS_URL, { method: 'GET' });
+        const send = createGatewayFetch({ origin: PROVIDERS['opencode-go'].origin });
+        const response = await send(OPENCODE_GO_MODELS_URL, { method: 'GET' });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const catalog = await response.json();
-        for (const provider of ['opencode', 'opencode-go'] as const) {
-          const models = opencodeModels(catalog, provider);
-          if (models.length) this.opencode.set(provider, models);
-        }
-        diag('models.opencode', { count: this.opencode.get('opencode')?.length ?? 0 });
-        return this.opencode.size > 0;
+        const models = opencodeGoModels(await response.json());
+        diag('models.opencode_go', { count: models.length });
+        this.goModels = models;
+        this.goLoaded = true;
+        return true;
       } catch (e) {
-        diag('models.list_failed', { provider: 'opencode', error: errName(e) });
+        diag('models.list_failed', { provider: 'opencode-go', error: errName(e) });
         return false;
       } finally {
-        this.opencodeLoad = null; // a failure can be retried; a success is kept in this.opencode
+        this.goLoad = null; // a failure can be retried; a success (even an empty list) is kept
       }
     })();
-    return this.opencodeLoad;
+    return this.goLoad;
   }
 
   /**
@@ -1236,9 +1239,11 @@ export class SessionController {
       // reachable through the meta-tools.
       const startTools = listed.filter((t) => !t.oversized).slice(0, LIMITS.pageToolsFirstClass);
       const { tools, pageToolNames } = buildHostTools(this.context(s, run), startTools);
+      const m = this.model(s.modelId);
       run.conversation = await engine.createConversation({
-        modelId: s.modelId,
+        route: { provider, model: providerModelId(s.modelId), api: m.api, maxOutputTokens: m.maxOutput },
         apiKey,
+        imageInput: m.image,
         instructions: buildInstructions({
           tabId: s.ownerTabId,
           url: target.url,
@@ -1259,7 +1264,7 @@ export class SessionController {
       this.changed(s);
       this.startTurn(s, run, promptInput(`${input}\n\n<page_observation>\n${observation}\n</page_observation>`, files));
     } catch (e) {
-      // Engine errors arrive key-redacted (lib/engine/fx.ts); browser errors carry no page content.
+      // Engine errors arrive key-redacted (lib/engine/ai-sdk.ts); browser errors carry no page content.
       diag('run.setup_failed', { error: errName(e), message: errMessage(e).slice(0, 200) });
       this.endRun(s, run, 'fail', failureFor(e, providerOf(s.modelId)));
     }
@@ -1323,10 +1328,10 @@ export class SessionController {
     return target;
   }
 
-  /** The session's model, with OpenRouter's and OpenCode's capability data when known. */
+  /** The session's model, with OpenRouter's and OpenCode Go's capability data when known. */
   private model(id: string): ModelOption {
     const provider = providerOf(id);
-    return modelOption(id, provider === 'openrouter' ? this.openRouter : isOpencode(provider) ? (this.opencode.get(provider) ?? []) : []);
+    return modelOption(id, provider === 'openrouter' ? this.openRouter : provider === 'opencode-go' ? this.goModels : []);
   }
 
   /** Attached images need a model that reads them (spec §7.2); text files go to any model. */
@@ -1336,15 +1341,10 @@ export class SessionController {
     }
   }
 
-  /**
-   * The engine's transport for this session's provider: only that provider's origin is reachable (spec §13), and for
-   * OpenRouter and OpenCode, fx's Gateway calls are translated to their chat completions API
-   * (lib/engine/route-fetch.ts).
-   */
+  /** The engine's transport for this session's provider: only that provider's origin is reachable (spec §13). */
   private modelFetch(s: SessionRecord, run: Run): typeof fetch {
-    const provider = providerOf(s.modelId);
-    const transport = createGatewayFetch({
-      origin: PROVIDERS[provider].origin,
+    return createGatewayFetch({
+      origin: PROVIDERS[providerOf(s.modelId)].origin,
       onRequest: (info) => {
         diag('gateway.request', { ...info });
         if (run.dead) return;
@@ -1354,35 +1354,6 @@ export class SessionController {
         }
       },
     });
-    const m = this.model(s.modelId);
-    const send =
-      provider === 'gateway'
-        ? transport
-        : createRouteFetch(
-            {
-              label: PROVIDERS[provider].label,
-              chatUrl: CHAT_URLS[provider],
-              model: providerModelId(s.modelId),
-              catalogId: s.modelId,
-              contextWindow: m.contextWindow,
-              maxOutput: m.maxOutput,
-              dialect: provider === 'openrouter' ? 'openrouter' : 'opencode',
-              extraHeaders: provider === 'openrouter' ? { 'X-OpenRouter-Title': 'Gentic Browser AI' } : undefined,
-              // Console routes a conversation by this id and reuses its prompt cache; Go requires it.
-              sessionHeader: isOpencode(provider) ? 'x-opencode-session' : undefined,
-            },
-            transport,
-          );
-    return ((input: RequestInfo | URL, init?: RequestInit) => {
-      // A model request (a POST; GETs are fx's model catalog) carries the steering queued before it starts: fx takes its
-      // queue while building each request. Its steering_applied comes when the steer is queued, not delivered, and fx
-      // drops what is still queued when the turn ends, so this is the delivery signal (spec §3.6; docs/implementation/engine.md).
-      // ponytail: the signal is the request's start, not its body: a steer queued after fx built a request but before
-      // sending it (while fx waits to retry one, or as it writes a turn's prompt) counts as carried, and is lost if the
-      // turn then ends without another request.
-      if (String(init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase() !== 'GET') run.steered.length = 0;
-      return send(input, init);
-    }) as typeof fetch;
   }
 
   private startTurn(s: SessionRecord, run: Run, input: EnginePrompt): void {
@@ -1439,7 +1410,7 @@ export class SessionController {
     const status = (error as { status?: unknown } | null)?.status;
     diag('engine.turn_end', { sessionId: s.sessionId, stopReason: result?.stopReason, error: failed ? errName(error) : undefined, status });
     if (run.dead) return this.finalize(s, run);
-    // Steering no model request carried (fx dropped it with the turn) is delivered like a queued message: as a follow-up.
+    // Steering the engine never delivered (the turn ended first) is delivered like a queued message: as a follow-up.
     run.queued.push(...run.steered.splice(0));
     if (failed) return void this.endRun(s, run, 'fail', failureFor(error, providerOf(s.modelId)));
     if (result?.stopReason === 'cancelled') {
@@ -1462,9 +1433,13 @@ export class SessionController {
       return;
     }
     run.text = null;
-    // Every steer comes from message() (shown there) or steerInternal() (never shown); delivery is tracked by
-    // gatewayFetch(), since fx reports steering_applied when it queues a steer, not when the model gets it.
-    if (ev.type === 'steering_applied') return;
+    // Every steer comes from message() (shown there, tracked in run.steered) or steerInternal() (never shown, untracked).
+    // The engine reports steering_applied when the steer enters the conversation, before the model call that reads it.
+    if (ev.type === 'steering_applied') {
+      const i = run.steered.indexOf(ev.text);
+      if (i >= 0) run.steered.splice(i, 1);
+      return;
+    }
     // Tools write their own activity rows; the engine's tool events are diagnostics only.
     diag(`engine.${ev.type}`, { tool: ev.name, isError: ev.type === 'tool_end' ? ev.isError : undefined });
     if (ev.type !== 'tool_end') return;
@@ -2538,7 +2513,7 @@ export class SessionController {
       .slice(0, EARLIER_SHOWN)
       .map((e) => ({ sessionId: e.sessionId, title: e.tabTitle, url: e.tabUrl, task: clip(e.task ?? '', 300), status: e.status, updatedAt: e.updatedAt }));
     const other = this.activeSession();
-    const known = [...CURATED_MODELS, ...this.openRouter, ...(this.opencode.get('opencode') ?? []), ...(this.opencode.get('opencode-go') ?? [])];
+    const known = [...CURATED_MODELS, ...this.openRouter, ...this.goModels];
     const custom = s?.modelId && !known.some((m) => m.id === s.modelId) ? [this.model(s.modelId)] : [];
     return {
       tabId,

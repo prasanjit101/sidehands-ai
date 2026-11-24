@@ -60,7 +60,7 @@ describe('buildInstructions', () => {
     expect(text.indexOf('# Approved')).toBeLessThan(text.indexOf('</recovery_summary>'));
   });
 
-  it('stays under the fx 64 KiB instruction limit for oversized inputs', () => {
+  it('stays under 64 KiB for oversized inputs', () => {
     const huge = '€'.repeat(100_000);
     const text = buildInstructions({
       ...base,

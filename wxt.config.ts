@@ -1,4 +1,3 @@
-import { resolve } from 'node:path';
 import { defineConfig } from 'wxt';
 
 export default defineConfig({
@@ -6,10 +5,6 @@ export default defineConfig({
   // `wxt build --mode e2e` builds a separate test bundle (exposes a test seam; spec §16).
   outDirTemplate: '{{browser}}-mv{{manifestVersion}}{{modeSuffix}}',
   hooks: {
-    // Package fx's engine WASM; lib/engine/fx.ts passes its URL explicitly (spec §7.1, §12.4).
-    'build:publicAssets': (_wxt, files) => {
-      files.push({ absoluteSrc: resolve('node_modules/libfx/fx-core.wasm'), relativeDest: 'fx-core.wasm' });
-    },
     // No global panel (spec §12.3): WXT adds side_panel.default_path for the sidepanel entrypoint, which would make the
     // panel exist for every tab until the worker's setOptions({enabled:false}) runs. The panel exists only through the
     // per-tab setOptions on the action click.
@@ -28,7 +23,7 @@ export default defineConfig({
     action: { default_title: 'Open agent sidebar' },
     content_security_policy: {
       extension_pages:
-        "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'; connect-src 'self' https://ai-gateway.vercel.sh https://openrouter.ai https://opencode.ai;",
+        "script-src 'self'; object-src 'self'; connect-src 'self' https://ai-gateway.vercel.sh https://openrouter.ai https://opencode.ai;",
     },
   },
 });

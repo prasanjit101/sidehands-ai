@@ -16,13 +16,17 @@ import { join } from 'node:path';
 export const DYNAMIC_CODE =
   /(?<![\w$])Function\s*\(|\bReflect\.construct\s*\(\s*Function\b|\.constructor\s*\(\s*["'`]|(?<![\w$'"`-])eval(?![\w$'"`-])(?!\s*:)|["'`]eval["'`](?!\s*:)|\bset(?:Timeout|Interval)\s*\(\s*["'`]/;
 
-/** JavaScript files (.js, .mjs, .cjs) under `dir`, recursively, whose source matches DYNAMIC_CODE. */
-export function dynamicCodeIn(dir: string): string[] {
+/** zod's minified eval probe, skipped when `jitless` is set (lib/engine/ai-sdk.ts sets it before any use). */
+export const ZOD_JIT_PROBE = /if\(\w+\.jitless\|\|[^;{}]{0,120}\)return!1;try\{return Function\(``\),!0\}catch\{return!1\}/g;
+
+/** JavaScript files (.js, .mjs, .cjs) under `dir`, recursively, whose source matches DYNAMIC_CODE once `allowed` is removed. */
+export function dynamicCodeIn(dir: string, allowed?: RegExp): string[] {
   const hits: string[] = [];
   for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
     if (!entry.isFile() || !/\.[cm]?js$/.test(entry.name)) continue;
     const file = join(entry.parentPath, entry.name);
-    if (DYNAMIC_CODE.test(readFileSync(file, 'utf8'))) hits.push(file);
+    const source = readFileSync(file, 'utf8');
+    if (DYNAMIC_CODE.test(allowed ? source.replace(allowed, '') : source)) hits.push(file);
   }
   return hits;
 }

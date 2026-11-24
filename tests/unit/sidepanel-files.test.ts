@@ -51,7 +51,7 @@ describe('readAttachments', () => {
   });
 
   test('the bytes decide the image type, not the extension', async () => {
-    // A PNG saved as .jpg: libfx refuses bytes that are not their declared type, so the panel corrects it.
+    // A PNG saved as .jpg: bytes that are not their declared type are refused, so the panel corrects it.
     const file = new File([PNG_BYTES], 'shot.jpg', { type: 'image/jpeg' });
     const { attachments, errors } = await readAttachments([file], opts);
     expect(errors).toEqual([]);

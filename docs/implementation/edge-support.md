@@ -19,8 +19,9 @@ Measured on 2026-10-12 with Microsoft Edge 155.0.4283.45 on macOS, headless and 
   - action scripts.
 - **WebMCP.** Edge 155 contains the `enable-webmcp-testing` flag (`edge://flags/#enable-webmcp-testing`). With
   `--enable-features=WebMCP,WebMCPTesting`, every `@webmcp` test passes.
-- **Engine and network.** The fx WASM engine (JSPI), the Gateway-only fetch, `chrome.storage`, and IndexedDB behave
-  the same.
+- **Engine and network.** The agent engine, the destination-restricted fetch, `chrome.storage`, and IndexedDB behave
+  the same. This was measured with the earlier fx engine; the AI SDK engine that replaced it on 2026-11-24 is plain
+  JavaScript with no browser-specific API, and the Edge suite has not been re-run on it.
 - **Extension URLs.** Edge displays extension pages as `extension://…`, but the scheme the APIs see is still
   `chrome-extension://`. Port-sender checks (`panelPortTabId`) work unchanged.
 - **The debugging bar.** Edge shows the same "started debugging this browser" bar, and its Cancel detaches with

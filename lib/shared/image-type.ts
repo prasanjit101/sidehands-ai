@@ -1,6 +1,6 @@
-// The image type a byte sequence is, by the same signatures libfx checks (node_modules/libfx/engine.js).
+// The image type a byte sequence is, by its file signature (PNG, JPEG, GIF, WebP).
 // Both the sidebar (before sending) and the worker (on the command) use this, so a mislabelled image is caught
-// where it is cheap: a mismatch would otherwise make libfx refuse the whole prompt mid-turn.
+// where it is cheap: a mismatch could otherwise make the provider refuse the whole prompt mid-turn.
 
 import type { ImageMime } from './types';
 

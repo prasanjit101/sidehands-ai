@@ -10,7 +10,7 @@ This module is the end-to-end test harness, the deterministic fixture site, and 
 | `tests/e2e/harness.ts` | Launch Chromium with the unpacked build, find the SW, run `chrome.debugger` from the SW (`Cdp`), open the real side panel, record measurements |
 | `tests/e2e/fixture-server.ts` | Loopback HTTP server: one port, two sites (`127.0.0.1`, `localhost`), `/api/*` probe endpoint |
 | `tests/e2e/fixtures/*` | Deterministic pages (forms, controlled input, combobox, tables, infinite scroll, dialogs, popups, frames, focus-gated widget, capture target, SPA, WebMCP imperative/declarative/page 2) |
-| `tests/e2e/phase0.spec.ts` | Phase 0 probes P1, P3/P4, P5, P7–P12 |
+| `tests/e2e/phase0.spec.ts` | Phase 0 probes P3/P4, P5, P7–P12 (P1, the fx WASM and JSPI probe, was removed with fx on 2026-11-24) |
 | `tests/e2e/dynamic-code.ts` | The string-to-code indicator that P12 uses |
 | `tests/e2e/README.md` | How to run, fixture catalogue, the compatibility record on this machine, and the coverage gaps |
 | `tests/unit/dynamic-code.test.ts` | Unit test for the indicator |
@@ -22,7 +22,7 @@ This module is the end-to-end test harness, the deterministic fixture site, and 
 | §12.4 Playwright e2e with the unpacked build and deterministic fixture pages | `harness.ts`, `fixture-server.ts`, `fixtures/` |
 | §16.1 Test matrix: forms, controlled inputs, custom dropdowns, same- and cross-origin frames, SPA and document navigation, long pages and nested scroll, background tabs, popups, dialogs of each type, focus-dependent widgets, hidden pages, script extraction/side effects/timeouts, action scripts in both worlds, WebMCP fixtures, flag on and off | fixtures + probes; `webmcp-flag` project |
 | §16.1 Local test server is tooling only | `fixture-server.ts` binds `127.0.0.1` and is never part of the build |
-| §17 Phase 0 items 1 (WASM + JSPI only), 3, 4 (measured, API close), 5, 7, 8, 9, 10, 11, 12 | `phase0.spec.ts`, see the probe table |
+| §17 Phase 0 items 3, 4 (measured, API close), 5, 7, 8, 9, 10, 11, 12 | `phase0.spec.ts`, see the probe table. Item 1 (the engine in the worker) is every journey: each runs the AI SDK engine in the service worker. |
 | §2.1 Chrome 142 minimum | `environment` test asserts the major version; `CHROME_PATH` runs another binary |
 | §9.4 No activation, focus, `bringToFront`, `captureVisibleTab` or clipboard | Probes assert that B stays active. Only the harness (standing in for the user) activates tabs. |
 | §4.1 Hide vs close measurement | P3/P4 records `tabs.onActivated`, `sidePanel.onOpened/onClosed`, port connect/disconnect, `SIDE_PANEL` contexts |
@@ -74,7 +74,8 @@ export default async function globalSetup(): Promise<() => Promise<void>>;  // s
 
 // tests/e2e/dynamic-code.ts
 export const DYNAMIC_CODE: RegExp;
-export function dynamicCodeIn(dir: string): string[];   // .js/.mjs/.cjs files under dir (recursive) that match
+export const ZOD_JIT_PROBE: RegExp;                      // zod's guarded Function('') probe, skipped when jitless
+export function dynamicCodeIn(dir: string, allowed?: RegExp): string[];   // .js/.mjs/.cjs files under dir (recursive) that match once `allowed` is removed
 ```
 
 | Env | Default | Effect |
@@ -129,7 +130,6 @@ The recorded outcomes on Chromium 156 are in `tests/e2e/README.md`.
 | Probe | Phase 0 item / acceptance | CDP / APIs exercised | Asserted (fails the run) | Recorded only |
 | --- | --- | --- | --- | --- |
 | environment | §2.1 | `runtime.getManifest` | Chrome ≥ 142, MV3, `debugger` permission | version, headless, flag, build path |
-| P1 | 1 / A27 | `fetch(getURL('/fx-core.wasm'))`, `WebAssembly.compile` | JSPI present; WASM 200 and compiles with imports | — |
 | P3/P4 | 3, 4 / A01, A03, A08, A26 | real panel; `runtime.connect`/`onConnect`; `Page.navigate`, `Page.frameNavigated`, `Runtime.evaluate`; `sidePanel.onOpened/onClosed/close`; `tabs.onActivated`; `runtime.getContexts` | While hidden: panel `hidden`; CDP commands and events on A work; 20 SW→panel and 1 panel→SW messages arrive; port stays connected; one `SIDE_PANEL` context; B's state intact. On return: same panel document, `visible`, still connected. After `sidePanel.close`: the panel context is gone. | signal sequences with ms offsets for hide, return and API close |
 | P5 ×3 | 5 / A01, A02, A50; §9.4 | `Input.dispatchMouseEvent/KeyEvent/insertText`, `Emulation.setFocusEmulationEnabled`, `Page.setWebLifecycleState`, history navigation | A's form, combobox, controlled input and nested scroll end up correct; B is unchanged and active | lifecycle-state result, mouse without emulation |
 | P7 | 7 / A13 | `Page.captureScreenshot` | if a capture returns, its centre pixel is A's red; B is unchanged | ok/latency, or the error |
@@ -140,7 +140,7 @@ The recorded outcomes on Chromium 156 are in `tests/e2e/README.md`.
 | P9 limits | 9 / A31 | `Runtime.evaluate` `timeout`, `Runtime.terminateExecution` | a loop ends within 3 s; B types within 1.5 s while A spins; the context survives | the `terminateExecution` outcome |
 | P10 | 10 / A33, A44, A45 | both worlds, `awaitPromise`, `Network.enable`, `Page.navigatedWithinDocument`, `Page.frameNavigated` | worlds share the DOM but not globals; the fetch is detected; pushState and cross-document navigation are detected; the old context is invalid | whether a pending promise is bounded by `timeout` |
 | P11 (`@webmcp`) | 11 / A37, A39 | `document.modelContext` / `navigator.modelContext*` in an isolated world, `WebMCP.enable` | detection never throws. Flag off: no API, and no main-world-only API. Flag on: the API exists (fails if missing), tools list and execute, runtime register/unregister/redefine, declarative tool, page 2 tool set | API shape, annotations, CDP domain events, frame visibility, missing-arg behaviour |
-| P12 | 12 / A27, §12.2 | manifest CSP; `new Function` from a timer; `@cfworker/json-schema` under the CSP; indicator scan | no `'unsafe-eval'`, has `'wasm-unsafe-eval'`; EvalError in the SW and an extension page; the validator validates in both with an EvalError canary; no extension-page console errors; no indicator hits in the build, `@cfworker/json-schema/dist/esm` or `libfx` | CSP string, scanned dirs |
+| P12 | 12 / A27, §12.2 | manifest CSP; `new Function` from a timer; `@cfworker/json-schema` under the CSP; indicator scan | no `'unsafe-eval'` and no `'wasm-unsafe-eval'`; EvalError in the SW and an extension page; the validator validates in both with an EvalError canary; no extension-page console errors; no indicator hits in the build or `@cfworker/json-schema/dist/esm`, apart from zod's guarded `Function('')` probe (`ZOD_JIT_PROBE`), which never runs because the engine sets zod `jitless` | CSP string, scanned dirs |
 
 ### Measurement format
 
@@ -200,7 +200,7 @@ While nothing bundles `lib/webmcp/policy.ts`, `cfworkerUnderCsp()` builds one ex
 
 | Item | Status | How |
 | --- | --- | --- |
-| 1 `createFxAgent()` in the module SW; 12 libfx JS under the CSP | Only the WASM compile and JSPI are checked | `fxEngine.checkSupport()` and a minimal turn through the e2e test seam |
+| 1 the engine in the module SW; 12 the engine's JS under the CSP | Covered: every journey runs the AI SDK engine in the worker under the production CSP | — |
 | 2 stream, Gateway tool call, steering | Not covered | Integration e2e with a Gateway key or stub |
 | 3 engine event consumption while hidden | Transport only (CDP + SW↔panel port) | Run a task, switch tabs, check that the stream keeps flowing (A26) |
 | 4 native close button; reopen | API close measured: `onClosed(A)` and a port disconnect in the same millisecond, about 370 ms after the call in the recorded run. A hide produces neither. | Manual: press the panel's close button, then reopen it, on 142 and stable |

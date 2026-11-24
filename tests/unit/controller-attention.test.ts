@@ -10,7 +10,7 @@ import type { CdpListener, TabTarget, TargetSignal } from '../../lib/cdp/target'
 import type { EngineTurnResult } from '../../lib/engine/types';
 import { SessionController } from '../../lib/session/controller';
 import { DISCONNECT_SKEW_MS } from '../../lib/session/lifecycle';
-import { store } from '../../lib/session/store';
+import { prefs, store } from '../../lib/session/store';
 import { LIMITS } from '../../lib/shared/limits';
 import { diagSnapshot } from '../../lib/shared/diag';
 import type { PanelEvent, PanelState } from '../../lib/shared/protocol';
@@ -41,13 +41,13 @@ const h = vi.hoisted(() => ({
   runScript: null as null | (() => Promise<import('../../lib/cdp/script').ScriptRun>),
   /** WebMCP tools the current document offers; null: WebMCP unavailable. */
   pageTools: null as null | import('../../lib/webmcp/bridge').ListedPageTool[],
-  /** Sends a model request from the latest conversation; conversations closed so far. */
-  request: (): Promise<Response> => Promise.reject(new Error('no conversation yet')),
+  /** Sends a model request (to the Gateway by default) through the latest conversation's transport; conversations closed so far. */
+  request: (_url?: string): Promise<Response> => Promise.reject(new Error('no conversation yet')),
   closed: 0,
-  /** When set, steer() waits for it and then refuses, as fx does for a steer that lands as its turn ends. */
+  /** When set, steer() waits for it and then refuses, as the engine does for a steer that lands as its turn ends. */
   steerRefusal: null as null | Promise<void>,
-  /** Model and provider of every conversation created. */
-  configs: [] as { modelId: string; providerLabel?: string }[],
+  /** Route, key, provider label and image input of every conversation created. */
+  configs: [] as Pick<import('../../lib/engine/types').CreateConversationConfig, 'route' | 'apiKey' | 'providerLabel' | 'imageInput'>[],
   /** When set, the engine saves checkpoints and this produces their bytes. */
   checkpoint: null as null | (() => Promise<Uint8Array>),
 }));
@@ -95,9 +95,9 @@ vi.mock('../../lib/cdp/driver', async (orig) => ({
   },
 }));
 
-vi.mock('../../lib/engine/fx', () => ({
-  fxEngine: {
-    id: 'fx',
+vi.mock('../../lib/engine/ai-sdk', () => ({
+  aiSdkEngine: {
+    id: 'ai-sdk',
     version: 'test',
     capabilities: {
       get checkpoint() {
@@ -106,19 +106,13 @@ vi.mock('../../lib/engine/fx', () => ({
       steer: true,
       imageToolResults: false,
     },
-    checkSupport: async () => {},
-    listModels: async () => [],
-    createConversation: async (o: { modelId: string; apiKey: string; providerLabel?: string; instructions: string; tools: typeof h.tools; fetch: typeof fetch }) => {
-      h.configs.push({ modelId: o.modelId, providerLabel: o.providerLabel });
+    createConversation: async (o: import('../../lib/engine/types').CreateConversationConfig) => {
+      h.configs.push({ route: o.route, apiKey: o.apiKey, providerLabel: o.providerLabel, imageInput: o.imageInput });
       h.instructions.push(o.instructions);
       h.tools = o.tools;
-      // A model request of this conversation, sent the way fx sends one: a POST through the transport it was given.
-      h.request = () =>
-        o.fetch('https://ai-gateway.vercel.sh/v4/ai/language-model', {
-          method: 'POST',
-          headers: { authorization: `Bearer ${o.apiKey}`, 'x-session-id': 'ses-test' },
-          body: '{}',
-        });
+      // A model request of this conversation: a POST through the transport it was given.
+      h.request = (url = 'https://ai-gateway.vercel.sh/v4/ai/language-model') =>
+        o.fetch(url, { method: 'POST', headers: { authorization: `Bearer ${o.apiKey}` }, body: '{}' });
       return {
         close: async () => void h.closed++,
         checkpoint: () => h.checkpoint!(),
@@ -129,8 +123,7 @@ vi.mock('../../lib/engine/fx', () => ({
           const result = new Promise<EngineTurnResult>((r, j) => ((end = r), (fail = j)));
           h.end = end;
           h.fail = fail;
-          // As libfx's browser runtime does, a steer is echoed as a user message (steering_applied) the moment it is
-          // queued, before any model request carries it (node_modules/libfx/fx-sdk.js, turn.steer).
+          // A steer is queued; the engine reports steering_applied when it delivers it, which a test does with h.emit().
           const queue: import('../../lib/engine/types').EngineEvent[] = [];
           let wake = () => {};
           h.emit = (e) => {
@@ -151,10 +144,8 @@ vi.mock('../../lib/engine/fx', () => ({
             h.steers.push(t);
             if (h.steerRefusal) {
               await h.steerRefusal;
-              throw new Error('no prompt is running');
+              throw new Error('The turn has ended.');
             }
-            queue.push({ type: 'steering_applied', text: t });
-            wake();
           };
           return { events, result, steer, cancel: () => end({ stopReason: 'cancelled' }) };
         },
@@ -618,6 +609,18 @@ describe('earlier sessions (spec §4, §8.1, §13, A19)', () => {
     await vi.waitFor(() => expect(p.state()?.session?.status).toBe('stopped'));
   });
 
+  // After the upgrade that removed OpenCode Console, a session on one of its models still opens and shows its history.
+  test('a session on a removed OpenCode Console model opens, but Resume is refused before any request', async () => {
+    const old = await earlier({ modelId: 'opencode:kimi-k3' });
+    const p = await sidebar();
+    expect(await p.send({ type: 'open_session', tabId: p.tabId, sessionId: old })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(p.state()?.session).toMatchObject({ sessionId: old, modelId: 'opencode:kimi-k3' }));
+    expect(p.state()!.activity.map((e) => 'text' in e && e.text)).toContain('Collect the old prices');
+    expect(await p.send({ type: 'resume', sessionId: old })).toMatchObject({ ok: false, error: 'Choose a valid model ID (provider/model).' });
+    expect(h.configs).toEqual([]);
+    expect(h.inputs).toHaveLength(0);
+  });
+
   test('delete removes one earlier session with its history and datasets', async () => {
     const old = await earlier();
     const p = await sidebar();
@@ -1035,44 +1038,44 @@ test('a navigation the user makes on A pauses the run; continuing steers the age
   await p.send({ type: 'stop', sessionId });
 });
 
-// Spec §3.6, §7.4 (regression): fx echoes a steer (steering_applied) the moment it queues it, and drops whatever is still
-// queued when the turn ends or is cancelled. Only the next model request carries a steer to the model; a steer that
-// none carried was lost without a word when Stop ended the turn, or when the turn ended on its own.
+// Spec §3.6, §7.4: a steer is shown when the turn accepts it and counts as delivered only once the engine moves it into
+// the conversation (steering_applied). One the engine never delivered is not lost: it becomes the follow-up when the turn
+// ends on its own, and is reported as not delivered when the run is stopped.
 describe('steering delivery (spec §3.6, A47)', () => {
   const STEER = 'Also note the currency';
   const notDelivered = (p: { activity: () => ActivityEntry[] }) => p.activity().some((e) => e.kind === 'status' && /not delivered/.test(e.text));
   const userRows = (p: { activity: () => ActivityEntry[] }) => p.activity().filter((e) => e.kind === 'user' && e.text === STEER);
 
-  test('a steer no model request carried yet is shown once and reported as not delivered on Stop', async () => {
+  test('a steer the engine has not delivered is shown once and reported as not delivered on Stop', async () => {
     const p = await sidebar();
     const sessionId = await p.start('Collect the prices');
     await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
     expect(await p.send({ type: 'message', sessionId, text: STEER })).toMatchObject({ ok: true });
     expect(h.steers).toEqual([STEER]);
+    await h.request(); // a model request alone does not deliver it (regression: it used to count as delivery)
     await p.send({ type: 'stop', sessionId });
     await vi.waitFor(() => expect(p.state()?.session?.status).toBe('stopped'));
     await vi.waitFor(() => expect(notDelivered(p)).toBe(true));
     expect(userRows(p)).toMatchObject([{ steering: true }]);
   });
 
-  test('a steer the next model request carried counts as delivered: Stop reports nothing lost', async () => {
+  test('a steer the engine delivered counts as delivered: Stop reports nothing lost', async () => {
     const p = await sidebar();
     const sessionId = await p.start('Collect the prices');
     await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
     expect(await p.send({ type: 'message', sessionId, text: STEER })).toMatchObject({ ok: true });
-    await h.request();
+    h.emit({ type: 'steering_applied', text: STEER });
     await p.send({ type: 'stop', sessionId });
     await vi.waitFor(() => expect(p.state()?.session?.status).toBe('stopped'));
     expect(notDelivered(p)).toBe(false);
   });
 
-  test('a steer sent during the final model response reaches the model as a follow-up turn, shown once', async () => {
+  test('a steer the turn ended without delivering reaches the model as a follow-up turn, shown once', async () => {
     const p = await sidebar();
     const sessionId = await p.start('Collect the prices');
     await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
-    await h.request(); // the response that will end the turn is streaming
     expect(await p.send({ type: 'message', sessionId, text: STEER })).toMatchObject({ ok: true });
-    h.end({ stopReason: 'end_turn' }); // the turn ends with no request after the steer: the model never got it
+    h.end({ stopReason: 'end_turn' }); // the turn ends without steering_applied: the model never got it
     await vi.waitFor(() => expect(h.inputs).toHaveLength(2));
     expect(h.inputs[1]).toContain(STEER);
     await vi.waitFor(() => expect(userRows(p)).toHaveLength(1));
@@ -1101,12 +1104,12 @@ describe('steering delivery (spec §3.6, A47)', () => {
     expect(userRows(p)).toHaveLength(1);
   });
 
-  test('a steer a model request carried is not sent again when the turn ends', async () => {
+  test('a delivered steer is not sent again when the turn ends', async () => {
     const p = await sidebar();
     const sessionId = await p.start('Collect the prices');
     await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
     expect(await p.send({ type: 'message', sessionId, text: STEER })).toMatchObject({ ok: true });
-    await h.request();
+    h.emit({ type: 'steering_applied', text: STEER });
     h.end({ stopReason: 'end_turn' });
     await vi.waitFor(() => expect(p.state()?.session?.status).toBe('idle'));
     await new Promise((r) => setTimeout(r, 100));
@@ -1222,50 +1225,38 @@ describe('model providers (spec §7.2, §13)', () => {
       { id: 'acme/text', name: 'Acme Text', architecture: { input_modalities: ['text'], output_modalities: ['text'] }, supported_parameters: ['tools'] },
     ],
   };
-  const OPENCODE_CATALOG = {
+  /** One entry of OpenCode Go's catalog (opencode.ai/inference/go/v1/models) that passes every rule. */
+  const goEntry = (id: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    name: `Acme ${id}`,
+    type: 'chat',
+    modalities: { input: ['text', 'image/jpeg', 'image/png'], output: ['text'] },
+    capabilities: { tools: { supported: true } },
+    limit: { context: 1_000_000, output: 64_000 },
+    api: { 'chat-completions': { base_url: 'https://opencode.ai/inference/go/openai/v1' } },
+    recommended_api: 'chat-completions',
+    cost: { text: { output: { price: 3 } } },
+    go: { training: false, zdr: true },
+    ...extra,
+  });
+  const GO_CATALOG = {
     data: [
-      {
-        id: 'acme-vision',
-        name: 'Acme Vision',
-        modalities: { input: ['text', 'image/png'], output: ['text'] },
-        capabilities: { tools: { supported: true } },
-        limit: { context: 200_000, output: 64_000 },
-        api: { 'chat-completions': { base_url: 'https://opencode.ai/inference/openai/v1' } },
-        cost: { text: { output: { price: 3 } } },
-      },
-      {
-        id: 'acme-text',
-        name: 'Acme Text',
-        modalities: { input: ['text'], output: ['text'] },
-        capabilities: { tools: { supported: true } },
-        api: { 'chat-completions': {} },
-        cost: { text: { output: { price: 3 } } },
-      },
-      {
-        id: 'kimi-k3',
-        name: 'Kimi K3',
-        modalities: { input: ['text', 'image/png'], output: ['text'] },
-        capabilities: { tools: { supported: true } },
-        limit: { context: 1_000_000, output: 64_000 },
-        api: { 'chat-completions': { base_url: 'https://opencode.ai/inference/openai/v1' } },
-        cost: { text: { output: { price: 15 } } },
-      },
+      goEntry('kimi-k3'),
+      goEntry('qwen-text', { modalities: { input: ['text'], output: ['text'] }, api: { messages: { base_url: 'https://opencode.ai/inference/go/anthropic/v1' } }, recommended_api: 'messages' }),
+      goEntry('acme-retains', { go: { training: false, zdr: false } }),
     ],
   };
   const network = () => {
     const fetchSpy = vi.mocked(globalThis.fetch);
+    fetchSpy.mockClear();
     fetchSpy.mockImplementation(((input: RequestInfo | URL) => {
       const url = String(input);
       if (url.startsWith('https://openrouter.ai/api/v1/models')) return Response.json(OPENROUTER_CATALOG);
-      if (url.startsWith('https://opencode.ai/inference/v1/models')) return Response.json(OPENCODE_CATALOG);
+      if (url === 'https://opencode.ai/inference/go/v1/models') return Response.json(GO_CATALOG);
       return new Response('{}');
     }) as never);
     return () =>
-      fetchSpy.mock.calls.map(([u, init]) => ({
-        url: String(u),
-        auth: new Headers((init as RequestInit | undefined)?.headers).get('authorization'),
-        session: new Headers((init as RequestInit | undefined)?.headers).get('x-opencode-session'),
-      }));
+      fetchSpy.mock.calls.map(([u, init]) => ({ url: String(u), auth: new Headers((init as RequestInit | undefined)?.headers).get('authorization') }));
   };
 
   test('an OpenRouter model must take images and text and call tools; its list comes from openrouter.ai alone', async () => {
@@ -1281,14 +1272,16 @@ describe('model providers (spec §7.2, §13)', () => {
 
     expect(await p.send({ type: 'start', tabId: p.tabId, task: 'Look at this page', modelId: 'openrouter:acme/vision' })).toMatchObject({ ok: true });
     await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
-    expect(h.configs.at(-1)).toEqual({ modelId: 'openrouter:acme/vision', providerLabel: 'OpenRouter' });
-    // The conversation's transport: fx's Gateway model request goes to OpenRouter's chat API with the OpenRouter key.
-    await h.request();
-    const sent = calls();
-    expect(sent.filter((c) => c.url === 'https://openrouter.ai/api/v1/chat/completions')).toEqual([
-      { url: 'https://openrouter.ai/api/v1/chat/completions', auth: 'Bearer key-openrouter', session: null },
-    ]);
-    expect(sent.every((c) => c.url.startsWith('https://openrouter.ai/'))).toBe(true); // never the Gateway
+    expect(h.configs.at(-1)).toEqual({
+      route: { provider: 'openrouter', model: 'acme/vision', maxOutputTokens: 16_384 },
+      apiKey: 'key-openrouter',
+      providerLabel: 'OpenRouter',
+      imageInput: true,
+    });
+    // The conversation's transport reaches OpenRouter only: never the Gateway.
+    await h.request('https://openrouter.ai/api/v1/chat/completions');
+    await expect(h.request()).rejects.toBeInstanceOf(TypeError);
+    expect(calls().every((c) => c.url.startsWith('https://openrouter.ai/'))).toBe(true);
   });
 
   test("when OpenRouter's model list can't be loaded, the start says so instead of blaming the model (regression)", async () => {
@@ -1299,58 +1292,95 @@ describe('model providers (spec §7.2, §13)', () => {
     expect(h.inputs).toHaveLength(0);
   });
 
-  test('an OpenCode model must be listed and multimodal; requests go to Console with the session id', async () => {
+  test("an OpenCode Go model must be on its zero-retention list; the catalog, route, key and transport are Go's own", async () => {
     const calls = network();
     const p = await sidebar();
-    expect(await p.send({ type: 'start', tabId: p.tabId, task: 'Look', modelId: 'opencode:acme-text' })).toMatchObject({
+    // OpenCode Console (pay-as-you-go) was removed: its model IDs are refused before anything is fetched.
+    expect(await p.send({ type: 'start', tabId: p.tabId, task: 'Look', modelId: 'opencode:kimi-k3' })).toMatchObject({ ok: false, error: 'Choose a valid model ID (provider/model).' });
+    expect(await p.send({ type: 'start', tabId: p.tabId, task: 'Look', modelId: 'opencode-go:acme-retains' })).toMatchObject({
       ok: false,
-      error: expect.stringContaining('only models that accept images and text, support tools, and speak chat completions'),
-    });
-    expect(h.inputs).toHaveLength(0);
-
-    // The catalog is public and comes from opencode.ai alone.
-    const listed = await p.send({ type: 'list_models', provider: 'opencode' });
-    expect((listed as { data: { models: { id: string; maxOutput?: number }[] } }).data.models).toEqual([
-      expect.objectContaining({ id: 'opencode:acme-vision', maxOutput: 32_768 }),
-      expect.objectContaining({ id: 'opencode:kimi-k3', maxOutput: 32_768 }),
-    ]);
-    await vi.waitFor(() => expect(p.state()?.models.map((m) => m.id)).toContain('opencode:acme-vision'));
-
-    expect(await p.send({ type: 'start', tabId: p.tabId, task: 'Look at this page', modelId: 'opencode:acme-vision' })).toMatchObject({ ok: true });
-    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
-    expect(h.configs.at(-1)).toEqual({ modelId: 'opencode:acme-vision', providerLabel: 'OpenCode Console' });
-    await h.request();
-    expect(calls().filter((c) => c.url.includes('/chat/completions'))).toEqual([
-      { url: 'https://opencode.ai/inference/openai/v1/chat/completions', auth: 'Bearer key-opencode', session: 'ses-test' },
-    ]);
-    expect(calls().every((c) => c.url.startsWith('https://opencode.ai/'))).toBe(true); // never the Gateway
-  });
-
-  test('OpenCode Go is its own provider: the Go endpoint, the Go key, and only the shortlist', async () => {
-    const calls = network();
-    const p = await sidebar();
-    // Our own shortlist, not Console's whole Go catalog (spec §7.2.1).
-    expect(await p.send({ type: 'start', tabId: p.tabId, task: 'Look', modelId: 'opencode-go:acme-vision' })).toMatchObject({
-      ok: false,
-      error: expect.stringContaining('isn’t on the OpenCode Go shortlist'),
+      error: expect.stringContaining('only models with zero data retention that don’t train on your data and support tools'),
     });
     const listed = await p.send({ type: 'list_models', provider: 'opencode-go' });
-    expect((listed as { data: { models: { id: string }[] } }).data.models.map((m) => m.id)).toEqual(['opencode-go:kimi-k3']);
+    expect((listed as { data: { models: { id: string }[] } }).data.models.map((m) => m.id)).toEqual(['opencode-go:kimi-k3', 'opencode-go:qwen-text']);
 
     expect(await p.send({ type: 'start', tabId: p.tabId, task: 'Look', modelId: 'opencode-go:kimi-k3' })).toMatchObject({ ok: true });
-    await vi.waitFor(() => expect(h.configs.at(-1)).toEqual({ modelId: 'opencode-go:kimi-k3', providerLabel: 'OpenCode Go' }));
-    await h.request();
-    expect(calls().filter((c) => c.url.includes('/chat/completions'))).toEqual([
-      { url: 'https://opencode.ai/inference/go/openai/v1/chat/completions', auth: 'Bearer key-opencode-go', session: 'ses-test' },
-    ]);
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    expect(h.configs.at(-1)).toEqual({
+      route: { provider: 'opencode-go', model: 'kimi-k3', api: 'chat-completions', maxOutputTokens: 32_768 },
+      apiKey: 'key-opencode-go',
+      providerLabel: 'OpenCode Go',
+      imageInput: true,
+    });
+    // The catalog is public (no key), fetched once for this worker, and from Go alone.
+    expect(calls()).toEqual([{ url: 'https://opencode.ai/inference/go/v1/models', auth: null }]);
+    // The conversation's transport reaches opencode.ai only.
+    await h.request('https://opencode.ai/inference/go/openai/v1/chat/completions');
+    await expect(h.request()).rejects.toBeInstanceOf(TypeError);
+    expect(calls().map((c) => c.url)).toEqual(['https://opencode.ai/inference/go/v1/models', 'https://opencode.ai/inference/go/openai/v1/chat/completions']);
   });
 
-  test("when OpenCode's model list can't be loaded, the start says so instead of blaming the model (regression)", async () => {
+  test('a text-only Go model on the messages API is told so: image attachments are refused, screenshots withheld', async () => {
+    network();
+    const p = await sidebar();
+    const image = { kind: 'image', name: 'shot.png', mimeType: 'image/png', data: 'iVBORw0KGgo=' };
+    expect(await p.send({ type: 'start', tabId: p.tabId, task: 'Look', modelId: 'opencode-go:qwen-text', attachments: [image] })).toMatchObject({
+      ok: false,
+      error: 'This model cannot read images. Choose an image-capable model, or attach text files only.',
+    });
+    expect(await p.send({ type: 'start', tabId: p.tabId, task: 'Look', modelId: 'opencode-go:qwen-text' })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    expect(h.configs.at(-1)).toMatchObject({ route: { provider: 'opencode-go', model: 'qwen-text', api: 'messages' }, imageInput: false });
+  });
+
+  test("when OpenCode Go's model list can't be loaded, the start says so, and the next try loads it", async () => {
     vi.mocked(globalThis.fetch).mockImplementation((async () => new Response('down', { status: 503 })) as never);
     const p = await sidebar();
-    const r = await p.send({ type: 'start', tabId: p.tabId, task: 'Look', modelId: 'opencode:acme-vision' });
-    expect(r).toMatchObject({ ok: false, error: 'Couldn’t load OpenCode Console’s model list. Check your connection, then try again.' });
+    const r = await p.send({ type: 'start', tabId: p.tabId, task: 'Look', modelId: 'opencode-go:kimi-k3' });
+    expect(r).toMatchObject({ ok: false, error: 'Couldn’t load OpenCode Go’s model list. Check your connection, then try again.' });
     expect(h.inputs).toHaveLength(0);
+    network(); // back online: a failure is not kept
+    expect(await p.send({ type: 'start', tabId: p.tabId, task: 'Look', modelId: 'opencode-go:kimi-k3' })).toMatchObject({ ok: true });
+  });
+
+  test('an OpenCode Go catalog with no usable model says so, and is not fetched again', async () => {
+    const fetchSpy = vi.mocked(globalThis.fetch);
+    fetchSpy.mockClear();
+    fetchSpy.mockImplementation((async () => Response.json({ data: [goEntry('acme-retains', { go: { training: false, zdr: false } })] })) as never);
+    const p = await sidebar();
+    for (let i = 0; i < 2; i++) {
+      const r = await p.send({ type: 'start', tabId: p.tabId, task: 'Look', modelId: 'opencode-go:kimi-k3' });
+      expect(r).toMatchObject({ ok: false, error: expect.stringMatching(/^OpenCode Go offers no model this extension can use/) });
+    }
+    expect(fetchSpy.mock.calls.filter(([u]) => String(u) === 'https://opencode.ai/inference/go/v1/models')).toHaveLength(1);
+    expect(h.inputs).toHaveLength(0);
+  });
+
+  test('a content-filter stop says which provider blocked it and what to change', async () => {
+    const p = await sidebar();
+    await p.start('Summarize the forum thread');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    h.fail(Object.assign(new Error('OpenRouter blocked the response with its content filter.'), { name: 'ContentFilterError' }));
+    await vi.waitFor(() => expect(p.state()?.session).toMatchObject({ status: 'failed', failure: 'OpenRouter blocked the response with its content filter.' }));
+    expect(p.activity().findLast((e) => e.kind === 'error')).toMatchObject({ action: 'Change the task or choose another model, then Resume.' });
+  });
+
+  // OpenCode Console was removed: its key and passkey blob must not linger in storage, and OpenCode Go's are untouched.
+  test("stale OpenCode Console key entries are deleted at startup; OpenCode Go's are kept", async () => {
+    await browser.storage.session.set({ opencodeKey: 'oc_sk_console', 'opencode-goKey': 'oc_sk_go' });
+    await browser.storage.local.set({ opencodeKeyPasskey: { v: 1 }, 'opencode-goKeyPasskey': { v: 1 } });
+    await new SessionController().ready;
+    expect(await browser.storage.session.get(['opencodeKey', 'opencode-goKey'])).toEqual({ 'opencode-goKey': 'oc_sk_go' });
+    expect(await browser.storage.local.get(['opencodeKeyPasskey', 'opencode-goKeyPasskey'])).toEqual({ 'opencode-goKeyPasskey': { v: 1 } });
+  });
+
+  test('a remembered model ID that is no longer valid (an OpenCode Console one) is forgotten at startup', async () => {
+    await prefs.set({ lastModelId: 'opencode:kimi-k3' });
+    await new SessionController().ready;
+    expect((await prefs.get()).lastModelId).toBeNull();
+    await prefs.set({ lastModelId: 'opencode-go:kimi-k3' });
+    await new SessionController().ready;
+    expect((await prefs.get()).lastModelId).toBe('opencode-go:kimi-k3');
   });
 });
 
@@ -1542,7 +1572,7 @@ describe('diagnostics export (spec §15)', () => {
     expect(summary.journal).toEqual({ uncertain: 1 });
     // The panel and the export describe the same session.
     expect(summary).toMatchObject({ status: p.state()!.session!.status, failure: p.state()!.session!.failure });
-    expect(summary).toMatchObject({ modelId: MODEL, provider: 'gateway', engineId: 'fx', engineVersion: 'test' });
+    expect(summary).toMatchObject({ modelId: MODEL, provider: 'gateway', engineId: 'ai-sdk', engineVersion: 'test' });
     await p.send({ type: 'stop', sessionId });
   });
 

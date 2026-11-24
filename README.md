@@ -4,17 +4,15 @@ A Chrome and Microsoft Edge extension (Manifest V3) that puts an AI agent in a s
 agent inspects and operates that tab through `chrome.debugger` (the Chrome DevTools Protocol): it navigates, clicks,
 fills forms, scrolls, runs scraping and action scripts, and calls tools the page offers through WebMCP. You can keep
 working in other tabs in the meantime. There is no backend: everything runs in the extension, and models are reached
-with your own key through Vercel AI Gateway, OpenRouter, or OpenCode Console. [`spec.md`](spec.md) is the specification;
+with your own key through Vercel AI Gateway, OpenRouter, or OpenCode Go. [`spec.md`](spec.md) is the specification;
 [`docs/implementation/`](docs/implementation/README.md) documents how it is built.
 
 ## Requirements
 
 - Desktop Chrome 142 or later, or Microsoft Edge 142 or later (the manifest sets `minimum_chrome_version: 142`, which
   Edge reads as its own version). Edge's sidebar works a little differently; see
-  [Microsoft Edge](#microsoft-edge). The agent engine also needs
-  JavaScript Promise Integration (JSPI) in the service worker; if it is missing, the sidebar shows a banner and won't
-  start tasks.
-- An API key for at least one model provider: Vercel AI Gateway, OpenRouter, or OpenCode Console.
+  [Microsoft Edge](#microsoft-edge).
+- An API key for at least one model provider: Vercel AI Gateway, OpenRouter, or OpenCode Go.
 - To build: Node.js and pnpm (the repo pins `pnpm@12.4.1` in `package.json`; development used Node 25).
 
 ## Build and load
@@ -65,16 +63,16 @@ A session keeps its model, and so its provider.
 | --- | --- | --- |
 | **Vercel AI Gateway** | From the AI Gateway section of your Vercel dashboard | Five curated models, or any Gateway model ID (untested) |
 | **OpenRouter** | openrouter.ai → Settings → Keys (`sk-or-…`) | Every OpenRouter model that takes **image and text** input and supports **tools**, loaded from OpenRouter's model list. Text-only and tool-less models are not offered. |
-| **OpenCode Console** | A Console API key (`oc_sk-…`, from opencode.ai/console → Account) | Console models that take **image and text** input, support **tools**, and speak chat completions, minus free-tier ones (Console refuses those outside OpenCode). Billed to your workspace credits. |
-| **OpenCode Go** | The same kind of key, from a workspace subscribed to Go | The same list; requests count against your Go allowance instead. A model your plan doesn't include fails with a "not in your plan" message. |
+| **OpenCode Go** | A Console API key (`oc_sk_…`, from opencode.ai/console → Account) in a workspace subscribed to Go | Every model in Go's catalog that supports **tools**, keeps **no data**, and doesn't **train** on your inputs, on chat completions or Anthropic messages. Text-only models are labeled "(text only)". Requests count against your Go allowance; a model your plan doesn't include fails with a "not in your plan" message. |
 
-How OpenRouter and OpenCode work:
+How OpenRouter and OpenCode Go work:
 
-- The agent engine only speaks the AI Gateway's protocol. For these providers, the extension translates each request
-  to the provider's OpenAI-compatible chat API, and the reply back
-  ([providers.md](docs/implementation/providers.md)).
+- The agent engine is the Vercel AI SDK, and each provider is reached through its own AI SDK provider package, so
+  nothing is translated ([providers.md](docs/implementation/providers.md)).
 - Their models are marked "untested" until they have passed a run against the real API.
 - OpenCode Go is meant for coding agents, and its traffic is monitored for abuse.
+- OpenCode Console (pay-as-you-go) is no longer offered. A key saved for it is deleted when the extension starts, and a
+  session started with one of its models can't be resumed; start a new session.
 
 Use a dedicated key you can revoke, with a spending limit where the provider supports one. Paste it into **Connect to
 …** and click **Save key**. The field clears straight away, and the sidebar never shows the key again: it only knows
@@ -82,8 +80,8 @@ whether a key is set, locked, or not set (spec §13.1).
 
 **Checking a provider with your own key.** `pnpm test:live` runs the real engine against the real API:
 
-- It needs `OPENROUTER_API_KEY` and/or `OPENCODE_API_KEY` exported in your shell. `OPENROUTER_MODEL`, `OPENCODE_MODEL`,
-  and `OPENCODE_GO=1` are optional.
+- It needs `OPENROUTER_API_KEY` and/or `OPENCODE_GO_API_KEY` exported in your shell. `OPENROUTER_MODEL` and
+  `OPENCODE_GO_MODEL` are optional.
 - It checks that a tool call round trip works and that the model can see an image a tool returned.
 - It makes a few small, paid requests. The key is sent only to its own provider.
 
@@ -253,19 +251,17 @@ and the debugging bar work as in Chrome. Edge's sidebar is the difference
 - After you delete a dataset, the bounded preview the model already saw stays in that session's conversation and
   checkpoint until you clear the session's history.
 - Resume starts a fresh conversation with a summary. There is no checkpoint-based resume yet (Phase 2).
-- Budgets per turn: 30 minutes, 150 model requests, 300 actions. A Gateway that keeps returning 429 or 5xx fails the
-  turn after about 60 s, and `Retry-After` is ignored.
+- Budgets per turn: 30 minutes, 150 model requests, 300 actions. A provider that keeps returning 429 or 5xx fails the
+  turn after about a minute; a `Retry-After` under 60 s replaces a wait, so a provider can stretch that.
 - WebMCP is flag-gated and absent from Chrome 142. Cross-site iframe tools are not listed. Page tools (`page__…`)
   carry no stated purpose, so only their name, description, schema, and annotations decide whether they need approval.
 - Edge's sidebar costs an extra click on a second tab, may stay hidden after a tab switch, and pauses rather than
   stops when closed ([Microsoft Edge](#microsoft-edge)).
-- OpenRouter and OpenCode requests are translated from the AI Gateway protocol. The translation is tested against
-  captured engine traffic and scripted providers, not yet against the live APIs (run `pnpm test:live` with a key). An
-  error mid-stream, or one a provider streams after output began, makes the engine retry and then end the task.
+- OpenRouter and OpenCode Go are tested against scripted providers speaking each wire format (chat completions and
+  Anthropic messages), not yet against the live APIs (run `pnpm test:live` with a key).
 - Attachments are images and text files only. PDF and other binary formats have no reader here, so they are refused
   rather than guessed at.
-- There is no web search. fx's `web_search` runs through AI Gateway/Exa and is a paid feature; the agent works from the
-  tab and the pages it navigates to.
+- There is no web search: the agent works from the tab and the pages it navigates to.
 - Nothing has run against the real Gateway yet: the curated models are untested with real providers (acceptance A22).
   Testing so far is headless Chromium 156, Chrome for Testing 142, and Edge 155. The native sidebar close button, the
   infobar's Cancel, and branded Chrome still need manual checks
@@ -281,9 +277,9 @@ Each module doc ends with its own list of limitations.
 | `pnpm build` | Production build to `.output/chrome-mv3/` |
 | `pnpm zip` | Build and package a distributable zip |
 | `pnpm compile` | Type-check (`tsc --noEmit`) |
-| `pnpm test` | Unit tests (Vitest, `tests/unit/`). `fx-engine.test.ts` runs the real libfx WASM core and is skipped on a Node without JSPI. |
+| `pnpm test` | Unit tests (Vitest, `tests/unit/`). `ai-sdk-engine.test.ts` runs the real AI SDK provider packages against scripted providers. |
 | `pnpm test:e2e` | `wxt build --mode e2e` (same code, output `.output/chrome-mv3-e2e/`), then Playwright (`tests/e2e/`) |
-| `pnpm test:live` | Opt-in live provider checks (`tests/live/`); needs `OPENROUTER_API_KEY` and/or `OPENCODE_API_KEY` ([Model providers](#model-providers)) |
+| `pnpm test:live` | Opt-in live provider checks (`tests/live/`); needs `OPENROUTER_API_KEY` and/or `OPENCODE_GO_API_KEY` ([Model providers](#model-providers)) |
 
 The first time on a machine, run `pnpm exec playwright install chromium`.
 

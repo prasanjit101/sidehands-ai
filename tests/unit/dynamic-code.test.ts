@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
-import { DYNAMIC_CODE, dynamicCodeIn } from '../e2e/dynamic-code';
+import { DYNAMIC_CODE, dynamicCodeIn, ZOD_JIT_PROBE } from '../e2e/dynamic-code';
 
 test.each([
   'new Function("a", "return a")',
@@ -61,4 +61,14 @@ test('dynamicCodeIn reports only JavaScript files that match, recursively', () =
   writeFileSync(join(dir, 'legacy.cjs'), 'module.exports = Function("return this")();');
   writeFileSync(join(dir, 'notes.txt'), 'eval(x)');
   expect(dynamicCodeIn(dir).sort()).toEqual([join(dir, 'chunks', 'dep.mjs'), join(dir, 'legacy.cjs')]);
+});
+
+test("only zod's jitless-guarded probe is allowed; any other Function call in the same file is still reported", () => {
+  dir = mkdtempSync(join(tmpdir(), 'gentic-dyncode-'));
+  const probe = 'const a=v(()=>{if(Ii.jitless||typeof navigator<`u`&&navigator?.userAgent?.includes(`Cloudflare`))return!1;try{return Function(``),!0}catch{return!1}});';
+  writeFileSync(join(dir, 'zod.js'), probe);
+  writeFileSync(join(dir, 'zod-and-more.js'), `${probe} export const x = Function("return this")();`);
+  writeFileSync(join(dir, 'unguarded.js'), 'try{return Function(``),!0}catch{return!1}');
+  expect(dynamicCodeIn(dir, ZOD_JIT_PROBE).sort()).toEqual([join(dir, 'unguarded.js'), join(dir, 'zod-and-more.js')]);
+  expect(dynamicCodeIn(dir).sort()).toHaveLength(3);
 });

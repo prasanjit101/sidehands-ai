@@ -37,7 +37,7 @@ describe('createGatewayFetch destinations', () => {
     ['username only', 'https://ai-gateway.vercel.sh@evil.com/v4'],
     ['non-default port', 'https://ai-gateway.vercel.sh:8443/v4'],
     ['trailing-dot host', 'https://ai-gateway.vercel.sh./v4'],
-    ['another extension', 'chrome-extension://other-extension-id/fx-core.wasm'],
+    ['another extension', 'chrome-extension://other-extension-id/sidepanel.html'],
     ['relative URL', '/v4/ai/language-model'],
     ['data URL', 'data:text/plain,hello'],
     ['javascript URL', 'javascript:alert(1)'],
@@ -57,9 +57,8 @@ describe('createGatewayFetch destinations', () => {
 
   // spec §13: a conversation's transport reaches only its own provider, so no key can go to another provider's host.
   it.each([
-    ['OpenRouter', 'https://openrouter.ai', ['https://ai-gateway.vercel.sh/v4/ai/language-model', 'https://opencode.ai/inference/openai/v1/chat/completions', 'https://openrouter.ai.evil.com/api/v1/chat/completions']],
-    // Both OpenCode plans share one origin; their keys are the same Console key.
-    ['OpenCode', 'https://opencode.ai', ['https://ai-gateway.vercel.sh/v4/ai/language-model', 'https://openrouter.ai/api/v1/chat/completions', 'https://opencode.ai.evil.com/inference/openai/v1/chat/completions']],
+    ['OpenRouter', 'https://openrouter.ai', ['https://ai-gateway.vercel.sh/v4/ai/language-model', 'https://opencode.ai/inference/go/openai/v1/chat/completions', 'https://openrouter.ai.evil.com/api/v1/chat/completions']],
+    ['OpenCode Go', 'https://opencode.ai', ['https://ai-gateway.vercel.sh/v4/ai/language-model', 'https://openrouter.ai/api/v1/chat/completions', 'https://opencode.ai.evil.com/inference/go/openai/v1/chat/completions']],
   ])('a %s transport reaches only its own origin', async (_label, origin, others) => {
     const { network, calls } = stubNetwork();
     const send = createGatewayFetch({ origin });
@@ -89,11 +88,10 @@ describe('createGatewayFetch destinations', () => {
     expect(calls).toHaveLength(2);
   });
 
-  it("allows the extension's own packaged assets", async () => {
+  it("rejects the extension's own URLs too: the provider is the only destination", async () => {
     const { calls } = stubNetwork();
-    const url = browser.runtime.getURL('/fx-core.wasm' as '/');
-    await createGatewayFetch()(url);
-    expect(calls[0]?.url).toBe(url);
+    await expect(createGatewayFetch()(browser.runtime.getURL('/sidepanel.html' as '/'))).rejects.toBeInstanceOf(TypeError);
+    expect(calls).toHaveLength(0);
   });
 });
 

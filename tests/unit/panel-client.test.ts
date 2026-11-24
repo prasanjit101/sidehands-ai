@@ -43,7 +43,6 @@ function state(patch: Partial<PanelState> = {}): PanelState {
     credentials: {
       gateway: { state: 'set', remembered: false, passkey: null },
       openrouter: { state: 'not_set', remembered: false, passkey: null },
-      opencode: { state: 'not_set', remembered: false, passkey: null },
       'opencode-go': { state: 'not_set', remembered: false, passkey: null },
     },
     models: [],

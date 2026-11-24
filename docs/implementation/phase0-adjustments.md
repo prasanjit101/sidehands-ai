@@ -161,7 +161,7 @@ Stop during the guard check gives `cancelled` with nothing sent.
 
 ## Instructions (`lib/agent/instructions.ts`)
 
-Guidance only; enforcement stays in code (spec §13). The prompt is about 7.2 KiB, well under fx's 64 KiB limit.
+Guidance only; enforcement stays in code (spec §13). The prompt is about 7.2 KiB, well under the 64 KiB bound `instructions.ts` keeps.
 
 - **Extraction (P9).** Names the rejected APIs (`closest`, `matches`, `new URL`, `document.createElement`; timers,
   network, storage, page changes) and the working ones. On `rejected`, rewrite; never resend unchanged or switch to

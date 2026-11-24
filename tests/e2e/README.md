@@ -111,7 +111,7 @@ headless for hidden-tab behaviour.
 
 | Probe | Result |
 | --- | --- |
-| P1 fx (A27) | JSPI present in the service worker; packaged `fx-core.wasm` fetches as `application/wasm` and compiles under the CSP. `createFxAgent()` waits for the integration test seam. |
+| P1 fx (A27) | Retired with libfx: the AI SDK engine is plain JavaScript (no WASM, no JSPI) and runs under the CSP in every journey; P12 checks the CSP and the bundle. |
 | P3 hidden panel (A01, A08, A26) | Real per-tab panel on A, hidden by switching to B: CDP commands and events on A keep flowing (navigate, `Page.frameNavigated`, evaluate) while the user types in B. The panel document survives the hide (`visibilityState: hidden`, one `SIDE_PANEL` context), its port to the SW stays connected, and 20 SW→panel and 1 panel→SW messages are delivered while it is hidden. Returning to A shows the same document again, not a second one. Headless only. |
 | P4 hide vs close (§4.1) | A tab switch emits only `tabs.onActivated`: no `sidePanel.onClosed` and no port disconnect. `sidePanel.close({tabId})` emits `sidePanel.onClosed(A)` and a port disconnect within about 400 ms. The **native close button is untested** because CDP cannot press it; the API close stands in for it. |
 | P5 input (A01, A02, A50) | Background A: mouse click/hover/wheel, `Input.insertText`, Enter key, DOM-set select, navigate/back/forward/reload all work, and B's text, focus, scroll and active state are untouched. **`Input.dispatchMouseEvent` never acks on a hidden tab unless `Emulation.setFocusEmulationEnabled` is on**; keyboard and `insertText` work without it. Turning emulation on makes A report `visible` + `hasFocus()`. `Page.setWebLifecycleState(active)` is accepted. A programmatic `el.focus()` on hidden A also makes `document.hasFocus()` true. |
@@ -123,7 +123,7 @@ headless for hidden-tab behaviour.
 | P9 limits (A31) | `Runtime.evaluate` `timeout` stops `while(true){}` in about 255 ms (a protocol error "Execution was terminated", not `exceptionDetails`); the isolated world remains usable. B types normally while A spins. **`Runtime.terminateExecution` is refused ("not allowed for untrusted clients")**, so the timeout is the only bound on running JS. |
 | P10 action scripts (A33, A44, A45) | Isolated and page worlds share the DOM but not globals; `awaitPromise` works. **`timeout` does not bound a pending promise**, so the host deadline is required. `Network.requestWillBeSent` catches undeclared fetches; `Page.navigatedWithinDocument` catches pushState; `Page.frameNavigated` catches cross-document navigation, and the old context id then fails "Cannot find context". |
 | P11 WebMCP (A37, A39) | Flag off: no API in either world, nothing throws. Flag on (an absent API fails the probe rather than skipping it): `document.modelContext` (`getTools`, `executeTool(tool, args)`, `registerTool`) is exposed in the debugger-created isolated world. `navigator.modelContextTesting` no longer exists. Imperative, runtime-registered, re-defined and declarative tools list and execute; page 2 exposes its own set. The browser does **not** validate args against the schema. Annotations come back as `readOnlyHint`/`consequentialHint`/`untrustedContentHint`/`debugging` only (`destructiveHint` is dropped). A same-origin iframe's tools appear in the main frame's `getTools()`; a cross-site iframe's do not (they would need `fromOrigins`). The CDP `WebMCP` domain *is* reachable through `chrome.debugger` (`WebMCP.enable` succeeds and `WebMCP.toolsAdded` fires). |
-| P12 CSP (A27) | `script-src 'self' 'wasm-unsafe-eval'` with no `'unsafe-eval'`. `new Function` throws EvalError in both the service worker and an extension page. `@cfworker/json-schema` 4.1.1 loads and validates in both contexts under the CSP (valid and invalid instances, with an EvalError canary in the same task). It runs from its published CommonJS files, because no entrypoint bundles it yet. The string-to-code indicator finds nothing in the build, in `@cfworker/json-schema/dist/esm` or in `libfx`. **libfx's JavaScript has not run under the CSP yet**: only its WASM compiles (P1). |
+| P12 CSP (A27) | `script-src 'self'` with no `'unsafe-eval'` and no `'wasm-unsafe-eval'`. `new Function` throws EvalError in both the service worker and an extension page. `@cfworker/json-schema` 4.1.1 loads and validates in both contexts under the CSP (valid and invalid instances, with an EvalError canary in the same task). It runs from its published CommonJS files, because no entrypoint bundles it yet. The string-to-code indicator finds nothing in the build or in `@cfworker/json-schema/dist/esm`, except zod's `Function('')` probe guarded by `jitless`, which `lib/engine/ai-sdk.ts` sets before any use (`ZOD_JIT_PROBE`, pinned by `tests/unit/dynamic-code.test.ts`). |
 
 ### Not yet covered (spec §17 Phase 0)
 
@@ -137,7 +137,7 @@ headless for hidden-tab behaviour.
 
 ## Journeys (`journeys.spec.ts`, `gateway-stub.ts`)
 
-End-to-end user journeys (spec §16) through the real extension: service worker, fx engine WASM, controller,
+End-to-end user journeys (spec §16) through the real extension: service worker, AI SDK engine, controller,
 tools, driver, and sidebar UI, against the fixture site. The model is a **scripted Gateway inside the service
 worker**, so no API key or network is needed.
 
@@ -149,17 +149,17 @@ pnpm exec playwright test tests/e2e/journeys.spec.ts --project=webmcp-flag      
 
 ### Scripted Gateway
 
-The stub also plays OpenRouter and OpenCode. It answers `GET openrouter.ai/api/v1/models` with
-`OPENROUTER_CATALOG` and `GET opencode.ai/inference/v1/models` with `OPENCODE_CATALOG`, parks `POST …/chat/completions`
-like a Gateway request (recording its `x-opencode-session`, if any), and re-encodes the scripted Gateway
-parts as OpenAI chat-completion chunks: text, tool calls, a finish reason, then a usage chunk. Such a request's body
-(`messages`) is also given a `prompt` view (`asPrompt`), so `snapshotText`, `ref`, `lastOutcome`, and `offeredTools`
-work on it unchanged.
+The stub also plays OpenRouter and OpenCode Go. It answers `GET openrouter.ai/api/v1/models` with
+`OPENROUTER_CATALOG` and `GET opencode.ai/inference/go/v1/models` with `OPENCODE_GO_CATALOG`, parks `POST …/chat/completions`
+and `POST …/messages` like a Gateway request (recording its `x-opencode-session`, if any), and re-encodes the scripted
+Gateway parts as OpenAI chat-completion chunks (text, tool calls, a finish reason, then a usage chunk) or as Anthropic
+messages stream events. Such a request's body (`messages`) is also given a `prompt` view (`asPrompt`), so
+`snapshotText`, `ref`, `lastOutcome`, and `offeredTools` work on it unchanged.
 
 - `GatewayStub.install(ext.sw)` replaces `globalThis.fetch` in the worker. The engine reads it lazily
-  (`lib/engine/gateway-fetch.ts`). `chrome-extension://` URLs, such as fx's WASM, pass through to the real
+  (`lib/engine/gateway-fetch.ts`). Other URLs, such as `chrome-extension://`, pass through to the real
   fetch. A GET to `…/models` gets a small catalog. Every POST to `https://ai-gateway.vercel.sh/` is parked.
-- The wire format is the one `tests/unit/fx-engine.test.ts` proves: `text/event-stream` with
+- The wire format is the one `tests/unit/ai-sdk-engine.test.ts` proves: `text/event-stream` with
   `data: <AI SDK stream part>\n\n` (`text-start`/`text-delta`/`text-end`, `tool-call`, `finish`), or a JSON
   error with an HTTP status. Use the helpers `say`, `callTool`, `finish`, and `done`.
 - **The script runs in Node.** The worker parks each request. The stub polls for it, runs the next step,
@@ -212,8 +212,8 @@ work on it unchanged.
 | J5 | A06 A07 | Closing an unrelated tab: the run continues. Closing A during `wait_for`: stopped, journal settled, no errors in the UI or the diagnostics. |
 | J6 | A17 | An alert is accepted and recorded. A confirm raises a dialog card while B stays in front. After Accept the run completes. |
 | J7 | A47 | A message during a turn is shown as steering, appears in the next request, and starts no second conversation. |
-| J7b | A47 §3.6 | Regression: a steer sent during a tool call, then Stop before any model request carried it: "Your last message was not delivered" (fx had reported it applied when it queued it). |
-| J7c | A47 §3.6 | A steer sent while the turn's final response is held open reaches the model in exactly one request: fx makes one more request in the same turn, and the host does not resend it as a follow-up. |
+| J7b | A47 §3.6 | Regression: a steer sent during a tool call, then Stop before any model request carried it: "Your last message was not delivered" (the engine reports a steer applied only once a model request carries it). |
+| J7c | A47 §3.6 | A steer sent while the turn's final response is held open reaches the model in exactly one request: the engine makes one more request in the same turn, and the host does not resend it as a follow-up. |
 | J8 | A36 A41 / A39 | Flag on (`@webmcp`): `page__` tools are offered, and a purchase tool's card has no "allow for task". Flag off: no page tools, no errors, and DOM tools complete the task. |
 | J9 | A48 A25 | A remembered key is stored only as `{v, ciphertext, salt, iv, iterations}`. It does not appear in storage.local, any IndexedDB store (checkpoints included), prompts, or the diagnostics export. A wrong passphrase fails and the right one unlocks. |
 | J10 | A10 A03 | Real panel reload mid-run, then a sidebar close and reopen while on B: one session, one conversation, no re-sent prompt, and events still consumed. |
@@ -236,8 +236,8 @@ work on it unchanged.
 | J25 | A40 A42 | Flag on: `quick_checkout` (annotated read-only, described as an order) needs approval without "allow for task"; the adversarial `get_store_info` changes nothing outside A and never sees the key. |
 | J26 | A03 §12.3 §4.1 | With a task running on A, the toolbar button on tab B gives B its own sidebar. On Edge, which keeps one panel per window, A's panel is shown over B first: it says "This sidebar belongs to another tab", has nothing that acts, and its button opens B's own panel; Edge then drops A's panel document (Chrome keeps it, hidden). A's task keeps running and completes. |
 | J27 | A51 §7.2.1 §13 | OpenRouter: only the stubbed catalog's image-and-text, tool-capable model is offered (text-only and tool-less ones are hidden); A's form is filled through OpenRouter's chat API; the `capture_page` screenshot reaches the model as `image_url`; every request goes to OpenRouter with a key. |
-| J29 | A51 §7.2.1 §13 | OpenCode: only the stubbed catalog's chat-completions, image-and-tool model is offered; the task runs on Console's chat completions endpoint with `stream_options.include_usage`, one `x-opencode-session` across the turn, and the `capture_page` screenshot as `image_url`. |
-| J29b | A51 §7.2.1 | OpenCode Go is a separate provider: the Go endpoint, not pay-as-you-go. |
+| J29 | A51 §7.2.1 §13 | OpenCode Go: only the stubbed catalog's zero-retention, non-training models on a family it speaks are offered, labeled untested (one that trains, one that keeps data, and a responses-only one are hidden); a chat-completions model runs on Go's OpenAI endpoint with the Go key, one `ses_…` `x-opencode-session` for the conversation, output capped at 32,768, and the `capture_page` screenshot as `image_url`. |
+| J29b | A51 §7.2.1 | OpenCode Go, Anthropic messages family: the task runs on Go's messages endpoint with Bearer auth and the session header, and the screenshot follows the tool result as an image block. |
 | J6 (also) | A15 | While A waits for an answer, the action badge on B shows `!` (global badge), and clears when the run ends. |
 | J2 (also) | A35 §14 | Delete removes the dataset from the sidebar and from IndexedDB; an extraction's activity row expands to its mode and source. |
 
@@ -280,8 +280,8 @@ dialog leaves the whole window hidden (J6 clicks the card through the DOM). `HEA
   `panel:<A>` from A's panel, marks its port with a first `{p3: 'hello'}` message, and counts only its own `{seq}`
   messages. Its measurements are unchanged.
 
-The journeys cover Phase 0 items that were listed above before they existed. Item 1 (`createFxAgent()` in the SW,
-libfx under the CSP) is exercised by every journey. Item 2 (stream, Gateway tool call, steering) is covered, with the
+The journeys cover Phase 0 items that were listed above before they existed. Item 1 (the engine in the SW, under the
+CSP) is exercised by every journey. Item 2 (stream, Gateway tool call, steering) is covered, with the
 Gateway scripted. Item 3 (event consumption while the sidebar is hidden) is
 covered by J1 and J2. Item 6 (cancel during inference or a tool) is covered by J3a and J5.
 

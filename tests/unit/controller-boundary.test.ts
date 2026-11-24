@@ -102,6 +102,7 @@ describe('parseCommand', () => {
     ['an oversized key', { type: 'credential_set', provider: 'gateway', key: 'k'.repeat(8_193) }],
     ['a key without a provider', { type: 'credential_set', key: 'k' }],
     ['a key for an unknown provider', { type: 'credential_set', provider: 'anthropic', key: 'k' }],
+    ['a key for the removed OpenCode Console', { type: 'credential_set', provider: 'opencode', key: 'k' }],
     ['a provider given as a prototype key', { type: 'credential_forget', provider: '__proto__' }],
     ['a model list for an unknown provider', { type: 'list_models', provider: 'openai' }],
     ['a negative dataset offset', { type: 'dataset_page', datasetId: 'd', offset: -1, limit: 10 }],
@@ -121,7 +122,7 @@ describe('parseCommand', () => {
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
   });
 
-  // Files the user attached (lib/agent/attachments.ts): bound to the model's image types and libfx's limits.
+  // Files the user attached (lib/agent/attachments.ts): bound to the model's image types and our attachment limits.
   describe('attachments', () => {
     const textFile = { kind: 'text', name: 'notes.txt', mimeType: 'text/plain', data: 'eggs and milk' };
     const imageFile = { kind: 'image', name: 'shot.png', mimeType: 'image/png', data: 'iVBORw0KGgo=' };

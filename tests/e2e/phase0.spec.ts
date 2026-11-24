@@ -7,7 +7,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ConsoleMessage, Page, WebError } from '@playwright/test';
-import { dynamicCodeIn } from './dynamic-code';
+import { dynamicCodeIn, ZOD_JIT_PROBE } from './dynamic-code';
 import { activeTabId, Cdp, expect, fixtureUrl, launchExtension, openSidebarPage, openSidePanel, openTab, record, test, WEBMCP_FEATURES, type ExtensionBrowser } from './harness';
 
 declare const chrome: typeof import('wxt/browser').browser;
@@ -97,31 +97,6 @@ test('environment: Chromium ≥ 142 with the extension service worker', async ({
   // No global panel (spec §12.3): the panel exists only through the per-tab setOptions on the action click.
   expect(manifest.side_panel).toBeUndefined();
   expect(manifest.permissions).toContain('debugger');
-});
-
-// Phase 0 item 1 / A27: fx needs JSPI, and its packaged WASM must compile under the MV3 CSP.
-test('P1 fx WASM + JSPI load in the MV3 service worker (A27)', async ({ ext }) => {
-  const r = await ext.sw.evaluate(async () => {
-    const wa = WebAssembly as unknown as Record<string, unknown>;
-    const jspi = typeof wa.Suspending === 'function' && typeof wa.promising === 'function';
-    // fx-core.wasm is added by a build hook, so WXT's typed public paths don't list it.
-    const res = await fetch((chrome.runtime.getURL as (path: string) => string)('/fx-core.wasm'));
-    const bytes = await res.arrayBuffer();
-    const base = { jspi, status: res.status, contentType: res.headers.get('content-type'), bytes: bytes.byteLength };
-    try {
-      const mod = await WebAssembly.compile(bytes);
-      return { ...base, imports: WebAssembly.Module.imports(mod).length, error: null };
-    } catch (e) {
-      return { ...base, imports: 0, error: String(e) };
-    }
-  });
-  record('P1.fxWasm', r);
-  expect(r.jspi).toBe(true);
-  expect(r.status).toBe(200);
-  expect(r.error).toBeNull();
-  expect(r.imports).toBeGreaterThan(0);
-  // ponytail: createFxAgent() itself is exercised once lib/engine/fx.ts is wired into the e2e build
-  // (fxEngine.checkSupport); a module service worker cannot dynamic-import libfx from sw.evaluate.
 });
 
 /** Service-worker probe state for P3: the panel's port and the lifecycle signals a coordinator would see (spec §4.1). */
@@ -954,15 +929,15 @@ function cfworkerUnderCsp(): string {
 }
 
 // Phase 0 item 12 / A27, spec §12.2: no unsafe-eval; dependencies must work without it. Covered: the CSP itself,
-// enforcement in the SW and an extension page, the bundled JS, and the JSON Schema validator at runtime.
-// Not yet: libfx's JS at runtime (see the TODO below).
+// enforcement in the SW and an extension page, the bundled JS, and the JSON Schema validator at runtime. The AI SDK
+// engine's JS runs under this CSP in every journey.
 test('P12 extension CSP forbids unsafe-eval; the bundle and @cfworker/json-schema run without it (A27)', async ({ ext }) => {
   const manifest = await ext.sw.evaluate(() => chrome.runtime.getManifest());
   const csp = (manifest.content_security_policy as { extension_pages?: string } | undefined)?.extension_pages ?? '';
   const scriptSrc = csp.split(';').map((d) => d.trim().split(/\s+/)).find((d) => d[0] === 'script-src') ?? [];
   record('P12.csp', csp);
   expect(scriptSrc).not.toContain("'unsafe-eval'");
-  expect(scriptSrc).toContain("'wasm-unsafe-eval'"); // fx WASM (spec §12.2)
+  expect(scriptSrc).not.toContain("'wasm-unsafe-eval'"); // nothing ships WebAssembly (spec §12.2)
 
   // Enforcement, observed from a timer callback: DevTools-initiated evaluation itself may relax eval.
   const swEval = await ext.sw.evaluate(
@@ -997,14 +972,11 @@ test('P12 extension CSP forbids unsafe-eval; the bundle and @cfworker/json-schem
     expect(panelValidator).toEqual(swValidator);
     expect(errors).toEqual([]);
     // Indicator scan of the build and of the runtime dependencies no entrypoint bundles yet.
-    const scanned = [ext.extPath, join(NODE_MODULES, '@cfworker/json-schema/dist/esm'), join(NODE_MODULES, 'libfx')];
+    const scanned = [ext.extPath, join(NODE_MODULES, '@cfworker/json-schema/dist/esm')];
     record('P12.dynamicCodeScan', scanned.map((dir) => dir.replace(NODE_MODULES, 'node_modules/')));
-    // libfx 0.0.16's durable-workflow adapters (libfx/durable-*, for server runtimes) do use new Function. Nothing here
-    // imports them, and the build scan above covers the libfx code that ships (libfx/wasm), so they are not counted.
-    const unused = (file: string) => file.includes(join('libfx', 'durable', ''));
-    for (const dir of scanned) expect(dynamicCodeIn(dir).filter((f) => !unused(f)), `string-to-code indicator in ${dir}; confirm by hand`).toEqual([]);
-    // TODO(integration): libfx's JS (createFxAgent) has not run under this CSP yet: only its WASM compiles (P1).
-    // Run fxEngine.checkSupport() and validateArgs() through the e2e test seam once they are bundled.
+    // zod (the AI SDK's validator) probes `Function('')` once to choose a JIT validator. lib/engine/ai-sdk.ts sets it
+    // jitless before any use, so the probe never runs; that exact guarded probe is the one hit allowed.
+    for (const dir of scanned) expect(dynamicCodeIn(dir, ZOD_JIT_PROBE), `string-to-code indicator in ${dir}; confirm by hand`).toEqual([]);
   } finally {
     ext.context.off('console', onConsole);
     ext.context.off('weberror', onError);

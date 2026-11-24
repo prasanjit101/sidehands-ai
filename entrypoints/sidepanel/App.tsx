@@ -2,7 +2,7 @@
 // never owns the agent loop. The tab comes only from ?tabId= (main.tsx), never the active tab.
 
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { CURATED_MODELS, isOpencode, isValidModelId, modelOption, PROVIDERS, providerOf } from '../../lib/agent/models';
+import { CURATED_MODELS, isValidModelId, modelOption, PROVIDERS, providerOf } from '../../lib/agent/models';
 import { acceptsMessage, canResume, isActive } from '../../lib/session/state';
 import { LIMITS } from '../../lib/shared/limits';
 import type { PanelState } from '../../lib/shared/protocol';
@@ -160,7 +160,7 @@ function Sidebar({ client, tabId }: { client: PanelClient; tabId: number }) {
   // A session's provider is its model's; otherwise the user's pick, else the preferred model's.
   const provider = sessionModel ? providerOf(sessionModel) : (providerChoice ?? providerOf(preferred));
   const ofProvider = models.filter((m) => m.provider === provider);
-  // What is shown is what is sent: OpenRouter and OpenCode accept only an offered model (a remembered one may be gone);
+  // What is shown is what is sent: OpenRouter and OpenCode Go accept only an offered model (a remembered one may be gone);
   // the Gateway also takes a custom ID.
   const offered = provider === 'gateway' || ofProvider.some((m) => m.id === preferred);
   const modelId = providerOf(preferred) === provider && offered ? preferred : (ofProvider[0]?.id ?? '');
@@ -668,12 +668,12 @@ function ModelPicker(props: {
   const [customMode, setCustomMode] = useState(false);
   const { run, busy, error } = useCommand(props.send);
   const list = useCommand(props.send);
-  // OpenRouter's and OpenCode's lists are fetched on demand (by the worker, from that provider).
-  const needList = (provider === 'openrouter' || isOpencode(provider)) && models.length === 0;
+  // OpenRouter's and OpenCode Go's lists are fetched on demand (by the worker, from that provider).
+  const needList = provider !== 'gateway' && models.length === 0;
   useEffect(() => {
     if (needList) void list.run({ type: 'list_models', provider });
   }, [needList, provider]);
-  // Only the Gateway takes custom IDs; the others offer only the supported (multimodal, tool-capable) models.
+  // Only the Gateway takes custom IDs; the others offer only the models their lists support (spec §7.2).
   // An empty or non-curated Gateway value is custom, so the select never shows a curated model it isn't using
   // (customMode survives typing a curated ID; it is lost on remount, value isn't).
   const custom = provider === 'gateway' && (customMode || !models.some((m) => m.id === value));

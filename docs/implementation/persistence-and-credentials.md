@@ -144,9 +144,10 @@ has not shipped. Any change from here on must bump the version and migrate in `o
 
 One vault per model provider, `keyVault(provider)` (spec §13.1, [providers.md](providers.md)); `vault` is
 `keyVault('gateway')`. The names below are the Gateway's, kept from before other providers existed, so existing keys
-keep working. The other providers' are the same with `openrouter`/`opencode`/`opencode-go` in place of `gateway`
-(`openrouterKey`, `opencodeKeyPasskey`, …). Each has its own session copy and passkey blob; the mutation queue is
-shared.
+keep working. The other providers' are the same with `openrouter`/`opencode-go` in place of `gateway`
+(`openrouterKey`, `opencode-goKeyPasskey`, …). Each has its own session copy and passkey blob; the mutation queue is
+shared. The removed OpenCode Console provider's entries (`opencodeKey`, `opencodeKeyPasskey`) are deleted when the
+worker starts.
 
 | Location | Key | Content |
 | --- | --- | --- |

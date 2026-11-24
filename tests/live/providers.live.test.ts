@@ -1,34 +1,20 @@
-// Live check of the OpenRouter and OpenCode routes (spec §7.2.1, A51): the real libfx core, our translation, and the
-// real provider API. Opt-in and never part of `pnpm test`: run `pnpm test:live` with OPENROUTER_API_KEY and/or
-// OPENCODE_API_KEY exported (and optionally OPENROUTER_MODEL, OPENCODE_MODEL, and OPENCODE_GO=1 for the Go endpoint).
-// Each run makes a few small, paid requests. Keys stay in this process: they are sent only as the Authorization header
-// to their own provider.
-import { readFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CHAT_URLS, OPENCODE_MODELS_URL, opencodeModels, OPENROUTER_MODELS_URL, openRouterModels, PROVIDERS } from '../../lib/agent/models';
-import { fxEngine } from '../../lib/engine/fx';
+// Live check of OpenRouter and OpenCode Go (spec §7.2.1, A51): the AI SDK engine against the real provider API. Opt-in
+// and never part of `pnpm test`: run `pnpm test:live` with OPENROUTER_API_KEY and/or OPENCODE_GO_API_KEY exported (and
+// optionally OPENROUTER_MODEL, OPENCODE_GO_MODEL). Each run makes a few small, paid requests. Keys stay in this process:
+// they are sent only to their own provider.
+import { describe, expect, it } from 'vitest';
+import { OPENCODE_GO_MODELS_URL, opencodeGoModels, OPENROUTER_MODELS_URL, openRouterModels, PROVIDERS } from '../../lib/agent/models';
+import { aiSdkEngine } from '../../lib/engine/ai-sdk';
 import { createGatewayFetch } from '../../lib/engine/gateway-fetch';
-import { createRouteFetch } from '../../lib/engine/route-fetch';
 import type { EngineEvent, HostToolSpec } from '../../lib/engine/types';
-import type { ToolOutcome } from '../../lib/shared/types';
+import type { GoFamily, ToolOutcome } from '../../lib/shared/types';
 
-const wasm = await readFile(resolve('node_modules/libfx/fx-core.wasm'));
 const realFetch = globalThis.fetch;
 // A 64x64 PNG: top half red, bottom half blue.
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAe0lEQVR4nO3RsQnAAAzEQO+/dDJEiuOJwL3+8D130+cXBBg/vyDA+PkFAcbPLwgwfn5BgPHzCwKMn18QYPz8ggDj5xcEGD+/IMD4+QVfAXpAP9D5ADofQOcD6HwAnQ+g8wF0PoDOB9D5ADofQOcD6HwAnQ+g8wF0/veAF7js8OKpNfm9AAAAAElFTkSuQmCC';
 
-afterEach(() => vi.unstubAllGlobals());
 
-/** The real network, except the packaged WASM, which the fake extension URL can't reach. */
-function network() {
-  vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) =>
-    String(input instanceof Request ? input.url : input).endsWith('/fx-core.wasm') ? Promise.resolve(new Response(wasm)) : realFetch(input, init),
-  );
-}
-
-async function run(provider: 'openrouter' | 'opencode' | 'opencode-go', key: string, model: string) {
-  network();
+async function run(provider: 'openrouter' | 'opencode-go', key: string, model: string, api?: GoFamily) {
   const calls: string[] = [];
   const tools: HostToolSpec[] = [
     {
@@ -44,16 +30,14 @@ async function run(provider: 'openrouter' | 'opencode' | 'opencode-go', key: str
       execute: async () => (calls.push('capture_page'), { status: 'success', summary: 'Captured.', images: [{ mimeType: 'image/png', data: PNG }] } as ToolOutcome),
     },
   ];
-  const conversation = await fxEngine.createConversation({
-    modelId: `${provider}:${model}`,
+  const conversation = await aiSdkEngine.createConversation({
+    route: { provider, model, api, maxOutputTokens: 4_096 },
     apiKey: key,
     instructions: 'You are a test agent. Use the tools when asked. Answer in one short sentence.',
     tools,
+    imageInput: true,
     providerLabel: PROVIDERS[provider].label,
-    fetch: createRouteFetch(
-      { label: PROVIDERS[provider].label, chatUrl: CHAT_URLS[provider], model, catalogId: `${provider}:${model}`, maxOutput: 4_096, dialect: provider === 'openrouter' ? 'openrouter' : 'opencode' },
-      createGatewayFetch({ origin: PROVIDERS[provider].origin }),
-    ),
+    fetch: createGatewayFetch({ origin: PROVIDERS[provider].origin }),
   });
   try {
     const turn = conversation.startTurn(
@@ -76,17 +60,17 @@ async function defaultOpenRouterModel(): Promise<string> {
   return ids.find((id) => /gemini.*flash/i.test(id) && !id.endsWith(':free')) ?? ids[0]!;
 }
 
-/** A supported OpenCode model from Console's live catalog: the first one listed, unless OPENCODE_MODEL says otherwise. */
-async function defaultOpencodeModel(provider: 'opencode' | 'opencode-go'): Promise<string> {
-  const response = await realFetch(OPENCODE_MODELS_URL);
-  const models = opencodeModels(await response.json(), provider);
-  return process.env.OPENCODE_MODEL ?? models[0]!.id.slice(`${provider}:`.length);
+/** An image-capable OpenCode Go model from the live catalog: OPENCODE_GO_MODEL if set, else the first listed. */
+async function defaultGoModel(): Promise<{ model: string; api?: GoFamily }> {
+  const response = await realFetch(OPENCODE_GO_MODELS_URL);
+  const models = opencodeGoModels(await response.json()).filter((m) => m.image);
+  const id = process.env.OPENCODE_GO_MODEL ? `opencode-go:${process.env.OPENCODE_GO_MODEL}` : models[0]!.id;
+  return { model: id.slice('opencode-go:'.length), api: models.find((m) => m.id === id)?.api };
 }
 
 describe('live providers', () => {
   const or = process.env.OPENROUTER_API_KEY;
-  const oc = process.env.OPENCODE_API_KEY;
-  const ocProvider = process.env.OPENCODE_GO ? ('opencode-go' as const) : ('opencode' as const);
+  const go = process.env.OPENCODE_GO_API_KEY;
 
   it.skipIf(!or)('OpenRouter: a tool call round trip and a screenshot the model can see', async () => {
     const model = process.env.OPENROUTER_MODEL ?? (await defaultOpenRouterModel());
@@ -98,11 +82,11 @@ describe('live providers', () => {
     expect(r.text).toMatch(/red|blue/i);
   }, 180_000);
 
-  it.skipIf(!oc)('OpenCode: a tool call round trip and a screenshot the model can see', async () => {
-    const model = await defaultOpencodeModel(ocProvider);
-    console.log(`[live] OpenCode (${ocProvider}) model:`, model);
-    const r = await run(ocProvider, oc!, model);
-    console.log('[live] OpenCode:', JSON.stringify({ calls: r.calls, stop: r.result.stopReason, usage: r.result.usage, text: r.text.slice(-300) }));
+  it.skipIf(!go)('OpenCode Go: a tool call round trip and a screenshot the model can see', async () => {
+    const { model, api } = await defaultGoModel();
+    console.log(`[live] OpenCode Go model: ${model} (${api})`);
+    const r = await run('opencode-go', go!, model, api);
+    console.log('[live] OpenCode Go:', JSON.stringify({ calls: r.calls, stop: r.result.stopReason, usage: r.result.usage, text: r.text.slice(-300) }));
     expect(r.calls).toEqual(expect.arrayContaining(['get_secret_word', 'capture_page']));
     expect(r.text).toMatch(/pelican/i);
     expect(r.text).toMatch(/red|blue/i);

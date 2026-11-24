@@ -71,7 +71,7 @@ export function PrivacyNote() {
   return (
     <p className="muted">
       What the agent sees on this tab and the task details you give are sent to the model provider you choose (Vercel AI
-      Gateway, OpenRouter, or OpenCode) and, through it, to the model's maker.
+      Gateway, OpenRouter, or OpenCode Go) and, through it, to the model's maker.
     </p>
   );
 }

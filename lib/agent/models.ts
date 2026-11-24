@@ -1,57 +1,42 @@
 // Model providers, curated models, and model-ID validation (spec §2, §7.2).
 //
 // A model ID names its provider: Gateway IDs are plain "provider/model"; OpenRouter IDs are "openrouter:<id>", and
-// OpenCode Console IDs are "opencode:<id>" (pay-as-you-go) or "opencode-go:<id>". The ID is fixed per session, so a
-// session's provider is too.
+// OpenCode Go IDs are "opencode-go:<id>". The ID is fixed per session, so a session's provider is too.
 
 import { GATEWAY_ORIGIN } from '../shared/limits';
-import type { ModelOption, ProviderId } from '../shared/types';
-
-/** OpenCode Console's origin: inference for both plans, and the public model catalog. */
-const OPENCODE_ORIGIN = 'https://opencode.ai';
+import type { GoFamily, ModelOption, ProviderId } from '../shared/types';
 
 export const PROVIDERS: Record<ProviderId, { label: string; short: string; keyLabel: string; keyHint: string; origin: string }> = {
   gateway: { label: 'Vercel AI Gateway', short: 'Gateway', keyLabel: 'Gateway API key', keyHint: 'From the AI Gateway section of your Vercel dashboard.', origin: GATEWAY_ORIGIN },
   openrouter: { label: 'OpenRouter', short: 'OpenRouter', keyLabel: 'OpenRouter API key', keyHint: 'From openrouter.ai → Settings → Keys (starts with sk-or-).', origin: 'https://openrouter.ai' },
-  opencode: {
-    label: 'OpenCode Console',
-    short: 'OpenCode',
-    keyLabel: 'OpenCode Console API key',
-    keyHint: 'From opencode.ai/console → Account → Personal API keys (starts with oc_sk_). Requests are charged to your workspace credits.',
-    origin: OPENCODE_ORIGIN,
-  },
   'opencode-go': {
     label: 'OpenCode Go',
     short: 'OpenCode Go',
     keyLabel: 'OpenCode Go API key',
     keyHint: 'A Console API key from a workspace subscribed to Go, Go Plus, or Go Teams (starts with oc_sk_).',
-    origin: OPENCODE_ORIGIN,
+    origin: 'https://opencode.ai',
   },
 };
 
-/** OpenAI-compatible chat completions endpoint per non-Gateway provider. */
-export const CHAT_URLS: Record<Exclude<ProviderId, 'gateway'>, string> = {
-  openrouter: 'https://openrouter.ai/api/v1/chat/completions',
-  // OpenCode Console serves every paid text model from any of its API families, but only these speak chat completions
-  // natively; the others are translated by Console, which this extension does not rely on (see opencodeModels).
-  opencode: `${OPENCODE_ORIGIN}/inference/openai/v1/chat/completions`,
-  'opencode-go': `${OPENCODE_ORIGIN}/inference/go/openai/v1/chat/completions`,
-};
-
 export const OPENROUTER_MODELS_URL = 'https://openrouter.ai/api/v1/models';
-export const OPENCODE_MODELS_URL = `${OPENCODE_ORIGIN}/inference/v1/models`;
+/** Public (no key): the Gateway's model list, for suggestions only. */
+export const GATEWAY_MODELS_URL = `${GATEWAY_ORIGIN}/v1/models`;
 
-/** Both OpenCode Console plans share one catalog, one dialect, and one origin. */
-export const isOpencode = (p: ProviderId): p is 'opencode' | 'opencode-go' => p === 'opencode' || p === 'opencode-go';
+/** IDs of the language models in a Gateway /v1/models response; anything malformed is dropped. */
+export function gatewayModelIds(response: unknown): string[] {
+  const data = (response as { data?: unknown } | null)?.data;
+  if (!Array.isArray(data)) return [];
+  return data.flatMap((m: { id?: unknown; type?: unknown } | null) => (typeof m?.id === 'string' && (m.type === undefined || m.type === 'language') ? [m.id] : []));
+}
+/** Public (no key): OpenCode Go's model catalog. */
+export const OPENCODE_GO_MODELS_URL = 'https://opencode.ai/inference/go/v1/models';
 
 /**
- * Tool-capable language models present in https://ai-gateway.vercel.sh/v1/models and the
- * /coding-agent/v1/models catalog fx uses, checked 2026-10-12. `tested: true` marks the set we
- * commit to the browser-tool acceptance suite (spec §16); drop any model that fails it.
+ * Tool-capable language models present in https://ai-gateway.vercel.sh/v1/models, checked 2026-10-12. `tested: true`
+ * marks the set we commit to the browser-tool acceptance suite (spec §16); drop any model that fails it.
  *
- * `image` is our own data (spec §7.2): true only when the catalog tags the model with both `vision`
- * and `file-input`. libfx 0.0.13 withholds tool-result images from models lacking either tag
- * (verified against fx-core.wasm), so a `vision`-only model is text-only for capture_page.
+ * `image` is our own data (spec §7.2): whether the model reads images. Only then does the engine send it screenshots,
+ * and only then may the user attach images.
  */
 export const CURATED_MODELS: ModelOption[] = [
   { id: 'anthropic/claude-sonnet-5.5', label: 'Claude Sonnet 5.5', image: true, tested: true, provider: 'gateway' },
@@ -62,18 +47,17 @@ export const CURATED_MODELS: ModelOption[] = [
 ];
 
 const MAX_MODEL_ID_LENGTH = 160;
-// The ID reaches fx as an environment entry and a request header, so whitespace, "=", NUL, and control characters
-// are rejected outright.
+// The ID reaches the provider in request headers and bodies, so whitespace, "=", NUL, and control characters are
+// rejected outright.
 const GATEWAY_ID = /^[a-z0-9][a-z0-9_-]*\/[a-z0-9][a-z0-9._-]*$/i;
 // OpenRouter IDs are "vendor/model", optionally with a ":variant" such as ":free".
 const OPENROUTER_ID = /^openrouter:[a-z0-9][a-z0-9_.-]*\/[a-z0-9][a-z0-9._-]*(:[a-z0-9._-]+)?$/i;
-// OpenCode Console IDs have no vendor prefix ("kimi-k3", "glm-5.3-flash").
-const OPENCODE_ID = /^opencode(-go)?:[a-z0-9][a-z0-9._-]*$/i;
+// OpenCode Go IDs have no vendor prefix ("kimi-k3", "glm-5.3-flash").
+const OPENCODE_GO_ID = /^opencode-go:[a-z0-9][a-z0-9._-]*$/i;
 
 export function providerOf(id: string): ProviderId {
   if (id.startsWith('openrouter:')) return 'openrouter';
   if (id.startsWith('opencode-go:')) return 'opencode-go';
-  if (id.startsWith('opencode:')) return 'opencode';
   return 'gateway';
 }
 
@@ -86,7 +70,7 @@ export function providerModelId(id: string): string {
 /** Well-formed for its provider. Availability (an image-capable, tool-capable model) is checked separately. */
 export function isValidModelId(id: string): boolean {
   if (typeof id !== 'string' || id.length > MAX_MODEL_ID_LENGTH) return false;
-  return { gateway: GATEWAY_ID, openrouter: OPENROUTER_ID, opencode: OPENCODE_ID, 'opencode-go': OPENCODE_ID }[providerOf(id)].test(id);
+  return { gateway: GATEWAY_ID, openrouter: OPENROUTER_ID, 'opencode-go': OPENCODE_GO_ID }[providerOf(id)].test(id);
 }
 
 /** Curated entry (copied), a known listed entry, or an untested, text-only entry for a custom Gateway ID. */
@@ -107,7 +91,7 @@ interface OpenRouterModel {
 const has = (list: unknown, v: string) => Array.isArray(list) && list.includes(v);
 
 /**
- * OpenRouter reserves credit for max_tokens, which fx sends from the catalog's max_tokens: a model's full maximum (often
+ * OpenRouter reserves credit for max_tokens, which the engine sends from maxOutput: a model's full maximum (often
  * 64k–128k) would get a small balance a 402. A browser step needs far less.
  */
 const OPENROUTER_MAX_OUTPUT = 16_384;
@@ -133,59 +117,69 @@ export function openRouterModels(response: unknown): ModelOption[] {
   return out.sort((x, y) => x.label.localeCompare(y.label));
 }
 
-interface OpenCodeModel {
+interface GoModel {
   id?: unknown;
   name?: unknown;
+  type?: unknown;
   modalities?: { input?: unknown; output?: unknown };
   capabilities?: { tools?: { supported?: unknown } };
   limit?: { context?: unknown; output?: unknown };
   api?: unknown;
+  recommended_api?: unknown;
   cost?: { text?: { output?: { price?: unknown } } };
+  go?: { training?: unknown; zdr?: unknown };
 }
 
-/**
- * OpenCode's models are served by whichever API family the model speaks; Console translates for the others. Only the
- * chat completions natives are offered here, because that is the only family this extension sends (docs:
- * opencode.ai/docs/console/api/inference). A browser step needs far less output than most of these allow, and the
- * plan's limits are per request: cap it like OpenRouter's.
- */
-const OPENCODE_MAX_OUTPUT = 32_768;
-const isImage = (list: unknown) => Array.isArray(list) && list.some((m) => typeof m === 'string' && m.startsWith('image/'));
+/** A browser step needs far less output than most Go models allow, and the plan's limits are per request. */
+const GO_MAX_OUTPUT = 32_768;
+/** The API families lib/engine/providers.ts serves Go models on, in order of preference. */
+const GO_FAMILIES: readonly GoFamily[] = ['chat-completions', 'messages'];
+// Image input means JPEG, which page screenshots are (lib/cdp/actions.ts); a bare `image` (as some entries list it) means
+// any type.
+const isImage = (list: unknown) => Array.isArray(list) && list.some((m) => m === 'image' || m === 'image/jpeg');
 
 /**
- * OpenCode Go's shortlist (spec §7.2.1): the five most capable models of Console's Go catalog, in the picker's
- * alphabetical order. Curated here, so they are offered as tested — the picker adds no untested label — while
- * Console's own catalog entry still supplies each name and limits. DeepSeek V4.1 Flash stays for its cheap, high
- * allowance coding. Pay-as-you-go offers the whole catalog.
+ * The OpenCode Go models this extension offers (spec §7.2.1): chat models that return text and call tools, are paid (Go
+ * answers other clients with 403 for free ones), keep no data (`go.zdr`), don't train on inputs (`go.training`), and
+ * speak an API family the engine serves. The catalog's `base_url` is never used. None is tested yet, so each carries the
+ * untested label; a model without image input is kept and labeled text only.
  */
-export const OPENCODE_GO_MODELS: readonly string[] = ['deepseek-v4.1-flash', 'kimi-k3', 'kimi-k3.1-pro', 'mimo-v2.6-pro', 'step-5-preview'];
-
-/**
- * The Console models this extension supports for `provider`: text and image in, text out, tool calling, and chat
- * completions native. Free-tier models are dropped: Console answers other clients with 403 for them (Go included).
- */
-export function opencodeModels(response: unknown, provider: 'opencode' | 'opencode-go'): ModelOption[] {
-  const data = (response as { data?: unknown } | null)?.data;
+export function opencodeGoModels(catalog: unknown): ModelOption[] {
+  const data = (catalog as { data?: unknown } | null)?.data;
   if (!Array.isArray(data)) return [];
   const out: ModelOption[] = [];
-  for (const m of data as OpenCodeModel[]) {
-    if (typeof m?.id !== 'string' || !OPENCODE_ID.test(`${provider}:${m.id}`)) continue;
-    if (provider === 'opencode-go' && !OPENCODE_GO_MODELS.includes(m.id)) continue;
-    const a = m.modalities;
-    if (!has(a?.input, 'text') || !isImage(a?.input) || !has(a?.output, 'text')) continue;
-    if (m.capabilities?.tools?.supported !== true) continue;
-    if (typeof m.api !== 'object' || m.api === null || !('chat-completions' in m.api)) continue;
-    if (m.cost?.text?.output?.price === 0) continue;
+  const seen = new Set<string>();
+  for (const m of data as GoModel[]) {
+    if (typeof m?.id !== 'string') continue;
+    const id = `opencode-go:${m.id}`;
+    if (seen.has(id) || !isValidModelId(id) || m.type !== 'chat' || !has(m.modalities?.output, 'text')) continue;
+    // Paid only: Go answers other clients with 403 for free models, and an unknown price may be free.
+    const price = m.cost?.text?.output?.price;
+    if (m.capabilities?.tools?.supported !== true || typeof price !== 'number' || !(price > 0)) continue;
+    if (m.go?.training !== false || m.go?.zdr !== true) continue;
+    const api = goFamily(m);
+    if (!api) continue;
+    seen.add(id);
+    const image = isImage(m.modalities?.input);
     const name = typeof m.name === 'string' && m.name.trim() ? m.name.trim().slice(0, 100) : m.id;
     out.push({
-      id: `${provider}:${m.id}`,
-      label: name,
-      image: true,
-      tested: provider === 'opencode-go', // the Go shortlist is ours, so it carries no untested label
-      provider,
+      id,
+      label: image ? name : `${name} (text only)`,
+      image,
+      tested: false,
+      provider: 'opencode-go',
+      api,
       contextWindow: positive(m.limit?.context),
-      maxOutput: Math.min(positive(m.limit?.output) ?? OPENCODE_MAX_OUTPUT, OPENCODE_MAX_OUTPUT),
+      maxOutput: Math.min(positive(m.limit?.output) ?? GO_MAX_OUTPUT, GO_MAX_OUTPUT),
     });
   }
   return out.sort((x, y) => x.label.localeCompare(y.label));
+}
+
+/** The recommended family when the engine serves it and the model offers it; else the first served one it offers. */
+function goFamily(m: GoModel): GoFamily | undefined {
+  const api = m.api;
+  if (typeof api !== 'object' || api === null) return undefined;
+  const offered = GO_FAMILIES.filter((f) => f in api);
+  return offered.find((f) => f === m.recommended_api) ?? offered[0];
 }

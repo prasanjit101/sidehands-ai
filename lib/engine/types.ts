@@ -1,6 +1,6 @@
 // Engine-neutral adapter (spec §6.3). Nothing outside lib/engine/ may import an engine package.
 
-import type { ToolOutcome } from '../shared/types';
+import type { GoFamily, ProviderId, ToolOutcome } from '../shared/types';
 
 export type JsonSchema = Record<string, unknown>;
 
@@ -9,9 +9,7 @@ export type EnginePromptBlock = { type: 'text'; text: string } | { type: 'image'
 export type EnginePrompt = string | EnginePromptBlock[];
 
 export interface EngineCapabilities {
-  /** fx: yes. AI SDK: host must persist messages instead. */
   checkpoint: boolean;
-  /** fx: turn.steer(). AI SDK: queue until the turn settles. */
   steer: boolean;
   /** Per engine; the model's own image support is tracked in lib/agent/models.ts. */
   imageToolResults: boolean;
@@ -68,13 +66,24 @@ export interface EngineDiagnostic {
   data?: Record<string, unknown>;
 }
 
+/** Which provider API serves the session's model (lib/engine/providers.ts). */
+export interface ModelRoute {
+  provider: ProviderId;
+  /** The provider's own model ID (no "openrouter:" / "opencode-go:" prefix). */
+  model: string;
+  /** OpenCode Go: the API family the model speaks. */
+  api?: GoFamily;
+  maxOutputTokens?: number;
+}
+
 export interface CreateConversationConfig {
-  modelId: string;
+  route: ModelRoute;
   apiKey: string;
   instructions: string;
   tools: HostToolSpec[];
-  checkpoint?: Uint8Array;
-  /** Destination-restricted transport (lib/engine/gateway-fetch.ts), routed for non-Gateway providers (route-fetch.ts). */
+  /** Whether the model reads images; tool screenshots are withheld otherwise (spec §7.2). */
+  imageInput: boolean;
+  /** Destination-restricted transport for the route's provider (lib/engine/gateway-fetch.ts). */
   fetch: typeof fetch;
   /** Names the provider in transport errors; default "AI Gateway". */
   providerLabel?: string;
@@ -82,12 +91,8 @@ export interface CreateConversationConfig {
 }
 
 export interface AgentEngine {
-  readonly id: 'fx' | 'ai-sdk';
+  readonly id: 'ai-sdk';
   readonly version: string;
   readonly capabilities: EngineCapabilities;
-  /** Throws a user-presentable Error when the runtime is unsupported (e.g. no JSPI). */
-  checkSupport(): Promise<void>;
   createConversation(config: CreateConversationConfig): Promise<EngineConversation>;
-  /** Gateway model IDs for suggestions (no capability data). */
-  listModels(apiKey: string, fetchFn: typeof fetch): Promise<string[]>;
 }

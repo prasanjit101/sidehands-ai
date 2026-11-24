@@ -18,9 +18,9 @@ const IMAGE_TYPES: Record<string, ImageMime> = {
 };
 
 /**
- * The type the bytes themselves are (the same four signatures libfx checks). The browser's `type` comes from the file
- * extension, so a JPEG named .png or an HTML error page saved as .png would otherwise reach libfx as a mismatched image
- * and fail the whole turn; here it is corrected, or refused before the command is sent.
+ * The type the bytes themselves are (the four signatures the worker checks). The browser's `type` comes from the file
+ * extension, so a JPEG named .png or an HTML error page saved as .png would otherwise reach the model as a mismatched
+ * image and fail the whole turn; here it is corrected, or refused before the command is sent.
  */
 
 /** Text files by extension: JSON, YAML and friends are not `text/*`, and a browser may leave `type` empty. */

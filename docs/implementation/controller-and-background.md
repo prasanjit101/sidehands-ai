@@ -71,7 +71,7 @@ driver's `popup` signal instead.
   with no echoed id. An invalid command gets a reply to its id.
 - `start` and `message` take an optional `attachments` array (spec §7.7). `attachmentsInput()` validates the whole list
   or refuses the command: at most `attachmentFilesMax` files, a name up to `attachmentNameMax`, canonical base64 for an
-  image (pad bits included, as libfx requires), the bytes matching the declared image type, and the per-file and total
+  image (pad bits included), the bytes matching the declared image type, and the per-file and total
   byte/character limits. An image's optional `thumb` (the card preview the sidebar drew) is kept only when it is a
   `data:image/(jpeg|png|webp|gif);base64,` URL within `attachmentThumbChars`; anything else in that field is dropped, not
   a reason to refuse a message the user can see is fine. It never reaches the prompt. `imagesAllowed()` refuses an image
@@ -145,19 +145,17 @@ interruption) passes `'resume'` ("Resumed task", "interrupted"). `setupRun()` ta
 ### Steering
 
 `message()` while `running` calls `turn.steer()`. The user row (`steering: true`) is written once the turn accepts it.
-The text goes into `run.steered` just before the call, which queues it in fx synchronously.
+The text goes into `run.steered` just before the call.
 
-Delivery is tracked by model requests, not by `steering_applied`. fx emits that event the moment it queues the steer
-(engine.md "Steering timing"), and it drops whatever is still queued when the turn ends or is cancelled. fx takes its
-queue while building each model request (J7: the steer is in the next request), so the conversation's transport
-(`gatewayFetch()`) empties `run.steered` whenever a model request (a non-GET) starts. The controller ignores
-`steering_applied`: every steer comes from `message()`, which shows it, or from `steerInternal()` (host notes, never
-shown).
+The engine queues the steer and moves it into the conversation before its next model request, then emits
+`steering_applied` ([engine.md](engine.md#steering)). That event means delivered, so on it the controller removes the
+text from `run.steered`. It adds no row for it: every steer comes from `message()`, which shows it, or from
+`steerInternal()` (host notes, never shown).
 
-What is left in `run.steered` was never sent to the model. It moves to `queued` when the turn ends normally (a
+What is left in `run.steered` was never delivered to the model. It moves to `queued` when the turn ends normally (a
 follow-up delivers it), and is counted in "not delivered" when the run ends by Stop, failure, or interruption (spec
-§3.6, §7.4). When a steer arrives during the response that ends the turn, fx makes one more request in the same turn
-that carries it (J7c). That request empties `run.steered`, so no follow-up repeats it. If the turn just settled and
+§3.6, §7.4). When a steer arrives during the response that ends the turn, the engine makes one more request in the
+same turn that carries it (J7c), and its `steering_applied` takes it out of `run.steered`, so no follow-up repeats it. If the turn just settled and
 the run went idle, the message becomes a follow-up. If there is no turn yet, it is queued (above). If `steer()` refuses
 the text after the turn's end already moved it to `queued`, only its row is written, and the follow-up delivers it once.
 
@@ -364,7 +362,6 @@ a dataset with more than 500 columns is refused (JSON keeps every field) instead
 | A second popup opening while the first popup card is pending joins it (one card, first URL) | Key popup cards by the signal's URL and window name |
 | A popup a site may open without a user gesture (popups allowed for the site) is not signalled: Chrome reports blocked ones the same way | Correlate `tabs.onCreated` within a short window after a non-gesture `Page.windowOpen` |
 | A finish or answered recovery card further back than `RECOVERY_SCAN` activity entries is not seen, so older open actions stay "unfinished" (the safe side) | Persist the last settle time on the session |
-| Steering delivery is judged by the start of a model request, not its body. A steer queued after fx built a request but before sending it (while fx waits to retry one, or as it writes a turn's prompt) counts as carried, and is lost if the turn then ends without another request | An engine signal for "steering taken", or matching the steer in the request body |
 | Wall-clock limit per turn, re-checked each minute while paused | Track active time only |
 | Without engine steering, host notes (replan, user navigation) are dropped | Queue them as the next turn's prefix |
 | Fixed `STOP_GRACE_MS` | Engine-reported cancel completion |
@@ -387,7 +384,7 @@ a dataset with more than 500 columns is refused (JSON keeps every field) instead
 - The native panel close button (CDP cannot press it; J14 uses `sidePanel.close()`), and that the extension is absent
   from Chrome's side panel picker right after a browser start (no `side_panel.default_path`).
 - An idle detach and a reattach per turn keep the infobar behavior acceptable, and refs from before the detach never resolve.
-- Stop during model inference and during a tool (testing-and-phase0.md row 6) with the real fx engine: the turn
+- Stop during model inference and during a tool (testing-and-phase0.md row 6) with the real engine and a real provider: the turn
   settles as cancelled within `STOP_GRACE_MS`.
 - The badge survives navigation (re-asserted on URL change).
 
@@ -445,10 +442,10 @@ pnpm exec vitest run tests/unit/controller-boundary.test.ts tests/unit/controlle
   failed attach in user terms; a Stop from a lagging view refused;
   grants ending with the turn; page tools rediscovered after navigation; a session displaced by Open and reopened
   answering a follow-up in a fresh conversation (the displaced conversation closed); a recovery card answered with
-  "completed" not raised again on the next Resume (one answered with Stop is). Steering, with a fake turn that echoes
-  `steering_applied` at queue time as libfx does: a steer no model request carried is shown once and reported as not
-  delivered on Stop, and becomes a follow-up when the turn ends; one a request carried is neither reported nor resent;
-  one refused after the turn's end took it along is delivered once.
+  "completed" not raised again on the next Resume (one answered with Stop is). Steering, with a fake turn that emits
+  `steering_applied` when it delivers a steer: an undelivered steer is shown once and reported as not delivered on
+  Stop, and becomes a follow-up when the turn ends; a delivered one is neither reported nor resent; one refused after
+  the turn's end took it along is delivered once.
   And as coverage of existing behavior: an
   explicit close during a model request (stopped, late tool call cancelled with no CDP sends, reopen shows it), an
   unclassified close (`sidebar_closed`, the held tool dispatches only after Resume), the three debugger-detach

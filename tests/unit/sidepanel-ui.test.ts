@@ -138,8 +138,8 @@ function session(patch: Partial<SessionRecord> = {}): SessionRecord {
     tabUrl: 'https://shop.example/',
     task: 'Collect prices',
     modelId: 'anthropic/claude-sonnet-5.5',
-    engineId: 'fx',
-    engineVersion: '0.0.13',
+    engineId: 'ai-sdk',
+    engineVersion: '7.0.180',
     status: 'stopped',
     currentRunId: null,
     generation: 1,
@@ -170,7 +170,6 @@ function panelState(patch: Partial<PanelState> = {}): PanelState {
     credentials: {
       gateway: { state: 'set', remembered: false, passkey: null },
       openrouter: { state: 'not_set', remembered: false, passkey: null },
-      opencode: { state: 'not_set', remembered: false, passkey: null },
       'opencode-go': { state: 'not_set', remembered: false, passkey: null },
     },
     models: [],
@@ -335,6 +334,9 @@ describe('App', () => {
     const html = renderApp(panelState({ session: session({ modelId: 'opencode-go:kimi-k3', status: 'completed' }), credentials, lastModelId: 'anthropic/claude-sonnet-5.5' }));
     expect(html).toMatch(/<select id="provider" disabled=""[^>]*>/);
     expect(html).toMatch(/<option value="opencode-go" selected="">/);
+    // OpenCode Console (pay-as-you-go) is no longer offered.
+    const providers = html.match(/<select id="provider"[^>]*>(.*?)<\/select>/s)![1]!;
+    expect([...providers.matchAll(/<option value="([^"]+)"/g)].map((m) => m[1])).toEqual(['gateway', 'openrouter', 'opencode-go']);
     expect(html).toContain('id="msg"'); // the follow-up composer, with the OpenCode Go key set
     expect(html).not.toContain('Connect to Vercel AI Gateway');
   });

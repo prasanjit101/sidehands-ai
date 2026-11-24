@@ -10,7 +10,7 @@ modules, the UI, and testing.
 | 1 | [00-architecture.md](00-architecture.md) | Layout, conventions, and the exported contract of every module (start here) |
 | 2 | [controller-and-background.md](controller-and-background.md) | Covers the service worker and `SessionController`: <ul><li>runs, fencing, and the dispatch gate</li><li>attention cards and attention notices</li><li>steering</li><li>sidebar/tab/debugger lifecycle</li><li>recovery</li><li>earlier sessions and retention</li><li>datasets</li><li>the badge</li><li>diagnostics persistence and run-end causes</li></ul> |
 | 3 | [session-state-lifecycle-grants.md](session-state-lifecycle-grants.md) | Pure session logic: the status machine (§8.2), the sidebar hide-versus-close classifier (§4.1), and task-grant coverage rules (§10.1) |
-| 4 | [engine.md](engine.md) | Engine layer: <ul><li>the libfx adapter behind `AgentEngine`</li><li>the Gateway-only fetch (timeouts, idle timer)</li><li>curated models and image support</li><li>the system instructions</li></ul> |
+| 4 | [engine.md](engine.md) | Engine layer: <ul><li>the AI SDK adapter behind `AgentEngine`: the host-owned loop, steering, screenshots, compaction, errors and retries</li><li>the destination-restricted fetch (one provider origin, timeouts, idle timer)</li><li>curated models and image support</li><li>the system instructions</li></ul> |
 | 5 | [tools.md](tools.md) | The host tool layer: validation, run fence, approvals, journaling, `run_script` and WebMCP wiring, and how outcomes are settled |
 | 6 | [cdp-driver-snapshot-actions.md](cdp-driver-snapshot-actions.md) | The `chrome.debugger` driver (epochs, dialogs, popups, file choosers, detach), semantic snapshot and element refs, and the verified actions |
 | 7 | [phase0-adjustments.md](phase0-adjustments.md) | What the Phase 0 probes changed in the leaf modules: the leave-page guard, refusing new tabs from clicks and keys, and instruction updates |
@@ -21,7 +21,7 @@ modules, the UI, and testing.
 | 12 | [testing-and-phase0.md](testing-and-phase0.md) | Playwright harness, fixture site, and the Phase 0 platform probes (P1–P12) |
 | 13 | [acceptance-matrix.md](acceptance-matrix.md) | Status of A01–A50 with test evidence, the Phase 0 compatibility summary, and the manual checks before release |
 | 14 | [edge-support.md](edge-support.md) | Microsoft Edge: what runs unchanged, the measured sidebar differences (no close events, one panel per window), the "belongs to another tab" notice, Edge test runs, and manual checks |
-| 15 | [providers.md](providers.md) | OpenRouter and OpenCode Console: why and how fx's Gateway calls are translated to chat completions, which models are offered (image + text in, tools), keys and network isolation per provider, error mapping, tests, and what needs a real key |
+| 15 | [providers.md](providers.md) | AI Gateway, OpenRouter and OpenCode Go: the AI SDK package and settings per provider, which models are offered and why (OpenRouter: image + text in, tools; Go: tools, zero data retention, no training, chat completions or Anthropic messages), keys and network isolation per provider, error mapping, tests, and what needs a real key |
 
 Outside this folder:
 
@@ -40,7 +40,7 @@ each: [sidepanel-ui.md](sidepanel-ui.md) (markdown, slash commands, attachments,
 
 Deliberately not included:
 
-- **Web search.** fx's `web_search` is executed by AI Gateway/Exa and is a paid feature, so the extension does not offer
-  it. The agent works from the tab and the pages it navigates to.
-- **PDF and other binary attachments.** libfx takes images and text; the extension does not guess at binary formats, so
-  those files are refused in the sidebar with a message.
+- **Web search.** Provider-run search tools are paid features, so the extension does not offer one. The agent works
+  from the tab and the pages it navigates to.
+- **PDF and other binary attachments.** The engine sends images and text; the extension does not guess at binary
+  formats, so those files are refused in the sidebar with a message.

@@ -49,7 +49,7 @@ export interface ToolOutcome {
 
 export type ScriptEffect = 'ui_state' | 'form_values' | 'submit' | 'navigate' | 'network' | 'destructive';
 
-/** Image types the engine accepts (libfx: PNG, JPEG, GIF, WebP). */
+/** Image types the engine accepts (PNG, JPEG, GIF, WebP). */
 export type ImageMime = 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
 
 /**
@@ -262,6 +262,7 @@ export interface SessionRecord {
   tabUrl: string;
   task: string | null;
   modelId: string;
+  /** 'fx': a session saved before the AI SDK engine replaced libfx. */
   engineId: 'fx' | 'ai-sdk';
   engineVersion: string;
   status: SessionStatus;
@@ -291,11 +292,8 @@ export interface SessionRecord {
 
 export type CredentialState = 'not_set' | 'locked' | 'set';
 
-/**
- * Where model requests go (spec §7.2): the Vercel AI Gateway, OpenRouter, or OpenCode Console (pay-as-you-go or Go).
- * OpenCode's two plans are separate providers because one key bills differently at each.
- */
-export type ProviderId = 'gateway' | 'openrouter' | 'opencode' | 'opencode-go';
+/** Where model requests go (spec §7.2): the Vercel AI Gateway, OpenRouter, or OpenCode Go. */
+export type ProviderId = 'gateway' | 'openrouter' | 'opencode-go';
 
 /**
  * A passkey enrollment as the sidebar produced it (spec §13.1): the public credential handle and the PRF output for this
@@ -321,7 +319,12 @@ export interface ModelOption {
   /** False for custom IDs that have not passed the browser-tool acceptance tests (spec §7.2). */
   tested: boolean;
   provider: ProviderId;
-  /** Known limits, for the model catalog fx reads (OpenRouter and OpenCode models). */
+  /** Known limits (OpenRouter and OpenCode Go models); maxOutput caps each response. */
   contextWindow?: number;
   maxOutput?: number;
+  /** OpenCode Go: the API family the model is served on (lib/engine/providers.ts). */
+  api?: GoFamily;
 }
+
+/** OpenCode Go API families this extension speaks. */
+export type GoFamily = 'chat-completions' | 'messages';

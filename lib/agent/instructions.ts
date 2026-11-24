@@ -19,7 +19,7 @@ export interface InstructionContext {
   recoveryKind?: 'resume' | 'follow_up';
 }
 
-// Bounds keep the result far below fx's 64 KiB instruction limit even with 3-byte UTF-8 everywhere.
+// Bounds keep the result under 64 KiB even with 3-byte UTF-8 everywhere: it goes with every model request.
 const MAX_URL = 2_000;
 const MAX_TITLE = 300;
 const MAX_TASK = 6_000;

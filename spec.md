@@ -3,12 +3,14 @@
 Status: Proposed implementation specification  
 Date: 2026-09-26; revised 2026-10-12 (design review decisions; Microsoft Edge support; OpenRouter and Qwen Token Plan);
 revised 2026-11-08 (Qwen Cloud Token Plan removed; OpenCode Console and Go added);
-revised 2026-11-08 (optional attention notifications; diagnostics that survive a worker restart and say why a run ended)  
+revised 2026-11-08 (optional attention notifications; diagnostics that survive a worker restart and say why a run ended);
+revised 2026-11-24 (agent engine moved from libfx to the Vercel AI SDK; OpenCode Console removed; OpenCode Go offers
+its zero-retention catalog)  
 Initial platform: Desktop Google Chrome and Microsoft Edge, Manifest V3  
 Deployment: Browser extension; no application backend or native companion process  
 Distribution: Unpacked developer build first; Chrome Web Store release is a later milestone  
-Agent engine: Engine-neutral adapter; the initial and only implementation uses the `libfx` browser WebAssembly runtime  
-Model access: Vercel AI Gateway, OpenRouter, or OpenCode Console, each with a user-supplied key  
+Agent engine: Engine-neutral adapter; the only implementation uses the Vercel AI SDK (`ai`)  
+Model access: Vercel AI Gateway, OpenRouter, or OpenCode Go, each with a user-supplied key  
 Build: WXT, React, TypeScript
 
 ## 1. Purpose
@@ -17,7 +19,7 @@ Build a browser sidebar agent that can understand a user's task and navigate, in
 
 The user must be able to switch to another tab and work normally while the agent continues on its assigned tab. Returning to the original tab must show that tab's sidebar and current task progress. Explicitly closing the sidebar or closing the assigned tab must stop the agent.
 
-All application logic runs inside the extension. Model inference runs through external model APIs accessed via Vercel AI Gateway. There is no backend operated by this application, no installed local server, and no native executable required on the user's computer.
+All application logic runs inside the extension. Model inference runs through external model APIs accessed via Vercel AI Gateway, OpenRouter, or OpenCode Go. There is no backend operated by this application, no installed local server, and no native executable required on the user's computer.
 
 This document is standalone. It describes a new product and makes no assumptions about the repository containing this file.
 
@@ -25,11 +27,11 @@ This document is standalone. It describes a new product and makes no assumptions
 
 | Decision | Specification |
 | --- | --- |
-| Model inference | Remote, through Vercel AI Gateway. |
+| Model inference | Remote, through Vercel AI Gateway, OpenRouter, or OpenCode Go (§7.2). |
 | Application backend | None. Orchestration, state, browser control, and UI run inside the extension. |
-| Credentials | Each user supplies a key for each model provider they use (AI Gateway, OpenRouter, OpenCode Console, OpenCode Go). No shared application key is bundled. The key is session-only by default; "remember on this device" stores it encrypted under a passkey (§13.1). |
-| Model choice | A curated list of Gateway models verified with the browser tools, plus an advanced field for any Gateway model ID (marked untested). OpenRouter and OpenCode Console (pay-as-you-go and Go) are also offered, limited to models that accept image and text input and support tool calling (§7.2). The model, and so its provider, is fixed per session in v1. Direct credentials for other providers are outside the initial release. |
-| Engine | Engine-neutral adapter (§6.3). The only v1 implementation uses the headless `createFxEngine()` API from `libfx/wasm`, subject to the compatibility gate in this document. The Vercel AI SDK tool loop is the named alternative if fx fails Phase 0 or is replaced later; it is not built in v1. |
+| Credentials | Each user supplies a key for each model provider they use (AI Gateway, OpenRouter, OpenCode Go). No shared application key is bundled. The key is session-only by default; "remember on this device" stores it encrypted under a passkey (§13.1). |
+| Model choice | A curated list of Gateway models verified with the browser tools, plus an advanced field for any Gateway model ID (marked untested). OpenRouter models that accept image and text input and support tool calling are also offered, as are OpenCode Go models that support tool calling, keep no data, and do not train on inputs (§7.2.1). The model, and so its provider, is fixed per session in v1. Direct credentials for other providers are outside the initial release. |
+| Engine | Engine-neutral adapter (§6.3). The v1 implementation uses the Vercel AI SDK (`ai`), with a host-owned tool loop (§7). |
 | Browser control | Use `chrome.debugger` and supported Chrome DevTools Protocol (CDP) domains. |
 | Script execution | Two modes through the debugger-controlled script runner: extraction scripts (read-only, side-effect-checked, run without per-call approval) and action scripts (may change the page, require approval). |
 | WebMCP | In the MVP, feature-detected. Tools present on the page at task start become first-class agent tools; meta-tools cover tools on later pages. Consequential calls require approval. Unsupported browsers fall back to DOM tools. |
@@ -49,14 +51,14 @@ This document is standalone. It describes a new product and makes no assumptions
 
 These choices keep the first implementation bounded and can be expanded later:
 
-- Support desktop Chrome first. Set a minimum version of Chrome 142 and feature-detect required APIs and WebAssembly JSPI. Microsoft Edge 142 or later runs the same build; its side panel differs from Chrome's (no close events, one panel per window), and §4.1 and §12.3 apply as written there.
+- Support desktop Chrome first. Set a minimum version of Chrome 142 and feature-detect required APIs. Microsoft Edge 142 or later runs the same build; its side panel differs from Chrome's (no close events, one panel per window), and §4.1 and §12.3 apply as written there.
 - Allow one running task across the extension at a time. Other tabs may retain their own stopped or completed session histories.
 - Keep each task on its assigned tab. Navigation within that tab is supported, and the agent may open its own helper tabs in the background (§3.7). Using the user's other tabs, and autonomous multi-tab workflows, are deferred.
 - Start with DOM/accessibility-based inspection and actions. Include target-specific screenshots in v1 for image-capable models only if Phase 0 proves correct background-tab capture; otherwise they move to Phase 2.
 - Include JavaScript scraping in the MVP. Extraction scripts are synchronous and side-effect-checked; pagination, scrolling, and other page changes use browser tools or approved action scripts between extraction calls.
 - Include WebMCP tool calling in the MVP, enabled only when feature detection finds a usable API. The v1 audience runs an unpacked build and may enable Chrome's WebMCP testing flag.
 - Fix the model for the life of a session. Mid-session model switching is Phase 2.
-- After an interruption, Resume starts a fresh run from a new page observation and a recovery summary. Restoring an fx checkpoint into a resumed run is Phase 2.
+- After an interruption, Resume starts a fresh run from a new page observation and a recovery summary. Restoring an engine checkpoint into a resumed run is Phase 2.
 - Run tasks only while the browser is running. Browser restart must not automatically resume external actions.
 - Keep credentials for the browser session by default. Users may opt in to local storage unlocked by a passkey (WebAuthn PRF).
 
@@ -227,7 +229,7 @@ Do not repeatedly call `sidePanel.open()` from tab-activation listeners to simul
 - Multiple concurrently running tasks.
 - Reading or controlling the user's other tabs, autonomous multi-tab workflows, and browser-wide research. The agent's own helper tabs are in scope (§3.7).
 - Cross-device sync, hosted accounts, shared workspaces, or team billing.
-- Direct provider credentials other than OpenRouter and OpenCode Console.
+- Direct provider credentials other than OpenRouter and OpenCode Go.
 - Native filesystem, shell, desktop, or OS-wide automation.
 - Autonomous interaction with browser-internal pages or other extensions.
 - General file upload, native file-picker operation, and download management.
@@ -237,8 +239,7 @@ Do not repeatedly call `sidePanel.open()` from tab-activation listeners to simul
 - Persistent injected scripts, arbitrary remote library imports, and unrestricted asynchronous page-script jobs.
 - External MCP servers and skills discovery; they can be added later through the same engine boundary. Page-provided WebMCP tools are in scope (§9.6).
 - Mid-session model switching.
-- Restoring an fx checkpoint into a resumed run.
-- An AI SDK engine implementation (the adapter is shaped for it; §6.3).
+- Restoring an engine checkpoint into a resumed run.
 - Chrome Web Store publication.
 
 ## 6. Architecture
@@ -246,8 +247,8 @@ Do not repeatedly call `sidePanel.open()` from tab-activation listeners to simul
 ```mermaid
 flowchart TD
     Sidebar[Tab-specific sidebar UI] <--> Sessions[Session and lifecycle controller]
-    Sessions <--> Engine[Engine adapter: fx now, AI SDK possible]
-    Engine <--> Gateway[Vercel AI Gateway]
+    Sessions <--> Engine[Engine adapter: Vercel AI SDK]
+    Engine <--> Provider[Model provider: AI Gateway, OpenRouter, or OpenCode Go]
     Engine --> Tools[Validated browser tools]
     Tools <--> Driver[CDP browser driver]
     Tools <--> WebMCP[WebMCP bridge]
@@ -277,7 +278,7 @@ Responsibilities:
 
 - Register browser event listeners at module initialization.
 - Own the session coordinator and active run.
-- Load and run the fx engine.
+- Run the agent engine.
 - Consume engine output independently of the sidebar.
 - Dispatch validated browser tools to the assigned target.
 - Manage debugger attachment, cancellation, budgets, and human-input state.
@@ -290,11 +291,11 @@ Attach when starting active work and detach after completion or cancellation. Do
 
 ### 6.3 Engine adapter
 
-Expose an application-owned, engine-neutral interface so browser control, tools, session storage, and UI never depend on a specific agent engine. v1 ships exactly one implementation, backed by fx. The interface must also be implementable with the Vercel AI SDK tool loop, which is the named alternative if fx fails Phase 0 or is replaced later. No AI SDK code ships in v1.
+Expose an application-owned, engine-neutral interface so browser control, tools, session storage, and UI never depend on a specific agent engine. v1 ships exactly one implementation, built on the Vercel AI SDK (§7). It replaced a libfx implementation on 2026-11-24.
 
 The adapter must support:
 
-- Creating a conversation with instructions, model, tools, credential, and optional checkpoint.
+- Creating a conversation with instructions, model route, tools, and credential. Restoring a checkpoint is Phase 2.
 - Starting a turn and continuously consuming its events.
 - Publishing normalized text, tool activity, usage, and terminal outcome events.
 - Cancelling the current turn.
@@ -302,13 +303,13 @@ The adapter must support:
 - Saving a checkpoint when idle, where supported.
 - Closing and releasing the engine.
 
-Illustrative shape (our types, not fx exports):
+Illustrative shape (our types, not AI SDK exports):
 
 ```ts
 interface EngineCapabilities {
-  checkpoint: boolean;        // fx: yes; AI SDK: host must persist messages instead
-  steer: boolean;             // fx: turn.steer(); AI SDK: queue until turn settles
-  imageToolResults: boolean;  // per engine and model
+  checkpoint: boolean;        // the JSON message history, idle only
+  steer: boolean;             // queued, delivered before the turn's next model request
+  imageToolResults: boolean;  // per engine; the model's own image support is ours (§7.2)
 }
 
 interface HostToolSpec {
@@ -319,14 +320,14 @@ interface HostToolSpec {
 }
 
 interface AgentEngine {
-  readonly id: "fx" | "ai-sdk";
+  readonly id: "ai-sdk";
   readonly capabilities: EngineCapabilities;
   createConversation(config: {
-    modelId: string;
+    route: ModelRoute;        // provider, the provider's own model ID, API family, output cap
     apiKey: string;
-    instructions: string[];
+    instructions: string;
     tools: HostToolSpec[];
-    checkpoint?: Uint8Array;
+    imageInput: boolean;      // whether tool screenshots may be sent to the model
     fetch: typeof fetch;      // destination-restricted transport
   }): Promise<EngineConversation>;
 }
@@ -340,14 +341,14 @@ interface EngineConversation {
 interface EngineTurn {
   events: AsyncIterable<EngineEvent>;  // single consumer, owned by the service worker
   result: Promise<EngineTurnResult>;
-  steer?(text: string): void;
+  steer?(text: string): Promise<void>;
   cancel(): void;
 }
 ```
 
 Rules:
 
-- `HostToolSpec` is the only tool format. The fx implementation passes it through as fx host tools; an AI SDK implementation would wrap it with the SDK's JSON-schema tool helper.
+- `HostToolSpec` is the only tool format. The AI SDK implementation wraps each one with the SDK's `tool()` and `jsonSchema()` helpers; each tool still validates its own input.
 - `EngineEvent` and `EngineTurnResult` are normalized (text delta, tool start/end, usage, stop reason). No engine-specific event leaves the adapter.
 - Callers check `capabilities` instead of the engine `id`. Features built on optional capabilities must define their behavior when the capability is absent.
 - Checkpoint bytes are opaque and tagged with the engine `id` and package version. They are never fed to a different engine.
@@ -376,53 +377,68 @@ Content scripts are used only for the WebMCP fallback path (§9.6) when Phase 0 
 
 The service worker may lose all in-memory variables. Persist everything needed to display history and safely reconcile an interrupted run.
 
-## 7. fx integration
+## 7. AI SDK integration
 
-This section describes the fx implementation of the engine adapter (§6.3). Nothing outside the adapter may import `libfx`.
+This section describes the AI SDK implementation of the engine adapter (§6.3): `lib/engine/ai-sdk.ts` runs the loop and `lib/engine/providers.ts` builds the model for each provider. Nothing outside the adapter imports `ai`, `@ai-sdk/*`, or `@openrouter/*`. No `experimental_` AI SDK API is used; those carry no semver guarantee.
 
 ### 7.1 Runtime and version
 
-Use `createFxEngine()` from `libfx/wasm`. Documentation reviewed on 2026-10-12 describes `libfx@0.0.13`; the pin has since moved to `libfx@0.0.16`, where `createFxAgent()` names the *durable* agent and the engine factory is `createFxEngine()` (journals are versioned, so a checkpoint saved by a newer libfx is refused by an older one with `FxJournalVersionError`). Pin an exact tested package version and retain its lockfile. Recheck the installed API before implementation, because some published examples use older versions.
+Use `streamText` from `ai`, pinned at `7.0.180`, with the provider packages of §7.2.1 (`@ai-sdk/openai-compatible`, `@ai-sdk/anthropic`, `@openrouter/ai-sdk-provider`); the Gateway model comes from `createGateway` in `ai` itself. Pin exact versions and retain the lockfile. The AI SDK releases often: upgrade deliberately, and recheck the installed types and stream-part names on each upgrade.
 
-- Bundle `fx-core.wasm` with the extension.
-- Pass a packaged asset URL explicitly if the bundler does not preserve the default asset resolution.
-- Call `supportsJspi()` before creating an agent.
-- Do not load a native Node addon or require a local CLI.
-- Do not embed the terminal UI through `createFxTerminal()` for this product.
-- Bundle all application and engine JavaScript/WASM. Task-specific script source is a separate supported input executed only through the debugger-based `run_script` pathway; never evaluate it in the service worker or sidebar.
+- The engine is plain JavaScript bundled into the service worker: no WebAssembly, no native Node addon, no Node built-in in the worker bundle, and no local CLI.
+- The provider packages validate responses with zod, which probes `Function('')` once to choose a faster validator. The engine sets zod `jitless` before any use, so the probe never runs under the extension CSP (§12.2).
+- Bundle all application and engine JavaScript. Task-specific script source is a separate supported input executed only through the debugger-based `run_script` pathway; never evaluate it in the service worker or sidebar.
 
-Browser execution is documented. Manifest V3 service-worker operation, asset loading, and cancellation must be proven by the initial compatibility prototype.
+Manifest V3 service-worker operation, streaming, tool calls, steering, and cancellation are proven by the end-to-end journeys, which run the engine in the real worker against a scripted provider.
 
 ### 7.2 Model access
 
-Use the documented Gateway credential and model options. Calls go from the extension directly to Vercel AI Gateway.
+Calls go from the extension directly to the session's provider: Vercel AI Gateway, OpenRouter, or OpenCode Go (§7.2.1). Each conversation builds one AI SDK language model from its route: the provider, the provider's own model ID, for OpenCode Go the API family, and an output cap.
 
-Offer a curated list of Gateway model IDs that pass the browser-tool acceptance tests, plus an advanced field for any other Gateway model ID, labeled untested. The SDK's standalone `listModels()` helper may populate suggestions for that field. Its result is a list of model IDs; do not assume it also returns a capability schema. Maintain image support per curated model as our own data.
+Offer a curated list of Gateway model IDs that pass the browser-tool acceptance tests, plus an advanced field for any other Gateway model ID, labeled untested. Suggestions for that field come from a plain GET of the Gateway's public model list (`https://ai-gateway.vercel.sh/v1/models`, no key). Its result is a list of model IDs; do not assume it also returns a capability schema. Maintain image support per model as our own data: screenshots are sent only to a model that reads images.
 
-The product is model-agnostic within the supported Gateway route. It is not initially provider-transport-agnostic. The native CLI's custom-provider configuration must not be assumed to configure the headless browser SDK.
+Every provider package gets the same custom `fetch`, which enforces destinations (one provider origin per conversation, no redirects, no ambient credentials), header and idle timeouts, cancellation, and request accounting. It must preserve the supplied `AbortSignal`.
 
-A custom `fetch` function may enforce destinations, timeouts, cancellation, and request accounting. It must preserve the supplied `AbortSignal`. Replacing fetch does not itself translate arbitrary provider protocols into the Gateway protocol.
+Retries: the SDK retries a rate limit (429), a server error (5xx), or another retryable failure up to 5 times, waiting 2 s and doubling each wait, so a provider that keeps failing ends the turn about 62 s in (§11.3). A provider's `Retry-After` is honored up to 60 s per wait. A stream that fails after it started is not retried: the turn fails with the provider's error, and the user can Resume. Stop during a backoff resolves the turn as cancelled.
 
-#### 7.2.1 OpenRouter and OpenCode Console
+Errors: a provider error ends the turn with a message that names the provider and the HTTP status; the response body and the key never appear in it. Before the SDK reads an error response, an exhausted quota or credit balance (even one sent as 429) becomes 402, so it is reported as a credit problem and not retried, and a 400 saying the prompt is too long becomes 413. A content-filter finish ends the turn with its own message.
 
-Two more providers are offered beside the Gateway: OpenRouter (`https://openrouter.ai/api/v1`) and OpenCode Console (`https://opencode.ai/inference/openai/v1` pay-as-you-go, or `…/inference/go/openai/v1` for a Go subscription; keys beginning `oc_sk_`). The embedded engine speaks only the Gateway protocol, so for these sessions the extension's own fetch answers the engine's Gateway calls: each model request is translated to the provider's OpenAI-compatible chat completions API and its streamed reply back into Gateway stream parts, and the engine's model-catalog request is answered with the session's model, marked tool- and image-capable, with its known limits. The translation covers text, images, tool calls and results, reasoning (sent back to the provider in the form it requires), usage, finish reasons, and errors. A provider error that arrives before any output is reported with its HTTP status, so credit, quota, rate-limit, and key problems are named as such.
+Compaction: screenshots and page observations make up most of the context. Only the latest 2 screenshots the host attached keep their image data; older ones are replaced with a short note. On HTTP 413, tool results older than the last 6 are replaced with "[older observation omitted]" and the step is retried once; a second 413 fails the turn. The task, the instructions, user messages, and user attachments are never dropped. An LLM-written summary or provider-native compaction is the upgrade path.
 
-- Only models that accept both image and text input, return text, and support tool calling are offered. This is filtered from each provider's public model list: OpenRouter's for input modalities and supported parameters, OpenCode's catalog, keeping only models that speak chat completions natively (Console translates its other API families, which this extension does not rely on) and dropping free-tier models, which Console refuses outside OpenCode itself. OpenCode Go then keeps only a shortlist of its five most capable such models, chosen here rather than by the vendor: DeepSeek V4.1 Flash, Kimi K3, Kimi K3.1 Pro, MiMo-V2.6-Pro, and Step 5 Preview. Because that shortlist is ours, its entries are shown without the untested label. A start with any other model of these providers is refused. Custom model IDs remain a Gateway-only feature.
-- Model IDs name their provider: `openrouter:<vendor>/<model>`, `opencode:<model>`, `opencode-go:<model>`; Gateway IDs keep the plain `provider/model` form. The provider is fixed with the model for the session. OpenCode's two plans are separate providers because the same key is billed differently at each endpoint.
+#### 7.2.1 OpenRouter and OpenCode Go
+
+Two more providers are offered beside the Gateway, each through its own AI SDK provider package, so each speaks its own wire format and nothing is translated:
+
+| Provider | Package and endpoint | Settings |
+| --- | --- | --- |
+| Vercel AI Gateway | `createGateway` from `ai`; `https://ai-gateway.vercel.sh` | The model ID as is |
+| OpenRouter | `@openrouter/ai-sdk-provider`, chat completions at `https://openrouter.ai/api/v1` | `X-OpenRouter-Title: Gentic Browser AI`; output capped at 16,384 tokens, because OpenRouter reserves credit for the maximum |
+| OpenCode Go, `chat-completions` family | `@ai-sdk/openai-compatible` at `https://opencode.ai/inference/go/openai/v1` | Bearer key; usage requested in the stream; output capped at 32,768 tokens |
+| OpenCode Go, `messages` family (Anthropic messages) | `@ai-sdk/anthropic` at `https://opencode.ai/inference/go/anthropic/v1` | Bearer key; output capped at 32,768 tokens |
+
+- OpenRouter offers only models that accept both image and text input, return text, and support tool calling, filtered from its public model list (input modalities and supported parameters).
+- OpenCode Go offers every model in its public catalog (`https://opencode.ai/inference/go/v1/models`, fetched once per worker) that streams text, supports tool calling, is paid (Go refuses free models outside OpenCode itself), keeps no data (`go.zdr: true`), does not train on inputs (`go.training: false`), and speaks `chat-completions` or `messages` (the catalog's `recommended_api` when it is one of the two, otherwise the first of the two the model offers). A missing or non-boolean retention field excludes the model. The retention rule removes Go's Claude, GPT, Gemini, and Grok models; on the 2026-11-24 catalog, 20 models remain: 15 on chat completions and 5 on Anthropic messages (the Qwen models and MiniMax M3).
+- Text-only Go models are offered with "(text only)" in their name: they receive no screenshots and refuse image attachments (§7.7). Every Go model shows the untested label until it passes a live acceptance run.
+- The Go base URLs are constants. The catalog's `base_url` is network input and never decides where a key goes.
+- A start with any model these lists don't offer is refused. Custom model IDs remain a Gateway-only feature.
+- Model IDs name their provider: `openrouter:<vendor>/<model>`, `opencode-go:<model>`; Gateway IDs keep the plain `provider/model` form. The provider is fixed with the model for the session.
 - Each conversation's transport reaches only its own provider's origin, so one provider's key never reaches another provider or the Gateway.
-- Error messages name the provider. A balance that has run out is reported like exhausted credits, not as a rate limit to retry.
-- An OpenCode request carries a stable per-conversation session id (`x-opencode-session`, forwarded from the engine's own), which Console uses to route the conversation and reuse its prompt cache; Go requires it.
+- Error messages name the provider. A balance that has run out is reported like exhausted credits, not as a rate limit to retry. A Go model outside the user's plan (HTTP 403) is reported as such.
+- Every Go request carries a stable per-conversation session id (`x-opencode-session: ses_<32 hex>`), which Go requires to route the conversation and reuse its prompt cache.
 - OpenCode Go's terms are for interactive coding-agent traffic, which its docs say is monitored for abuse. The key setup says so; the extension does not run unattended work.
+- OpenCode Console (pay-as-you-go, `opencode:<model>`) was removed on 2026-11-24. Its stored keys are deleted when the worker starts, and a session saved with one of its models is refused at start like any model not offered.
 
-In v1 the model is fixed when a session is created; choosing a different model starts a new session. Phase 2 may add mid-session switching: since the reviewed agent API has no `setModel()`, checkpoint an idle agent, close it, and create another with the selected model and the same host-owned configuration. If checkpoint restoration is incompatible, offer a fresh conversation with a visible summary rather than silently losing context.
+In v1 the model is fixed when a session is created; choosing a different model starts a new session. Phase 2 may add mid-session switching: checkpoint the idle conversation's history, close it, and create another conversation with the selected model and the same host-owned configuration. If the history does not carry over to the new model, offer a fresh conversation with a visible summary rather than silently losing context.
 
 ### 7.3 Host tools and instructions
 
-Provide a complete browser-task system instruction and only the tools implemented by the extension. The embedded SDK does not inherit CLI browser tools, shell access, filesystem access, or a permission system.
+Provide a complete browser-task system instruction and only the tools implemented by the extension. The engine has no built-in browser tools, shell access, filesystem access, or permission system.
 
-The fx tool list is fixed when the agent is created; the reviewed API has no way to add or remove tools afterward. Pass the host browser tools, the WebMCP meta-tools, and the start-snapshot page tools (§9.6) at creation. Page tools discovered later are reached through the meta-tools, not by recreating the agent mid-task.
+The tool set is fixed when the conversation is created. Pass the host browser tools, the WebMCP meta-tools, and the start-snapshot page tools (§9.6) at creation. Page tools discovered later are reached through the meta-tools, not by recreating the conversation mid-task.
 
-`libfx/mcp` is not used for WebMCP. It wraps an MCP SDK client; page tools are simpler to expose as host tools.
+No MCP client is used for WebMCP; page tools are simpler to expose as host tools.
+
+Tool calls run one at a time (`toolCallConcurrency: 1`): browser actions are stateful and tab-scoped.
 
 Instructions must explain:
 
@@ -437,29 +453,31 @@ Every host-tool callback validates inputs and checks current run authorization b
 
 ### 7.4 Streaming
 
-The service worker owns the single consumer of each fx turn's async event stream. It must continue draining events when the sidebar is hidden or disconnected.
+The service worker owns the single consumer of each turn's event stream. It must continue draining events when the sidebar is hidden or disconnected.
+
+The host owns the loop: one `streamText` call per step, a step being one model call plus the tools it asked for. Before each step, queued steering moves into the history and compaction applies (§7.2). A turn continues while a step returned tool results, or while a steer is waiting; otherwise it ends. Each step's stream maps to normalized events: text deltas to `text`, tool calls to `tool_start`, tool results and tool errors to `tool_end`. Reasoning is dropped, and usage is summed across steps.
 
 Normalize text and tool events into our activity log. Do not depend on displaying raw model reasoning. Batch persistence and UI updates to avoid a write and render for every token.
 
-Do not simply await `turn.result` without consuming the stream. The documented SDK applies backpressure and can stall when output is unread.
+Always drain the events: leaving the event loop early cancels the turn, since nobody would see its events.
 
-Mid-run user messages go to `turn.steer(input)` (§3.6). Record each steering message in the session history like any other user message.
+Mid-run user messages go to `turn.steer(text)` (§3.6). The engine queues the text and adds it to the history as a user message before the turn's next model request, then reports it as applied: that event means delivered. A steer that arrives during the response that would end the turn gets one more model request. A steer still undelivered when the turn settles is sent as a follow-up turn; one undelivered when the run is stopped or fails is reported as not delivered. Record each steering message in the session history like any other user message.
 
 ### 7.5 Cancellation
 
-Use `turn.cancel()` or the prompt's `AbortSignal`, continue draining the turn, and await settlement. Host tools must honor their own cancellation signal and the session's run-generation fence.
+Use `turn.cancel()` or the prompt's `AbortSignal`, continue draining the turn, and await settlement. Cancelling aborts the in-flight model request, any retry backoff, and a running tool's signal; the turn resolves as cancelled. Host tools must honor their own cancellation signal and the session's run-generation fence.
 
-Before calling `agent.close()`, save an idle checkpoint if appropriate and available. Closing an agent does not stop JavaScript work that ignores cancellation, so the browser driver must independently refuse stale commands.
+Before calling `conversation.close()`, save an idle checkpoint if appropriate and available. Closing a conversation cancels its running turn, but does not stop JavaScript work that ignores cancellation, so the browser driver must independently refuse stale commands.
 
 ### 7.6 Checkpoint limitations
 
-The reviewed `agent.checkpoint()` API works only while the agent is idle. It contains conversation history and usage, not the credential, model choice, tools, instructions, or a durable browser-action log.
+`conversation.checkpoint()` works only while the conversation is idle. It returns the conversation's message history as JSON, with image data replaced by a note. It does not contain the credential, model choice, tools, instructions, or a durable browser-action log. Nothing restores it yet.
 
-v1 does not depend on checkpoints: Resume after an interruption starts a fresh conversation from a new observation and a recovery summary (§11.2). v1 may still save checkpoints after settled turns so Phase 2 restoration can be tested against real data. Maintain our own per-action journal throughout execution. Do not describe an fx checkpoint as a resumable snapshot of an in-flight browser operation.
+v1 does not depend on checkpoints: Resume after an interruption starts a fresh conversation from a new observation and a recovery summary (§11.2). v1 may still save checkpoints after settled turns so Phase 2 restoration can be tested against real data. Maintain our own per-action journal throughout execution. Do not describe a checkpoint as a resumable snapshot of an in-flight browser operation.
 
 ### 7.7 Images and user attachments
 
-libfx 0.0.16 takes image prompt blocks directly (`{type:'image', data, mimeType}` with canonical base64), besides rich host-tool results for capable models. Screenshots still come back through the supported tool-result format; a user-attached image travels in the prompt itself. Feature-test image input with the pinned release. Text-only models must receive DOM/accessibility observations and an explicit indication when visual interpretation is unavailable.
+A turn's prompt takes image blocks directly (`{type:'image', data, mimeType}` with canonical base64), so a user-attached image travels in the prompt itself. A tool result is text: the outcome's JSON, sent as an error result when its status is a failure (`uncertain` and `needs_attention` are not failures; §9.2). A tool's screenshots go in a user message the host writes right after that step's tool results ("Attached image(s) from the tool result."), for every provider: chat-completions tool messages carry only text, and one shape keeps one code path. Screenshots are sent only to a model that reads images, and compaction keeps image data in the latest two only (§7.2). Text-only models must receive DOM/accessibility observations and an explicit indication when visual interpretation is unavailable.
 
 A user may attach files to a task, a follow-up message, or a Resume (they join the resumed run's first prompt), never to steering: the engine's steer takes text only, so while a task runs the paperclip stays visible but disabled and says why. Files are picked with the paperclip, pasted into the message box (a screenshot, or a file copied in the file manager; when the clipboard also holds other text than the files' names, as copied spreadsheet cells do, the text pastes instead), or dropped on it. A file dropped elsewhere in the panel is ignored rather than opened:
 
@@ -730,7 +748,7 @@ Initial implementation targets, to be tuned by prototype measurements:
 
 These limits are product targets, not browser guarantees. Result limits do not cap all temporary allocations during evaluation. Stress-test CPU, memory, serialization, and unrelated-tab responsiveness before shipping.
 
-Script dispatch uses the same run fence and journal as other tools. An abort of the fx tool callback or an expired host promise does not by itself terminate JavaScript already executing in the renderer. Enforce the browser execution deadline, discard late results, and validate any explicit execution-termination mechanism before relying on it. Do not issue a delayed target-wide termination that could affect unrelated page code after the intended script has finished.
+Script dispatch uses the same run fence and journal as other tools. An abort of the engine's tool callback or an expired host promise does not by itself terminate JavaScript already executing in the renderer. Enforce the browser execution deadline, discard late results, and validate any explicit execution-termination mechanism before relying on it. Do not issue a delayed target-wide termination that could affect unrelated page code after the intended script has finished.
 
 No asynchronous or persistent user code is allowed to remain after a script returns. Longer scraping jobs are a sequence of bounded script/tool calls, with cancellation checked between every call. Do not reload, close, or foreground a tab as a hidden timeout recovery mechanism.
 
@@ -879,7 +897,7 @@ The host must impose finite limits on:
 - Observation and screenshot sizes.
 - Storage growth.
 
-Choose initial values from prototype measurements and make them explicit configuration constants. Do not assume the reviewed fx API exposes configurable versions of all these limits; enforce host-owned limits in the session controller, transport, and tool wrappers.
+Choose initial values from prototype measurements and make them explicit configuration constants. Do not assume the engine exposes configurable versions of all these limits; enforce host-owned limits in the session controller, transport, and tool wrappers.
 
 Repeated action failures trigger a fresh observation and bounded replan. Lack of meaningful progress leads to a clear pause or failure, not an endless loop.
 
@@ -894,7 +912,7 @@ Expected initial permissions:
 - `storage`: preferences and session credential storage.
 - `tabs`: tab metadata used for session display and lifecycle reconciliation; opening and closing helper tabs (§3.7).
 - `tabGroups`: naming and collapsing the helper tabs' group (§3.7).
-- Host permission for the verified Vercel AI Gateway origin.
+- Host permissions for the model providers' origins: `https://ai-gateway.vercel.sh`, `https://openrouter.ai`, and `https://opencode.ai`.
 
 Optional:
 
@@ -905,15 +923,15 @@ Do not request broad website host access solely to make model requests. Validate
 
 ### 12.2 Content Security Policy
 
-Bundle application and engine executable resources. Configure extension pages/workers to allow packaged WebAssembly, for example:
+Bundle application and engine executable resources. Nothing ships WebAssembly, so extension pages and the worker use:
 
 ```text
-script-src 'self' 'wasm-unsafe-eval'; object-src 'self';
+script-src 'self'; object-src 'self'; connect-src 'self' https://ai-gateway.vercel.sh https://openrouter.ai https://opencode.ai;
 ```
 
-Restrict network destinations in the transport layer and, where suitable, `connect-src`. Do not add general JavaScript `unsafe-eval` or load remote executable code into extension contexts.
+Restrict network destinations in the transport layer and in `connect-src`. Do not add `unsafe-eval` or `wasm-unsafe-eval`, or load remote executable code into extension contexts.
 
-Choose dependencies that work without `unsafe-eval`. In particular, validate JSON Schema with a validator that does not generate code at runtime (§9.6.4), and check script syntax in the target page rather than in extension contexts (§9.5.1).
+Choose dependencies that work without `unsafe-eval`. In particular, validate JSON Schema with a validator that does not generate code at runtime (§9.6.4), check script syntax in the target page rather than in extension contexts (§9.5.1), and keep zod, which the AI SDK provider packages use, `jitless` (§7.1).
 
 Task-specific scripts execute through the Debugger API, whose documented Manifest V3 policy exception permits remote logic only within that API's intended use. This does not exempt the extension's other code or guarantee store approval. Keep the script feature's purpose and boundaries clear in the packaged implementation and store description; do not treat the exception as permission to evaluate code in the sidebar or service worker.
 
@@ -928,17 +946,17 @@ Microsoft Edge keeps at most one extension panel per window, so a toolbar click 
 ### 12.4 Build and distribution
 
 - Build with WXT (Vite-based) using TypeScript throughout. Entrypoints: the MV3 module service worker, the React sidebar page, and the on-demand WebMCP fallback content script.
-- Copy `fx-core.wasm` into the extension package as a static asset and pass its packaged URL to the engine explicitly.
+- The engine is bundled JavaScript like the rest of the worker; the package has no WebAssembly or other engine asset.
 - Run end-to-end tests with Playwright, launching Chromium with the unpacked build loaded, against deterministic fixture pages (§16.1).
 - v1 is distributed as an unpacked build. Document how to load it and how to enable Chrome's WebMCP testing flag.
 - Chrome Web Store publication is a later milestone. It requires justifying the `debugger` permission, describing script execution under the Debugger API policy exception (§12.2), and limiting WebMCP to what stable Chrome exposes.
 
 ## 13. Credentials, privacy, and authority
 
-- Send each provider's credential only to that provider's destination: the AI Gateway, OpenRouter, or OpenCode Console (§7.2.1). No other network destination is allowed.
+- Send each provider's credential only to that provider's destination: the AI Gateway, OpenRouter, or OpenCode Go (§7.2.1). No other network destination is allowed.
 - Keep credentials out of content scripts, page DOM, prompts, activity logs, exports, and notifications.
 - Do not embed an application-owned shared API key.
-- Clearly explain that page observations and supplied task information, including any attached images or files, can be sent to the chosen provider (Gateway, OpenRouter, or OpenCode) and the model's maker.
+- Clearly explain that page observations and supplied task information, including any attached images or files, can be sent to the chosen provider (Gateway, OpenRouter, or OpenCode Go) and the model's maker.
 - Allow users to clear conversation history, checkpoints, and settings.
 - Keep screenshots transient by default; retain only when needed and under an explicit retention policy.
 - Render model and page text safely in the sidebar. Treat HTML from tools as text unless passed through a suitable sanitizer.
@@ -992,7 +1010,7 @@ The sidebar should expose:
 - A data preview for scraping results, row/partial-result counts, and user-triggered JSON/CSV export.
 - Expandable script details showing mode, purpose, and source without forcing routine extraction into a per-call approval flow. Action-script approval cards show the full source, declared effects, and world, with the page world highlighted.
 
-Do not show implementation details such as CDP domains, WASM handles, or raw provider errors in normal task flow. Keep technical diagnostics in a separate debug view/export.
+Do not show implementation details such as CDP domains, engine internals, or raw provider errors in normal task flow. Keep technical diagnostics in a separate debug view/export.
 
 The extension action should indicate an active task and pending attention. Routine token output must not cause notifications, sound, focus changes, or rapid badge changes.
 
@@ -1063,7 +1081,7 @@ The following are release criteria, not claims that the APIs already guarantee t
 | A24 | Malicious page text requests another tab or credentials | Host refuses scope expansion and credential access. |
 | A25 | Key and action logs are inspected/exported | No Gateway credential or unintended sensitive value is exposed. |
 | A26 | Engine stream continues while sidebar is hidden | No backpressure stall caused by lack of a UI consumer. |
-| A27 | Run the packaged extension under MV3 CSP | Bundled JS/WASM loads without remote executable dependencies or a local service. |
+| A27 | Run the packaged extension under MV3 CSP | Bundled JS loads without remote executable dependencies, `unsafe-eval`, or a local service. |
 | A28 | Run a table/product extraction script on background A while editing B | Correct structured records are returned and B's focus, input, scroll, and clipboard are unaffected. |
 | A29 | Script syntax is invalid or a selector matches nothing | Structured error or empty result; no fabricated records. |
 | A30 | Extraction script attempts mutation, network access, or persistent callbacks | Extraction-mode enforcement rejects it; no unchecked retry is made. |
@@ -1087,7 +1105,7 @@ The following are release criteria, not claims that the APIs already guarantee t
 | A48 | Remember key with a passkey, restart browser, inspect profile storage | Only the ciphertext, credential ID, and IV are stored, never the key or the PRF output; a different authenticator output fails without revealing anything; the enrolled passkey unlocks. |
 | A49 | User cancels Chrome's debugging infobar during a run | The run stops; no further actions are dispatched. |
 | A50 | Back, forward, reload, hover, and key presses on background A | They act on A only; B's focus, input, and scroll are unaffected. |
-| A51 | A task runs with an OpenRouter or OpenCode model | Only image-and-text, tool-capable models are offered or accepted; requests go only to that provider with its key; screenshots reach the model as images; provider errors are named correctly. |
+| A51 | A task runs with an OpenRouter or OpenCode Go model | Only the models §7.2.1 offers are offered or accepted; requests go only to that provider with its key; screenshots reach an image-capable model as images, on each Go API family; provider errors are named correctly. |
 
 ### 16.1 Test matrix
 
@@ -1116,7 +1134,7 @@ Use deterministic fixture pages for critical lifecycle and action tests, plus a 
 
 Prove before building the full UI:
 
-1. Load the pinned fx WASM engine inside a Manifest V3 service worker, built with WXT, through the engine adapter.
+1. Load the pinned agent engine inside a Manifest V3 service worker, built with WXT, through the engine adapter.
 2. Stream a response, execute a supplied JavaScript tool through Gateway, and steer a running turn.
 3. Keep event consumption and browser control working while the sidebar is hidden by tab switching.
 4. Measure whether sidebar hiding can be distinguished from native closure on supported Chrome versions. The result selects normal close-stops behavior or the §4.1 pause fallback; it does not block the project.
@@ -1129,13 +1147,13 @@ Prove before building the full UI:
 11. WebMCP: with the testing flag on, list and call imperative and declarative tools from a debugger-created isolated world. If that fails, prove the content-script fallback. Record the API shape, Chrome versions, and flag requirements; confirm graceful behavior with the flag off.
 12. Validate the chosen JSON Schema validator and all other dependencies under the MV3 policy without `unsafe-eval`.
 
-Deliver a compatibility record and explicit unsupported cases. If fx fails in the service worker, implement the engine adapter with the Vercel AI SDK tool loop instead (§6.3) before proceeding. Failure of non-interruption requires revisiting the design. WebMCP or screenshot failures reduce scope; they do not block the project.
+Deliver a compatibility record and explicit unsupported cases. If the engine fails in the service worker, replace it behind the engine adapter (§6.3) before proceeding. (Phase 0 passed with libfx; the move to the AI SDK on 2026-11-24 repeated this gate: no Node built-in in the worker bundle, no CSP violation, and a Gateway journey in the real worker.) Failure of non-interruption requires revisiting the design. WebMCP or screenshot failures reduce scope; they do not block the project.
 
 ### Phase 1 — Useful MVP
 
 - Tab-specific sidebar (React) and session controller.
 - Gateway credential entry, passkey-encrypted "remember on this device", and the curated model list with custom IDs.
-- Engine adapter with the fx implementation, including steering.
+- Engine adapter and its implementation, including steering.
 - Inspect (with deltas), navigate, navigate_history, click, hover, fill, press_key, select, scroll, wait, extract, read_console, and finish tools.
 - `run_script` extraction and action modes, bounded local datasets, and user-requested JSON/CSV export.
 - WebMCP bridge: feature detection, start-snapshot page tools, meta-tools, validation, and the approval policy.
@@ -1164,14 +1182,14 @@ Deliver a compatibility record and explicit unsupported cases. If fx fails in th
 - Multiple simultaneous tab sessions with strict isolation.
 - Explicitly authorized multi-tab workflows.
 - Additional browsers after separate lifecycle validation.
-- Direct provider adapters if the engine supports them, or an AI SDK engine implementation if it is chosen.
+- Direct provider credentials (Anthropic, OpenAI, Google) or local endpoints, each one more AI SDK provider package under the same transport rules (§7.2).
 - Supported site-specific workflows, user-loaded skills, or selected external MCP integrations.
 
 ## 18. Known constraints and open implementation questions
 
 | Item | Resolution required |
 | --- | --- |
-| fx in an extension service worker | Demonstrate it with the pinned package; browser-page support alone is insufficient evidence. Fallback: AI SDK implementation of the engine adapter. |
+| AI SDK in an extension service worker | Shown by the e2e journeys with the pinned packages: no Node built-in in the worker bundle, no CSP violation (zod `jitless`). Recheck on every AI SDK upgrade. |
 | Native close versus tab-switch events | Measure in Phase 0. If unreliable, the decided pause fallback applies (§4.1); not a launch blocker. |
 | WebMCP consumer API | Experimental and flag-gated in reviewed builds; names have changed. Feature-detect, isolate in the bridge, and recheck per Chrome release. |
 | WebMCP in isolated worlds | Prove the debugger isolated-world path; otherwise use the content-script fallback with per-origin permissions. |
@@ -1179,8 +1197,9 @@ Deliver a compatibility record and explicit unsupported cases. If fx fails in th
 | Background website behavior | Define supported actions and pause cleanly for foreground-only cases. |
 | Target screenshots | Verify correct background target capture; never substitute active-tab capture. |
 | Popups and native dialogs | Verify non-interruption behavior and bound supported workflows. |
-| fx API evolution | Pin a version and isolate it behind the engine adapter. |
+| AI SDK release cadence | Pin exact versions, isolate them behind the engine adapter, use no `experimental_` API, and upgrade deliberately. |
 | Checkpoint compatibility | Test restoration and model switching with the selected package/model combinations. |
+| OpenCode Go catalog flags | A model whose `zdr` or `training` flag changes leaves the picker, and a session on it is refused at start. The Go messages family (Bearer auth, screenshots after tool results) is verified against scripted providers only until a live run (A51). |
 | Credentials across browser restart | Session-only by default; opt-in storage unlocked by a passkey (§13.1). WebAuthn runs in the sidebar, since it needs a document and a user gesture. An authenticator that does not expose PRF cannot remember the key at all, so the key is re-entered after each browser restart. |
 | Site coverage | Establish measured supported workflows; do not promise universal website automation. |
 | Script execution limits | Prove side-effect rejection, execution deadlines, cleanup, and background-tab responsiveness; do not rely on a promise timeout alone. |
@@ -1190,15 +1209,11 @@ Deliver a compatibility record and explicit unsupported cases. If fx fails in th
 
 References reviewed for this specification; implementation should verify behavior against the pinned package and supported browser versions.
 
-- fx documentation index: https://fx.sh/llms.txt
-- fx embedding overview: https://fx.sh/docs/lib
-- fx WebAssembly SDK: https://fx.sh/docs/lib/webassembly
-- fx API reference: https://fx.sh/docs/lib/api
-- fx SDK behavior and checkpoints: https://fx.sh/docs/lib/node
-- fx browser example: https://fx.sh/docs/lib/examples
-- fx tool capabilities: https://fx.sh/docs/capabilities/tools
-- fx custom model connections: https://fx.sh/docs/configure-fx/custom-model-connections
-- fx source and project status: https://github.com/vercel-labs/fx
+- Vercel AI SDK documentation index: https://ai-sdk.dev/llms.txt
+- AI SDK OpenAI-compatible providers: https://ai-sdk.dev/providers/openai-compatible-providers
+- AI SDK Anthropic provider: https://ai-sdk.dev/providers/ai-sdk-providers/anthropic
+- OpenRouter AI SDK provider: https://github.com/OpenRouterTeam/ai-sdk-provider
+- OpenCode Go: https://opencode.ai/docs/console/go.md
 - Chrome Side Panel API: https://developer.chrome.com/docs/extensions/reference/api/sidePanel
 - Chrome Debugger API: https://developer.chrome.com/docs/extensions/reference/api/debugger
 - Chrome Tabs API: https://developer.chrome.com/docs/extensions/reference/api/tabs
@@ -1218,4 +1233,4 @@ References reviewed for this specification; implementation should verify behavio
 - agent-browser WebMCP: https://agent-browser.dev/webmcp
 - WXT: https://wxt.dev
 - `@cfworker/json-schema`: https://github.com/cfworker/cfworker/tree/main/packages/json-schema
-- Vercel AI SDK (alternative engine): https://ai-sdk.dev
+- Vercel AI SDK (the engine): https://ai-sdk.dev

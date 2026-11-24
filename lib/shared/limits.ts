@@ -44,8 +44,8 @@ export const LIMITS = {
   webmcpCallDeadlineMs: 30_000,
   webmcpResultMaxBytes: 64 * 1024,
 
-  // Attachments (libfx 0.0.16: at most 8 images, 3.75 MiB raw per image, 6 MiB raw for a prompt's images, 8 MiB
-  // frame). These stay under those, with room for the prompt text itself.
+  // Attachments: bounded so a prompt's images stay under providers' per-image and request size limits, with room for the
+  // prompt text itself.
   attachmentFilesMax: 8,
   attachmentImageBytes: 3_500_000,
   attachmentImagesBytes: 4_500_000,

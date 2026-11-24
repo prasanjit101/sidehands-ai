@@ -1,4 +1,4 @@
-// End-to-end journeys (spec §16): the real extension (service worker, fx engine WASM, controller, tools,
+// End-to-end journeys (spec §16): the real extension (service worker, AI SDK engine, controller, tools,
 // driver, sidebar UI) against the fixture site, with the model replaced by a scripted Gateway inside the
 // service worker (gateway-stub.ts). No API key, no network. See tests/e2e/README.md "Journeys".
 
@@ -756,8 +756,8 @@ async function steer(sb: Page, text: string): Promise<void> {
   await expect(activityLog(sb).locator('li', { hasText: text })).toContainText('You · steering');
 }
 
-// J7b — A47, spec §3.6 (regression): fx reports a steer as applied the moment it queues it, and drops it if the turn
-// ends first. A steer no model request carried was lost without a word when the user stopped the run.
+// J7b — A47, spec §3.6 (regression): a steer is delivered only when the next model request is built; one queued when
+// the turn ends never reaches the model. It was once lost without a word when the user stopped the run.
 test('J7b a steer the model never received is reported as not delivered on Stop (A47)', async ({ ext }) => {
   const a = await tab(ext, 'form.html');
   const sb = track(await sidebarFor(ext, a.tabId));
@@ -775,8 +775,8 @@ test('J7b a steer the model never received is reported as not delivered on Stop 
   expect(stub!.requests[0]!.raw).not.toContain(STEER);
 });
 
-// J7c — A47, spec §3.6: a steer sent while the model writes the response that ends the turn. fx takes it into one more
-// request of the same turn; the host must not also resend it as a follow-up. It reaches the model once.
+// J7c — A47, spec §3.6: a steer sent while the model writes the response that ends the turn. The engine takes it into one
+// more request of the same turn; the host must not also resend it as a follow-up. It reaches the model once.
 test('J7c a steer sent during the final model response still reaches the model, once (A47)', async ({ ext }) => {
   const a = await tab(ext, 'form.html');
   const sb = track(await sidebarFor(ext, a.tabId));
@@ -1638,7 +1638,7 @@ test('J16b a file chooser opened in a cross-origin iframe on background A pauses
   stub!.rethrow();
 });
 
-// window: tests/unit/fx-engine.test.ts; a body that stalls mid-stream: tests/unit/gateway-fetch.test.ts.)
+// window: tests/unit/ai-sdk-engine.test.ts; a body that stalls mid-stream: tests/unit/gateway-fetch.test.ts.)
 test('J17 a rejected key fails with a clear message and next step; a transient outage is retried (A21)', async ({ ext }) => {
   const a = await tab(ext, 'form.html');
   const sb = track(await sidebarFor(ext, a.tabId));
@@ -2305,7 +2305,7 @@ test('J26 the toolbar button on tab B gives B its own sidebar while A\'s task ru
 // --- Model providers (spec §7.2, §13) ----------------------------------------------------------------------------------
 
 /** Choose `provider` in A's sidebar and connect it with a dummy key (only the stub ever sees it). */
-async function connectProvider(sb: Page, provider: 'openrouter' | 'opencode' | 'opencode-go', keyLabel: string, key: string): Promise<void> {
+async function connectProvider(sb: Page, provider: 'openrouter' | 'opencode-go', keyLabel: string, key: string): Promise<void> {
   await sb.locator('#provider').selectOption(provider);
   await sb.getByLabel(keyLabel).fill(key);
   await sb.getByRole('button', { name: 'Save key' }).click();
@@ -2324,8 +2324,8 @@ async function resetProvider(ext: ExtensionBrowser, sb: Page, tabId: number, pro
 }
 
 const OPENROUTER_CHAT = 'https://openrouter.ai/api/v1/chat/completions';
-const OPENCODE_CHAT = 'https://opencode.ai/inference/openai/v1/chat/completions';
 const OPENCODE_GO_CHAT = 'https://opencode.ai/inference/go/openai/v1/chat/completions';
+const OPENCODE_GO_MESSAGES = 'https://opencode.ai/inference/go/anthropic/v1/messages';
 
 // J27 — spec §7.2, §13: an OpenRouter session. Only models that take images and text and call tools are offered; the task
 // runs on A through OpenRouter's chat completions API with the OpenRouter key; the screenshot reaches the model as an
@@ -2352,22 +2352,23 @@ test('J27 an OpenRouter session offers only image- and tool-capable models and w
     expect(stub!.requests.every((r) => r.url === OPENROUTER_CHAT && r.bearer)).toBe(true);
     expect(JSON.parse(stub!.requests[0]!.raw)).toMatchObject({ model: 'acme/vision-agent', stream: true });
     expect(offeredTools(stub!.requests[0]!)).toContain('capture_page');
-    // The page screenshot went to the model as an image (fx forwards it because the route lists the model as vision-capable).
+    // The page screenshot went to the model as an image, in a user message after the tool result (spec §7.7).
     expect(stub!.requests.some((r) => /"image_url":\{"url":"data:image\/(png|jpeg);base64,/.test(r.raw))).toBe(true);
   } finally {
     await resetProvider(ext, sb, a.tabId, 'openrouter');
   }
 });
 
-// J29 — spec §7.2, §13: an OpenCode Console session. Only models that take images and text, call tools, and speak chat
-// completions natively are offered; the task runs through Console's chat completions API with the Console key, carrying
-// the per-conversation session header, and the screenshot reaches the model as an image.
-test('J29 an OpenCode session offers only its chat-completions models and runs through Console alone', async ({ ext }) => {
+// J29 — spec §7.2.1, §13: OpenCode Go offers only zero-retention, non-training models on a family it speaks, all
+// labeled untested. A chat-completions model runs through Go's OpenAI endpoint with the Go key and one
+// `x-opencode-session` for the conversation, and the screenshot reaches the model as an image.
+test('J29 an OpenCode Go session offers only retention-free models and runs a chat-completions model through Go alone', async ({ ext }) => {
   const a = await tab(ext, 'form.html');
   const sb = track(await sidebarFor(ext, a.tabId));
   try {
-    await connectProvider(sb, 'opencode', 'OpenCode Console API key', 'oc_sk_e2e_dummy_0123456789');
-    await expect.poll(() => sb.locator('#model option').allTextContents()).toEqual(['Acme Vision Agent (untested)', 'Kimi K3 (untested)']);
+    await connectProvider(sb, 'opencode-go', 'OpenCode Go API key', 'oc_sk_e2e_go_0123456789');
+    await expect.poll(() => sb.locator('#model option').allTextContents()).toEqual(['Kimi K3 (untested)', 'Qwen3.8 Flash (untested)']);
+    await sb.locator('#model').selectOption('opencode-go:kimi-k3');
 
     stub!.script(
       callTool('inspect_page', { mode: 'interactive' }),
@@ -2379,37 +2380,43 @@ test('J29 an OpenCode session offers only its chat-completions models and runs t
     await expect(statusOf(sb)).toHaveText(/Completed/, { timeout: 45_000 });
 
     expect(stub!.requests.length).toBeGreaterThanOrEqual(3);
-    expect(stub!.requests.every((r) => r.url === OPENCODE_CHAT && r.bearer)).toBe(true);
-    // Console routes a conversation by this id (Go requires it); every request of the turn carries the same one.
+    expect(stub!.requests.every((r) => r.url === OPENCODE_GO_CHAT && r.bearer)).toBe(true);
+    // Go routes a conversation by this id; every request of the conversation carries the same one.
     const sessions = new Set(stub!.requests.map((r) => r.session));
     expect(sessions.size).toBe(1);
-    expect([...sessions][0]).toMatch(/\S/);
-    expect(JSON.parse(stub!.requests[0]!.raw)).toMatchObject({ model: 'acme-vision-agent', stream: true, stream_options: { include_usage: true } });
+    expect([...sessions][0]).toMatch(/^ses_[0-9a-f]{32}$/);
+    expect(JSON.parse(stub!.requests[0]!.raw)).toMatchObject({ model: 'kimi-k3', stream: true, max_tokens: 32_768 });
     expect(offeredTools(stub!.requests[0]!)).toContain('capture_page');
     expect(stub!.requests.some((r) => /"image_url":\{"url":"data:image\/(png|jpeg);base64,/.test(r.raw))).toBe(true);
   } finally {
-    await resetProvider(ext, sb, a.tabId, 'opencode');
+    await resetProvider(ext, sb, a.tabId, 'opencode-go');
   }
 });
 
-// J29b — spec §7.2: OpenCode Go is its own provider: the Go endpoint and the Go key, offering our shortlist without
-// the untested label that the pay-as-you-go catalog entries carry.
-test('J29b an OpenCode Go session uses the Go endpoint and our shortlist', async ({ ext }) => {
+// J29b — spec §7.2.1: a Go model on the Anthropic messages family runs through Go's messages endpoint with Bearer auth
+// and the session header; the screenshot follows the tool result as an image block.
+test('J29b an OpenCode Go messages-family model runs a tool turn with a screenshot through Go alone', async ({ ext }) => {
   const a = await tab(ext, 'form.html');
   const sb = track(await sidebarFor(ext, a.tabId));
   try {
     await connectProvider(sb, 'opencode-go', 'OpenCode Go API key', 'oc_sk_e2e_go_0123456789');
-    await expect.poll(() => sb.locator('#model option').allTextContents()).toEqual(['Kimi K3']);
+    await expect.poll(() => sb.locator('#model option').allTextContents()).toContain('Qwen3.8 Flash (untested)');
+    await sb.locator('#model').selectOption('opencode-go:qwen3.8-flash');
 
     stub!.script(
       callTool('inspect_page', { mode: 'interactive' }),
+      () => callTool('capture_page', {}),
       () => callTool('finish', { status: 'success', summary: 'Read the form.', evidence: 'The form has Name, Email and Message fields.' }),
       done('The form has three fields.'),
     );
     await startTask(sb, 'What fields does this form have?');
     await expect(statusOf(sb)).toHaveText(/Completed/, { timeout: 45_000 });
-    expect(stub!.requests.every((r) => r.url === OPENCODE_GO_CHAT && r.bearer && r.session)).toBe(true);
-    expect(JSON.parse(stub!.requests[0]!.raw)).toMatchObject({ model: 'kimi-k3' }); // the shortlist entry, not acme-vision-agent
+
+    expect(stub!.requests.every((r) => r.url === OPENCODE_GO_MESSAGES && r.bearer && r.session)).toBe(true);
+    expect(new Set(stub!.requests.map((r) => r.session)).size).toBe(1);
+    expect(JSON.parse(stub!.requests[0]!.raw)).toMatchObject({ model: 'qwen3.8-flash', stream: true, max_tokens: 32_768 });
+    expect(offeredTools(stub!.requests[0]!)).toContain('capture_page');
+    expect(stub!.requests.some((r) => /"type":"image","source":\{"type":"base64","media_type":"image\/(png|jpeg)"/.test(r.raw))).toBe(true);
   } finally {
     await resetProvider(ext, sb, a.tabId, 'opencode-go');
   }

@@ -1,22 +1,23 @@
 // Scripted AI Gateway for journey tests: no API key, no network (spec §16.1).
 //
 // The engine reaches the Gateway through globalThis.fetch, read lazily (lib/engine/gateway-fetch.ts), so an
-// override installed in the extension service worker answers every model request. fx also fetches its
-// packaged WASM; chrome-extension:// URLs pass through to the real fetch.
+// override installed in the extension service worker answers every model request. Other URLs (e.g.
+// chrome-extension://) pass through to the real fetch.
 //
 // The script runs in Node, not in the worker: the worker parks each model request and the Node side takes it,
 // computes the reply (a step may be a function of the request, e.g. find [ref=e5] in the last snapshot) and
 // posts the reply back. Steps can therefore close over test state, await test-controlled promises (to hold a
 // request open), and use Node helpers, while the code passed to sw.evaluate stays self-contained.
 //
-// Wire format: the one proven in tests/unit/fx-engine.test.ts (its gateway() helper): a POST answered with
-// `text/event-stream` lines `data: <AI SDK stream part>\n\n`, or a JSON error body with an HTTP status;
-// GET /coding-agent/v1/models answered with `{ object: 'list', data: catalog }`.
+// Wire format: the one proven in tests/unit/ai-sdk-engine.test.ts: a POST answered with `text/event-stream` lines
+// `data: <AI SDK stream part>\n\n`, or a JSON error body with an HTTP status; GET /v1/models answered with
+// `{ object: 'list', data: catalog }`.
 //
-// OpenRouter and OpenCode sessions (spec §7.2) reach their providers instead: the same override answers
-// POST <provider>/…/chat/completions, re-encoding the scripted parts as OpenAI chat-completion chunks, and the
-// catalog GET with OPENROUTER_CATALOG or OPENCODE_CATALOG. A request in OpenAI shape gets a `prompt` view
-// (asPrompt) so the helpers below read it the same way.
+// OpenRouter and OpenCode Go sessions (spec §7.2) reach their providers instead: the same override answers
+// POST …/chat/completions with the scripted parts re-encoded as OpenAI chat-completion chunks, POST …/messages
+// (Go's Anthropic family) as Anthropic stream events, and the catalog GETs with OPENROUTER_CATALOG or
+// OPENCODE_GO_CATALOG. A request in either shape gets a `prompt` view (asPrompt) so the helpers below read it the
+// same way.
 
 import type { Worker } from '@playwright/test';
 
@@ -45,37 +46,58 @@ export const OPENROUTER_CATALOG = [
   { id: 'acme/vision-no-tools', name: 'Acme Vision No Tools', context_length: 128_000, architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] }, supported_parameters: ['temperature'] },
 ];
 
-/** OpenCode Console's catalog for the e2e build: one pay-as-you-go model, one on our Go shortlist, and two it must hide. */
-const opencodeEntry = (id: string, name: string, extra: Record<string, unknown> = {}) => ({
+/**
+ * OpenCode Go's catalog for the e2e build (spec §7.2.1): a chat-completions model and an Anthropic-messages model it
+ * offers, and three it must hide (trains on inputs, keeps data, speaks only the responses API).
+ */
+const goEntry = (id: string, name: string, extra: Record<string, unknown> = {}) => ({
   id,
   name,
-  modalities: { input: ['text', 'image/png'], output: ['text'] },
+  type: 'chat',
+  modalities: { input: ['text', 'image/jpeg', 'image/png'], output: ['text'] },
   capabilities: { tools: { supported: true } },
   limit: { context: 128_000, output: 64_000 },
-  api: { 'chat-completions': { base_url: 'https://opencode.ai/inference/openai/v1' } },
+  api: { 'chat-completions': { base_url: 'https://opencode.ai/inference/go/openai/v1' } },
+  recommended_api: 'chat-completions',
   cost: { text: { output: { price: 3 } } },
+  go: { training: false, zdr: true },
   ...extra,
 });
-export const OPENCODE_CATALOG = [
-  opencodeEntry('acme-vision-agent', 'Acme Vision Agent'),
-  opencodeEntry('kimi-k3', 'Kimi K3'),
-  opencodeEntry('acme-text-only', 'Acme Text Only', { modalities: { input: ['text'], output: ['text'] } }),
-  opencodeEntry('acme-messages-only', 'Acme Messages Only', { api: { messages: { base_url: 'https://opencode.ai/inference/anthropic/v1' } } }),
+export const OPENCODE_GO_CATALOG = [
+  goEntry('kimi-k3', 'Kimi K3'),
+  goEntry('qwen3.8-flash', 'Qwen3.8 Flash', { api: { messages: { base_url: 'https://opencode.ai/inference/go/anthropic/v1' } }, recommended_api: 'messages' }),
+  goEntry('acme-trains', 'Acme Trains', { go: { training: true, zdr: true } }),
+  goEntry('acme-keeps-data', 'Acme Keeps Data', { go: { training: false, zdr: false } }),
+  goEntry('acme-responses', 'Acme Responses', { api: { responses: { base_url: 'https://opencode.ai/inference/go/openai/v1' } }, recommended_api: 'responses' }),
 ];
 
-type ChatMessage = { role: string; content: unknown; tool_call_id?: string; tool_calls?: { id: string; function: { name: string; arguments: string } }[] };
+type ChatMessage = {
+  role: string;
+  content: unknown;
+  tool_call_id?: string;
+  tool_calls?: { id: string; function: { name: string; arguments: string } }[];
+};
+type AnthropicBlock = { type: string; text?: string; id?: string; name?: string; tool_use_id?: string; content?: unknown; source?: { media_type?: string } };
 
-/** An OpenAI chat request seen as the Gateway prompt the helpers read (tool results as tool-result parts). */
+/** An OpenAI chat or Anthropic messages request seen as the Gateway prompt the helpers read (tool results as tool-result parts). */
 function asPrompt(messages: ChatMessage[]): ModelRequest['body']['prompt'] {
   const names = new Map<string, string>();
-  return messages.map((m) => {
+  const result = (id: string, value: unknown) => ({ type: 'tool-result', toolCallId: id, toolName: names.get(id), output: { type: 'text', value: String(value) } });
+  return messages.flatMap((m) => {
     for (const c of m.tool_calls ?? []) names.set(c.id, c.function.name);
-    if (m.role === 'tool') {
-      const id = m.tool_call_id ?? '';
-      return { role: 'tool', content: [{ type: 'tool-result', toolCallId: id, toolName: names.get(id), output: { type: 'text', value: String(m.content) } }] };
-    }
-    const content = typeof m.content === 'string' ? [{ type: 'text', text: m.content }] : m.content;
-    return { role: m.role, content };
+    if (m.role === 'tool') return [{ role: 'tool', content: [result(m.tool_call_id ?? '', m.content)] }];
+    if (typeof m.content === 'string') return [{ role: m.role, content: [{ type: 'text', text: m.content }] }];
+    // OpenRouter sends `content: null` on an assistant message that only calls tools.
+    const blocks = Array.isArray(m.content) ? (m.content as AnthropicBlock[]) : [];
+    for (const b of blocks) if (b.type === 'tool_use') names.set(b.id ?? '', b.name ?? '');
+    // Anthropic: tool results ride in the user message; split them out as a tool message, as the AI SDK prompt has them.
+    const results = blocks.filter((b) => b.type === 'tool_result');
+    const text = (c: unknown) => (typeof c === 'string' ? c : Array.isArray(c) ? (c as AnthropicBlock[]).map((x) => x.text ?? '').join('') : '');
+    const rest = blocks.filter((b) => b.type !== 'tool_result').map((b) => (b.type === 'image' ? { type: 'file', mediaType: b.source?.media_type } : b));
+    return [
+      ...(results.length ? [{ role: 'tool', content: results.map((b) => result(b.tool_use_id ?? '', text(b.content))) }] : []),
+      ...(rest.length ? [{ role: m.role, content: rest }] : []),
+    ];
   });
 }
 /** A scripted step: a fixed reply, or a function of the request (may await, e.g. to hold the request open). */
@@ -170,27 +192,27 @@ export interface SwRequestLog {
 }
 
 /** Runs inside the extension service worker (self-contained: no closures over this module). */
-function installInWorker([catalog, openRouterCatalog, openCodeCatalog]: [unknown[], unknown[], unknown[]]): void {
+function installInWorker([catalog, openRouterCatalog, goCatalog]: [unknown[], unknown[], unknown[]]): void {
   type Waiter = { resolve(r: Response): void; reject(e: unknown): void };
   interface State {
     orig: typeof fetch;
     seq: number;
     queue: { id: number; url: string; raw: string; bearer: boolean; session: string | null }[];
-    waiters: Map<number, Waiter & { openai: boolean }>;
+    waiters: Map<number, Waiter & { wire: 'gateway' | 'openai' | 'anthropic' }>;
     log: { id: number; aborted: boolean; answered: boolean }[];
     catalog: unknown[];
     openRouterCatalog: unknown[];
-    openCodeCatalog: unknown[];
+    goCatalog: unknown[];
     ignoreAbort: boolean;
   }
   const g = globalThis as unknown as { __gw?: State; __gwAnswer?: (id: number, reply: unknown) => boolean };
   if (g.__gw) {
     // Re-install: a fresh script, nothing parked from an earlier test.
     for (const w of g.__gw.waiters.values()) w.reject(new DOMException('stub reset', 'AbortError'));
-    Object.assign(g.__gw, { seq: 0, queue: [], waiters: new Map(), log: [], catalog, openRouterCatalog, openCodeCatalog, ignoreAbort: false });
+    Object.assign(g.__gw, { seq: 0, queue: [], waiters: new Map(), log: [], catalog, openRouterCatalog, goCatalog, ignoreAbort: false });
     return;
   }
-  const st: State = { orig: globalThis.fetch.bind(globalThis), seq: 0, queue: [], waiters: new Map(), log: [], catalog, openRouterCatalog, openCodeCatalog, ignoreAbort: false };
+  const st: State = { orig: globalThis.fetch.bind(globalThis), seq: 0, queue: [], waiters: new Map(), log: [], catalog, openRouterCatalog, goCatalog, ignoreAbort: false };
   g.__gw = st;
   const GATEWAY = 'https://ai-gateway.vercel.sh/';
   const PROVIDERS = ['https://openrouter.ai/', 'https://opencode.ai/'];
@@ -208,10 +230,35 @@ function installInWorker([catalog, openRouterCatalog, openCodeCatalog]: [unknown
       } else if (p.type === 'finish') {
         const reason = FINISH[(p.finishReason as { unified: string }).unified] ?? 'stop';
         chunks.push({ choices: [{ index: 0, delta: {}, finish_reason: reason }] });
-        chunks.push({ choices: [], usage: { prompt_tokens: 10, completion_tokens: 4 } });
+        chunks.push({ choices: [], usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 } });
       }
     }
-    return [...chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`), 'data: [DONE]\n\n'].join('');
+    const frame = (c: object) => `data: ${JSON.stringify({ id: 'gen-e2e', object: 'chat.completion.chunk', created: 1, model: 'stub', ...c })}\n\n`;
+    return [...chunks.map((c) => frame(c as object)), 'data: [DONE]\n\n'].join('');
+  };
+
+  /** Scripted Gateway parts as Anthropic messages stream events (OpenCode Go's messages family). */
+  const toAnthropic = (parts: { type: string; [k: string]: unknown }[]) => {
+    const events: [string, unknown][] = [
+      ['message_start', { type: 'message_start', message: { id: 'msg_e2e', type: 'message', role: 'assistant', model: 'stub', content: [], stop_reason: null, usage: { input_tokens: 10, output_tokens: 0 } } }],
+    ];
+    let index = 0;
+    let stop = 'end_turn';
+    for (const p of parts) {
+      if (p.type === 'text-delta') {
+        events.push(['content_block_start', { type: 'content_block_start', index, content_block: { type: 'text', text: '' } }]);
+        events.push(['content_block_delta', { type: 'content_block_delta', index, delta: { type: 'text_delta', text: p.delta } }]);
+        events.push(['content_block_stop', { type: 'content_block_stop', index: index++ }]);
+      } else if (p.type === 'tool-call') {
+        events.push(['content_block_start', { type: 'content_block_start', index, content_block: { type: 'tool_use', id: p.toolCallId, name: p.toolName, input: {} } }]);
+        events.push(['content_block_delta', { type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: p.input } }]);
+        events.push(['content_block_stop', { type: 'content_block_stop', index: index++ }]);
+        stop = 'tool_use';
+      }
+    }
+    events.push(['message_delta', { type: 'message_delta', delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: 4 } }]);
+    events.push(['message_stop', { type: 'message_stop' }]);
+    return events.map(([e, d]) => `event: ${e}\ndata: ${JSON.stringify(d)}\n\n`).join('');
   };
 
   g.__gwAnswer = (id, reply) => {
@@ -223,9 +270,8 @@ function installInWorker([catalog, openRouterCatalog, openCodeCatalog]: [unknown
     if (typeof reply === 'number') {
       w.resolve(Response.json({ error: { message: 'stubbed provider error', type: 'stub', code: reply } }, { status: reply }));
     } else {
-      const sse = w.openai
-        ? toChunks(reply as { type: string }[])
-        : (reply as unknown[]).map((p) => `data: ${JSON.stringify(p)}\n\n`).join('');
+      const parts = reply as { type: string }[];
+      const sse = w.wire === 'openai' ? toChunks(parts) : w.wire === 'anthropic' ? toAnthropic(parts) : parts.map((p) => `data: ${JSON.stringify(p)}\n\n`).join('');
       w.resolve(new Response(sse, { headers: { 'content-type': 'text/event-stream' } }));
     }
     return true;
@@ -233,13 +279,14 @@ function installInWorker([catalog, openRouterCatalog, openCodeCatalog]: [unknown
 
   globalThis.fetch = async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = input instanceof Request ? input.url : String(input);
-    const openai = PROVIDERS.some((p) => url.startsWith(p));
-    if (!url.startsWith(GATEWAY) && !openai) return st.orig(input, init);
+    const provider = PROVIDERS.some((p) => url.startsWith(p));
+    if (!url.startsWith(GATEWAY) && !provider) return st.orig(input, init);
+    const wire = !provider ? 'gateway' : new URL(url).pathname.endsWith('/messages') ? 'anthropic' : 'openai';
     const method = String(init.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
     if (method === 'GET') {
-      if (openai && new URL(url).pathname === '/api/v1/models') return Response.json({ data: st.openRouterCatalog });
-      if (openai && new URL(url).pathname === '/inference/v1/models') return Response.json({ data: st.openCodeCatalog });
-      if (!openai && /\/models$/.test(new URL(url).pathname)) return Response.json({ object: 'list', data: st.catalog });
+      if (provider && new URL(url).pathname === '/api/v1/models') return Response.json({ data: st.openRouterCatalog });
+      if (provider && new URL(url).pathname === '/inference/go/v1/models') return Response.json({ object: 'list', data: st.goCatalog });
+      if (!provider && /\/models$/.test(new URL(url).pathname)) return Response.json({ object: 'list', data: st.catalog });
       return Response.json({ error: { message: 'not found' } }, { status: 404 });
     }
     const body = init.body ?? (input instanceof Request ? await input.clone().text() : '');
@@ -256,7 +303,7 @@ function installInWorker([catalog, openRouterCatalog, openCodeCatalog]: [unknown
     st.queue.push({ id, url, raw, bearer: /^Bearer \S+$/.test(headers.get('authorization') ?? ''), session: headers.get('x-opencode-session') });
     const signal = init.signal ?? (input instanceof Request ? input.signal : undefined);
     return new Promise<Response>((resolve, reject) => {
-      st.waiters.set(id, { resolve, reject, openai });
+      st.waiters.set(id, { resolve, reject, wire });
       const onAbort = () => {
         entry.aborted = true;
         // ignoreAbort simulates output already on its way: the late reply still arrives (spec A04).
@@ -288,7 +335,7 @@ export class GatewayStub {
   }
 
   static async install(sw: Worker, catalog: unknown[] = DEFAULT_CATALOG): Promise<GatewayStub> {
-    await sw.evaluate(installInWorker, [catalog, OPENROUTER_CATALOG, OPENCODE_CATALOG] as [unknown[], unknown[], unknown[]]);
+    await sw.evaluate(installInWorker, [catalog, OPENROUTER_CATALOG, OPENCODE_GO_CATALOG] as [unknown[], unknown[], unknown[]]);
     return new GatewayStub(sw);
   }
 
@@ -326,7 +373,7 @@ export class GatewayStub {
   /** Point at a restarted worker and install the override there (the old worker's state is gone). */
   async rebind(sw: Worker, catalog: unknown[] = DEFAULT_CATALOG): Promise<void> {
     this.sw = sw;
-    await sw.evaluate(installInWorker, [catalog, OPENROUTER_CATALOG, OPENCODE_CATALOG] as [unknown[], unknown[], unknown[]]);
+    await sw.evaluate(installInWorker, [catalog, OPENROUTER_CATALOG, OPENCODE_GO_CATALOG] as [unknown[], unknown[], unknown[]]);
   }
 
   async dispose(): Promise<void> {

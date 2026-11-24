@@ -1,13 +1,13 @@
 # Project overview
 
-Gentic Browser AI is a Chrome and Microsoft Edge (MV3, 142+) extension: a tab-specific sidebar agent that inspects and operates its assigned tab — navigate, click, fill, scroll, run scraping/action scripts, and call WebMCP page tools — while the user keeps working in other tabs. There is no backend; all logic runs in the extension and models are reached with a user-supplied key through Vercel AI Gateway, OpenRouter, or OpenCode Console (the latter two translated from fx's Gateway protocol; see `docs/implementation/providers.md`).
+Gentic Browser AI is a Chrome and Microsoft Edge (MV3, 142+) extension: a tab-specific sidebar agent that inspects and operates its assigned tab — navigate, click, fill, scroll, run scraping/action scripts, and call WebMCP page tools — while the user keeps working in other tabs. There is no backend; all logic runs in the extension and models are reached with a user-supplied key through Vercel AI Gateway, OpenRouter, or OpenCode Go, each through its own AI SDK provider package with no translation layer (see `docs/implementation/providers.md`).
 
 `spec.md` is the source of truth for behavior, architecture, and the phased delivery plan. Read the relevant section before changing behavior, and cite it (`spec §x.y`) in comments where a rule is non-obvious.
 
 ## Stack
 
 - WXT (Vite-based MV3 framework), React 19, TypeScript, pnpm
-- Agent engine: `libfx/wasm` (`createFxEngine()`) behind an engine-neutral adapter; Vercel AI SDK tool loop is the fallback (spec §6.3)
+- Agent engine: Vercel AI SDK (`ai`) behind an engine-neutral adapter (spec §6.3)
 - Browser control: `chrome.debugger` / Chrome DevTools Protocol
 
 ## Layout

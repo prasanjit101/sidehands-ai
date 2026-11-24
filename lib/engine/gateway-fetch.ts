@@ -1,7 +1,7 @@
 // Destination-restricted transport for the engine (spec §7.2, §13).
-// Exactly one model provider's origin (the AI Gateway unless `origin` says otherwise) and the extension's own packaged
-// assets can be reached; anything else is rejected before any network I/O, so page content can never steer requests
-// elsewhere, and a provider's key can never reach another provider.
+// Exactly one model provider's origin (the AI Gateway unless `origin` says otherwise) can be reached; anything else is
+// rejected before any network I/O, so page content can never steer requests elsewhere, and a provider's key can never
+// reach another provider.
 
 import { GATEWAY_ORIGIN, LIMITS } from '../shared/limits';
 
@@ -35,8 +35,7 @@ export function createGatewayFetch(
 
   const gatewayFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const raw = input instanceof Request ? input.url : String(input);
-    const target = classify(raw, origin);
-    if (!target) {
+    if (!allowed(raw, origin)) {
       report({ url: describe(raw), ms: 0, error: 'blocked_destination' });
       throw new TypeError(`Blocked request to a destination other than the model provider: ${describe(raw)}`);
     }
@@ -58,10 +57,11 @@ export function createGatewayFetch(
         ...init,
         signal: AbortSignal.any(signals),
         // A redirect would re-send the credential and page-derived prompt to wherever it points (spec §13).
-        ...(target === 'provider' ? { redirect: 'error' as const, credentials: 'omit' as const } : {}),
+        redirect: 'error',
+        credentials: 'omit',
       });
       report({ url: describe(raw), status: response.status, ms: ms() });
-      return target === 'provider' ? idleBounded(response, idleMs, timeout) : response;
+      return idleBounded(response, idleMs, timeout);
     } catch (error) {
       report({ url: describe(raw), ms: ms(), error: error instanceof Error ? error.name : 'Error' });
       throw error;
@@ -106,27 +106,14 @@ function idleBounded(response: Response, ms: number, request: AbortController): 
   return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
 }
 
-function classify(raw: string, origin: string): 'provider' | 'extension' | null {
+function allowed(raw: string, origin: string): boolean {
   let url: URL;
   try {
     url = new URL(raw);
   } catch {
-    return null;
+    return false;
   }
-  if (url.username || url.password) return null;
-  if (url.protocol === 'https:' && url.origin === origin) return 'provider';
-  // Compare protocol + host, not `origin`: non-special schemes have origin "null" outside Chrome.
-  const own = extensionBase();
-  if (own && own.host && url.protocol === own.protocol && url.host === own.host) return 'extension';
-  return null;
-}
-
-function extensionBase(): URL | null {
-  try {
-    return new URL(browser.runtime.getURL('/'));
-  } catch {
-    return null;
-  }
+  return !url.username && !url.password && url.protocol === 'https:' && url.origin === origin;
 }
 
 function describe(raw: string): string {

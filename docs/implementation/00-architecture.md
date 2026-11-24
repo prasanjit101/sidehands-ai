@@ -15,7 +15,8 @@ lib/
   shared/types.ts protocol.ts limits.ts diag.ts image-type.ts   contracts (types/constants only, diag ring, image signatures)
   shared/attention-notice.ts    opt-in attention notice mirroring the `!` badge; a click opens the tab's own sidebar (spec §10, §12.1)
   engine/types.ts               AgentEngine contract (spec §6.3)
-  engine/fx.ts                  the only file importing `libfx` (spec §7)
+  engine/ai-sdk.ts              AI SDK engine: host-owned streamText loop (spec §7)
+  engine/providers.ts           AI SDK model per provider route; with ai-sdk.ts, the only AI SDK importers (spec §7.2.1)
   engine/gateway-fetch.ts       destination-restricted fetch (spec §7.2, §13)
   agent/models.ts               curated model list + image support (spec §7.2)
   agent/instructions.ts         system instructions builder (spec §7.3)
@@ -55,20 +56,26 @@ tests/
 
 Final, reviewed APIs (with behavior details and integration obligations) are in each module's own doc in this folder; where this section and a module doc differ, the module doc wins.
 
-### lib/engine/fx.ts
+### lib/engine/ai-sdk.ts
 ```ts
-export const fxEngine: AgentEngine;   // id 'fx', version '0.0.16', capabilities {checkpoint:true, steer:true, imageToolResults:true}
+export const aiSdkEngine: AgentEngine;   // id 'ai-sdk', version '7.0.180', capabilities {checkpoint:true, steer:true, imageToolResults:true}
+export function redactError(error: unknown, secret: string): Error;
 ```
-- Imports from `libfx/wasm` (fx-sdk.js) and passes `wasm: browser.runtime.getURL('/fx-core.wasm')` (packaged by wxt.config.ts).
-- Uses `createFxEngine()` (0.0.16); every host tool sets `idempotent: false`, so fx runs browser-control calls one at a time.
-- Converts `ToolOutcome` with `images` to `{type:'libfx.tool-result', text, images}`; otherwise returns the outcome object.
-- Maps fx events: text_delta→text, tool_start→tool_start, tool_end→tool_end, user_message→steering_applied (sent when fx queues a steer, so the controller tracks delivery by model requests instead); drops reasoning.
+- One `streamText` call per step over a JSON history the conversation keeps; `toolCallConcurrency: 1`, so browser-control calls run one at a time.
+- A tool result is the outcome's JSON (`error-text` for a failed status); screenshots follow the step's tool results in a host-written user message, only for a model that reads images.
+- Maps stream parts: text-delta→text, tool-call→tool_start, tool-result/tool-error→tool_end; drops reasoning. Queued steering enters the history before the next step and emits steering_applied once the provider accepts that request, which means delivered.
+
+### lib/engine/providers.ts
+```ts
+export function languageModel(route: ModelRoute, apiKey: string, fetch: typeof globalThis.fetch, sessionId?: string): LanguageModel;
+```
+Gateway, OpenRouter, or OpenCode Go (chat completions or Anthropic messages); see [providers.md](providers.md).
 
 ### lib/engine/gateway-fetch.ts
 ```ts
-export function createGatewayFetch(opts?: { timeoutMs?: number; idleMs?: number; onRequest?(info: { url: string; status?: number; ms: number; error?: string }): void }): typeof fetch;
+export function createGatewayFetch(opts?: { timeoutMs?: number; idleMs?: number; origin?: string; onRequest?(info: { url: string; status?: number; ms: number; error?: string }): void }): typeof fetch;
 ```
-Allows only `GATEWAY_ORIGIN` (https) and same-extension URLs (the wasm asset). Preserves the caller's AbortSignal, adds a header timeout and an idle timeout on the Gateway body, never logs headers.
+Allows only its one provider origin (https; the AI Gateway by default). Preserves the caller's AbortSignal, adds a header timeout and an idle timeout on the response body, never logs headers.
 
 ### lib/agent/models.ts
 ```ts
@@ -89,13 +96,13 @@ export function promptInput(text: string, attachments?: readonly Attachment[]): 
 export function appendText(prompt: EnginePrompt, text: string): EnginePrompt;                  // a queued note after the prompt's own text
 ```
 Text files become delimited `<attachment name type>` blocks (content defanged against its own closing tag, clipped, capped
-total); images become image blocks after the text, as libfx takes them.
+total); images become image blocks after the text, as the engine takes them.
 
 ### lib/shared/image-type.ts
 ```ts
 export function imageTypeOf(bytes: Uint8Array): ImageMime | null;  // PNG, JPEG, GIF or WebP, by its signature
 ```
-The same signatures libfx checks. The sidebar uses it to correct or refuse a mislabelled image before sending, and the
+The four image types the engine accepts. The sidebar uses it to correct or refuse a mislabelled image before sending, and the
 worker uses it on the command so a mismatched image is a refused command rather than a failed turn.
 
 ### lib/cdp/driver.ts
