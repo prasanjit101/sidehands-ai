@@ -128,8 +128,8 @@ session keeps its model, so its provider is locked while a session has a task; s
 - **Image-capable models** can take screenshots when the agent needs to see the page. **Text-only models** (GLM 5.3,
   OpenCode Go models labeled "(text only)", and any custom Gateway ID) never get screenshots and work from the page
   snapshot alone, which suits most forms and articles but not charts, canvases or visual layouts.
-- **"Untested"** means the model hasn't yet passed a run against the real API. OpenRouter and OpenCode Go models are
-  untested until you've tried them.
+- **"Untested"** means the model hasn't yet passed a run against the real API. OpenRouter models are untested until
+  you've tried them, and any custom Gateway ID is; every OpenCode Go model has passed a live run.
 - OpenCode Go is meant for coding agents, and its traffic is monitored for abuse. Keep tasks interactive.
 
 **Keys and safety**

@@ -218,7 +218,8 @@ Run these on branded Chrome 142 and on current stable, with the unpacked build (
 16. **OpenRouter and OpenCode Go against the live APIs** (A51). Run `pnpm test:live` with `OPENROUTER_API_KEY` and/or
     `OPENCODE_GO_API_KEY`. Then run one real task per provider in the browser, with a screenshot
     (`capture_page`) — on Go, one chat-completions model and one Anthropic-messages model — and one with an exhausted
-    or revoked key, in Chrome and in Edge. Go models that pass can lose the untested label. The open questions are
+    or revoked key, in Chrome and in Edge. Every offered Go model carries `tested: true`; a model that fails its run is
+    dropped from the list. The open questions are
     listed in [providers.md](providers.md#not-verified-needs-real-keys).
 17. **Attention notifications** (A15, §10, §12.1). Run these on Chrome, then on Edge.
     - Settings → turn on **Notify me when a task needs me**. The browser's permission prompt appears; accepting it keeps

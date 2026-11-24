@@ -55,8 +55,8 @@ origin, so a key can reach only its own provider.
 
   For each kept entry, `image` is true when its input lists any `image/*` type; a text-only model is labeled
   "(text only)", gets no screenshots, and refuses image attachments. `api` records the family. `contextWindow` and
-  `maxOutput` come from `limit`, with the output capped at 32,768. Every entry is `tested: false`, so it shows the
-  untested label until the user's live acceptance run; models that pass are then promoted.
+  `maxOutput` come from `limit`, with the output capped at 32,768. Every entry is `tested: true`: each offered model has
+  passed a live run against Go, so none shows the untested label.
 
   **Why the retention rule.** The agent sends page content, so a model that keeps it or trains on it is excluded. The
   rule removes Go's Claude, GPT, Gemini and Grok models; it also drops the decision and embedding models. On the

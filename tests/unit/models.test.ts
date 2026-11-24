@@ -160,9 +160,9 @@ describe('opencodeGoModels', () => {
       ],
     });
     expect(out).toEqual([
-      { id: 'opencode-go:glm-5.3', label: 'Name of glm-5.3 (text only)', image: false, tested: false, provider: 'opencode-go', api: 'chat-completions', contextWindow: 1_000_000, maxOutput: 16_000 },
-      { id: 'opencode-go:kimi-k3', label: 'Name of kimi-k3', image: true, tested: false, provider: 'opencode-go', api: 'chat-completions', contextWindow: 1_048_576, maxOutput: 32_768 },
-      { id: 'opencode-go:qwen3.8-flash', label: 'Name of qwen3.8-flash', image: true, tested: false, provider: 'opencode-go', api: 'messages', contextWindow: 200_000, maxOutput: 32_768 },
+      { id: 'opencode-go:glm-5.3', label: 'Name of glm-5.3 (text only)', image: false, tested: true, provider: 'opencode-go', api: 'chat-completions', contextWindow: 1_000_000, maxOutput: 16_000 },
+      { id: 'opencode-go:kimi-k3', label: 'Name of kimi-k3', image: true, tested: true, provider: 'opencode-go', api: 'chat-completions', contextWindow: 1_048_576, maxOutput: 32_768 },
+      { id: 'opencode-go:qwen3.8-flash', label: 'Name of qwen3.8-flash', image: true, tested: true, provider: 'opencode-go', api: 'messages', contextWindow: 200_000, maxOutput: 32_768 },
     ]);
     expect(JSON.stringify(out)).not.toContain('evil.example');
   });

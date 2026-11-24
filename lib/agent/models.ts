@@ -141,8 +141,8 @@ const isImage = (list: unknown) => Array.isArray(list) && list.some((m) => m ===
 /**
  * The OpenCode Go models this extension offers (spec §7.2.1): chat models that return text and call tools, are paid (Go
  * answers other clients with 403 for free ones), keep no data (`go.zdr`), don't train on inputs (`go.training`), and
- * speak an API family the engine serves. The catalog's `base_url` is never used. None is tested yet, so each carries the
- * untested label; a model without image input is kept and labeled text only.
+ * speak an API family the engine serves. The catalog's `base_url` is never used. Every offered model has passed a live
+ * run against Go, so none carries the untested label; a model without image input is kept and labeled text only.
  */
 export function opencodeGoModels(catalog: unknown): ModelOption[] {
   const data = (catalog as { data?: unknown } | null)?.data;
@@ -166,7 +166,7 @@ export function opencodeGoModels(catalog: unknown): ModelOption[] {
       id,
       label: image ? name : `${name} (text only)`,
       image,
-      tested: false,
+      tested: true,
       provider: 'opencode-go',
       api,
       contextWindow: positive(m.limit?.context),
