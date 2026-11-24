@@ -4,8 +4,11 @@ import { PanelClient } from './client';
 import './styles.css';
 
 // The panel is bound to the tab it was opened on (sidepanel.html?tabId=…), never the active tab (spec §6.4).
-const raw = new URLSearchParams(location.search).get('tabId');
+const params = new URLSearchParams(location.search);
+const raw = params.get('tabId');
 const tabId = Number(raw);
+// Shown on one of the task's helper tabs (`&on=`, spec §3.7), not on the task tab itself.
+const shownOn = Number(params.get('on')) || null;
 const root = createRoot(document.getElementById('root')!);
 
 // A file dropped where nothing takes it would navigate the panel away to that file; only the message box takes drops.
@@ -32,5 +35,5 @@ if (!raw || !Number.isSafeInteger(tabId) || tabId <= 0) {
     return port;
   });
   client.start();
-  root.render(<App client={client} tabId={tabId} />);
+  root.render(<App client={client} tabId={tabId} shownOn={shownOn} />);
 }

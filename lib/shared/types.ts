@@ -284,8 +284,11 @@ export interface SessionRecord {
   updatedAt: number;
   /** When an earlier session was opened in its current tab (open_session); the tab shows its latest bound session. */
   boundAt?: number;
-  /** Background tabs the agent opened for this task, oldest first (spec §3.7). `user`: the user brought it to the front. */
-  helperTabs?: { tabId: number; user?: boolean }[];
+  /**
+   * Background tabs the agent opened for this task, oldest first (spec §3.7). `seen`: the user has brought it to the
+   * front, so the agent keeps working in it but never closes it.
+   */
+  helperTabs?: { tabId: number; seen?: boolean }[];
   /** The collapsed tab group the helper tabs go in, once made. */
   helperGroupId?: number;
 }

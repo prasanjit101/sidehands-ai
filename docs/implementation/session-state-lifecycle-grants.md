@@ -249,7 +249,9 @@ Notes on the rules:
    the debugger target is lost.
 6. **`sidePanel.onClosed` with no view connected.** No disconnect will follow, so the controller
    classifies as if the view's disconnect were now (it appends one to a copy of the history). With a
-   view connected it waits for that view's own disconnect.
+   view connected it waits for that view's own disconnect. Only a view on the task tab itself counts
+   (`hasOwnView`): the task's sidebar shown on a helper tab (`&on=`, spec §3.7) records no
+   `panel_connected`/`panel_disconnected` and never takes part in classification.
 
 ---
 

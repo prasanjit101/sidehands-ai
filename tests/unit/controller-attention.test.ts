@@ -217,14 +217,17 @@ async function sidebar(opts: { active?: boolean; url?: string } = {}) {
   return { c, tabId, windowId: tab.windowId, ...connect(c, tabId), reopen: () => connect(c, tabId) };
 }
 
-/** One sidebar view of `tabId`: a panel Port to the controller. `close()` is the view going away (port disconnect). */
-function connect(c: SessionController, tabId: number) {
+/**
+ * One sidebar view of `tabId`'s task: a panel Port to the controller, shown on `on` when that is one of its helper tabs.
+ * `close()` is the view going away (port disconnect).
+ */
+function connect(c: SessionController, tabId: number, on?: number) {
   const events: PanelEvent[] = [];
   let deliver: (m: unknown) => void = () => {};
   let gone: () => void = () => {};
   const port = {
     name: `panel:${tabId}`,
-    sender: { id: browser.runtime.id, url: browser.runtime.getURL(`/sidepanel.html?tabId=${tabId}`) },
+    sender: { id: browser.runtime.id, url: browser.runtime.getURL(`/sidepanel.html?tabId=${tabId}${on ? `&on=${on}` : ''}`) },
     onMessage: { addListener: (f: (m: unknown) => void) => void (deliver = f) },
     onDisconnect: { addListener: (f: () => void) => void (gone = f) },
     postMessage: (m: PanelEvent) => void events.push(structuredClone(m)),
@@ -1644,11 +1647,16 @@ describe('helper tabs (spec §3.7)', () => {
   let group: ReturnType<typeof vi.fn>;
   let groupUpdate: ReturnType<typeof vi.fn>;
   beforeEach(() => {
-    group = vi.fn(async () => 77);
+    // Like Chrome, grouping sets the tab's groupId.
+    group = vi.fn(async ({ tabIds, groupId = 77 }: { tabIds: number[]; groupId?: number }) => {
+      for (const id of tabIds) await fakeBrowser.tabs.update(id, { groupId } as never);
+      return groupId;
+    });
     groupUpdate = vi.fn(async () => ({}));
     (fakeBrowser.tabs as unknown as { group: unknown }).group = group;
     (fakeBrowser.tabGroups as unknown as { update: unknown }).update = groupUpdate;
     (fakeBrowser.tabs as unknown as { discard: unknown }).discard = vi.fn(async () => undefined); // not in the fake
+    (fakeBrowser.tabs as unknown as { ungroup: unknown }).ungroup = vi.fn(async () => undefined); // nor this
     (fakeBrowser.tabGroups as unknown as { get: unknown }).get = vi.fn(async (id: number) => ({ id, windowId: (await fakeBrowser.windows.getCurrent()).id }));
   });
   const running = async (task = 'Find socks and email the price') => {
@@ -1690,78 +1698,130 @@ describe('helper tabs (spec §3.7)', () => {
     await p.send({ type: 'stop', sessionId });
   });
 
-  test('close_tab closes an untouched helper and goes back to the main tab; never the main tab or one the user brought to the front', async () => {
+  test('close_tab closes an untouched helper and goes back to the main tab; one the user has looked at stays open for them', async () => {
     const { p, sessionId } = await running();
     const mail = tabOf(await exec('open_tab', { url: 'https://mail.test/' }));
     const docs = tabOf(await exec('open_tab', { url: 'https://docs.test/' }));
-    p.c.onTabActivated(docs, p.windowId!); // the user looks at it: theirs now
-    await vi.waitFor(() => expect(p.state()?.session?.helperTabs).toEqual([{ tabId: mail }, { tabId: docs, user: true }]));
+    p.c.onTabActivated(docs, p.windowId!); // the user looks at it
+    await vi.waitFor(() => expect(p.state()?.session?.helperTabs).toEqual([{ tabId: mail }, { tabId: docs, seen: true }]));
 
     expect(await exec('close_tab', { tab: p.tabId })).toMatchObject({ status: 'rejected' });
-    expect(await exec('close_tab', { tab: docs })).toMatchObject({ status: 'rejected' });
-    expect(await browser.tabs.get(docs)).toBeDefined();
 
     expect(await exec('switch_tab', { tab: mail })).toMatchObject({ status: 'success' });
-    expect(h.target!.tabId).toBe(mail);
     expect(await exec('close_tab', { tab: mail })).toMatchObject({ status: 'success' });
     expect(await browser.tabs.get(mail)).toBeUndefined();
     expect(h.target).toMatchObject({ tabId: p.tabId, attached: true });
-    await vi.waitFor(() => expect(p.state()?.session?.helperTabs).toEqual([{ tabId: docs, user: true }]));
-    await p.send({ type: 'stop', sessionId });
-  });
 
-  // Security review of 48a1c3d: a helper tab the user took is theirs for good, so the agent must not act in it either.
-  test('a helper tab the user brought to the front can no longer be switched to, and leaves the tab list', async () => {
-    const { p, sessionId } = await running();
-    const mail = tabOf(await exec('open_tab', { url: 'https://mail.test/' }));
-    expect(await exec('switch_tab', { tab: p.tabId })).toMatchObject({ status: 'success' });
-    p.c.onTabActivated(mail, p.windowId!);
-    await vi.waitFor(() => expect(p.state()?.session?.helperTabs).toEqual([{ tabId: mail, user: true }]));
-    const out = await exec('switch_tab', { tab: mail });
-    expect(out).toMatchObject({ status: 'rejected' });
-    expect(h.target).toMatchObject({ tabId: p.tabId, attached: true });
+    const out = await exec('close_tab', { tab: docs });
+    expect(out).toMatchObject({ status: 'success' });
+    expect(await browser.tabs.get(docs)).toBeDefined();
+    expect(fakeBrowser.tabs.ungroup).toHaveBeenCalledWith(docs); // out of the agent's group: the user's tab now
+    expect(await browser.tabs.get(docs)).toMatchObject({ autoDiscardable: true }); // Memory Saver may unload it again
     expect((out.data as { tabs: { tab: number }[] }).tabs.map((t) => t.tab)).toEqual([p.tabId]);
+    await vi.waitFor(() => expect(p.state()?.session?.helperTabs).toEqual([]));
     await p.send({ type: 'stop', sessionId });
   });
 
-  test('when the user brings the helper tab the agent works in to the front, the agent goes back to the main tab', async () => {
+  // Reported bug: looking at a helper tab took it from the agent ("The user has looked at tab N, so it is theirs now").
+  test('when the user brings the helper tab the agent works in to the front, the agent keeps working there', async () => {
     const { p, sessionId } = await running();
     const mail = tabOf(await exec('open_tab', { url: 'https://mail.test/' }));
-    expect(h.target!.tabId).toBe(mail);
+    await browser.tabs.update(mail, { active: true });
     p.c.onTabActivated(mail, p.windowId!);
-    await vi.waitFor(() => expect(h.target).toMatchObject({ tabId: p.tabId, attached: true }));
+    await vi.waitFor(() => expect(p.state()?.session?.helperTabs).toEqual([{ tabId: mail, seen: true }]));
+    expect(h.target).toMatchObject({ tabId: mail, attached: true });
+
+    expect(await exec('switch_tab', { tab: p.tabId })).toMatchObject({ status: 'success' });
+    const back = await exec('switch_tab', { tab: mail }); // still in front: still the agent's to use
+    expect(back).toMatchObject({ status: 'success' });
+    expect((back.data as { tabs: { tab: number }[] }).tabs.map((t) => t.tab)).toEqual([p.tabId, mail]);
+    expect(h.target).toMatchObject({ tabId: mail, attached: true });
     expect(p.state()?.session?.status).toBe('running');
     await p.send({ type: 'stop', sessionId });
   });
 
-  test('a helper tab that is in front when the agent switches to it is refused, as the user\'s', async () => {
+  test("the task's sidebar on a helper tab shows the task, stops it, and its closing neither stops nor pauses it", async () => {
+    const { p, sessionId } = await running();
+    const mail = tabOf(await exec('open_tab', { url: 'https://mail.test/' }));
+    expect(p.c.taskTabOf(mail)).toBe(p.tabId); // the toolbar on the helper tab opens this task's sidebar
+    const users = await browser.tabs.create({ url: 'https://bank.test/' });
+    expect(p.c.taskTabOf(users.id!)).toBe(users.id);
+
+    const view = connect(p.c, p.tabId, mail); // the user clicked Show
+    await vi.waitFor(() => expect(view.state()?.session).toMatchObject({ sessionId, status: 'running' }));
+    p.c.onPanelClosed({ tabId: mail, windowId: p.windowId! });
+    view.close(); // the main tab is in front, so this would read as the task's sidebar closing
+    await new Promise((r) => setTimeout(r, DISCONNECT_SKEW_MS + 200));
+    expect((await store.getSession(sessionId))?.status).toBe('running');
+
+    const again = connect(p.c, p.tabId, mail);
+    await vi.waitFor(() => expect(again.state()?.session?.status).toBe('running'));
+    expect(await again.send({ type: 'stop', sessionId })).toMatchObject({ ok: true });
+    await vi.waitFor(async () => expect((await store.getSession(sessionId))?.status).toBe('stopped'));
+  });
+
+  // Review of the watch change: a helper tab the user moved into a group of theirs (it may be shared) stays in it.
+  test('close_tab leaves a helper tab in front open, in the group the user put it in', async () => {
     const { p, sessionId } = await running();
     const mail = tabOf(await exec('open_tab', { url: 'https://mail.test/' }));
     expect(await exec('switch_tab', { tab: p.tabId })).toMatchObject({ status: 'success' });
-    await browser.tabs.update(mail, { active: true }); // the activation event has not reached the controller yet
-    expect(await exec('switch_tab', { tab: mail })).toMatchObject({ status: 'rejected' });
-    expect(h.target).toMatchObject({ tabId: p.tabId, attached: true });
+    await browser.tabs.update(mail, { active: true, groupId: 5 } as never); // no activation event has reached us yet
+    expect(await exec('close_tab', { tab: mail })).toMatchObject({ status: 'success' });
+    expect(await browser.tabs.get(mail)).toMatchObject({ groupId: 5 });
+    expect(fakeBrowser.tabs.ungroup).not.toHaveBeenCalled();
     await p.send({ type: 'stop', sessionId });
+  });
+
+  // Review of the watch change: the toolbar must not tie a helper tab to a task its tab no longer shows.
+  test("the toolbar on a helper tab opens that tab's own sidebar once its task's tab shows another session or closes", async () => {
+    const { p, sessionId } = await running();
+    const mail = tabOf(await exec('open_tab', { url: 'https://mail.test/' }));
+    await p.send({ type: 'stop', sessionId });
+    await vi.waitFor(() => expect(p.state()?.session?.status).toBe('stopped'));
+    expect(p.c.taskTabOf(mail)).toBe(p.tabId); // a stopped task still shows on its tab
+    expect(await p.send({ type: 'new_session', tabId: p.tabId })).toMatchObject({ ok: true });
+    expect(p.c.taskTabOf(mail)).toBe(mail);
+
+    await p.start('Check the weather');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(2));
+    const docs = tabOf(await exec('open_tab', { url: 'https://docs.test/' }));
+    expect(p.c.taskTabOf(docs)).toBe(p.tabId);
+    await browser.tabs.remove(p.tabId).catch(() => {}); // the fake's remove throws after removing the tab
+    p.c.onTabRemoved(p.tabId, false);
+    await vi.waitFor(() => expect(p.c.taskTabOf(docs)).toBe(docs));
+    expect(await browser.tabs.get(docs)).toBeDefined(); // helper tabs stay open
+  });
+
+  test("Stop and close in the task's sidebar on a helper tab closes that sidebar, not the task tab's", async () => {
+    const { p, sessionId } = await running();
+    const mail = tabOf(await exec('open_tab', { url: 'https://mail.test/' }));
+    const close = vi.spyOn(fakeBrowser.sidePanel, 'close').mockImplementation((async () => {}) as never);
+    const view = connect(p.c, p.tabId, mail);
+    await vi.waitFor(() => expect(view.state()?.session?.status).toBe('running'));
+    expect(await view.send({ type: 'close', sessionId })).toMatchObject({ ok: true });
+    await vi.waitFor(async () => expect((await store.getSession(sessionId))?.status).toBe('stopped'));
+    expect(close).toHaveBeenCalledWith({ tabId: mail });
+    close.mockRestore();
+  });
+
+  // Spec §4.1: a close with no view of the task tab connected is classified at once; a helper-tab view is not one.
+  test("closing the task tab's sidebar with none of its views connected stops the task, even with one open on a helper tab", async () => {
+    const { p, sessionId } = await running();
+    const mail = tabOf(await exec('open_tab', { url: 'https://mail.test/' }));
+    const view = connect(p.c, p.tabId, mail);
+    await vi.waitFor(() => expect(view.state()?.session?.status).toBe('running'));
+    await browser.tabs.update(mail, { active: true }); // the user goes to the helper tab: the task tab's view is hidden
+    p.c.onTabActivated(mail, p.windowId!);
+    p.close();
+    await new Promise((r) => setTimeout(r, 100));
+    await browser.tabs.update(p.tabId, { active: true }); // and back, where its sidebar closes before its page connects
+    p.c.onTabActivated(p.tabId, p.windowId!);
+    p.c.onPanelClosed({ tabId: p.tabId, windowId: p.windowId! });
+    await vi.waitFor(async () => expect((await store.getSession(sessionId))?.status).toBe('stopped'), { timeout: DISCONNECT_SKEW_MS + 2_000 });
   });
 
   // Races from the review of the helper-tab change: the user acts while the agent's attachment is moving.
-  test('a helper tab the user takes while the agent switches to it is refused, and the agent stays on the main tab', async () => {
-    const { p, sessionId } = await running();
-    const mail = tabOf(await exec('open_tab', { url: 'https://mail.test/' }));
-    expect(await exec('switch_tab', { tab: p.tabId })).toMatchObject({ status: 'success' });
-    let open!: () => void;
-    h.attach = new Promise<void>((r) => (open = r));
-    const switching = exec('switch_tab', { tab: mail });
-    await vi.waitFor(() => expect(h.target!.attached).toBe(false)); // off the main tab, the helper's attach pending
-    p.c.onTabActivated(mail, p.windowId!);
-    await vi.waitFor(() => expect(p.state()?.session?.helperTabs?.[0]?.user).toBe(true));
-    open();
-    expect(await switching).toMatchObject({ status: 'rejected' });
-    await vi.waitFor(() => expect(h.target).toMatchObject({ tabId: p.tabId, attached: true }));
-    await p.send({ type: 'stop', sessionId });
-  });
-
-  test('close_tab never closes a helper tab the user takes while it is being closed', async () => {
+  test('close_tab leaves open a helper tab the user brings to the front while it is being closed', async () => {
     const { p, sessionId } = await running();
     const mail = tabOf(await exec('open_tab', { url: 'https://mail.test/' }));
     let open!: () => void;
@@ -1769,14 +1829,14 @@ describe('helper tabs (spec §3.7)', () => {
     const closing = exec('close_tab', { tab: mail }); // back to the main tab first
     await vi.waitFor(() => expect(h.target!.attached).toBe(false));
     p.c.onTabActivated(mail, p.windowId!);
-    await vi.waitFor(() => expect(p.state()?.session?.helperTabs?.[0]?.user).toBe(true));
+    await vi.waitFor(() => expect(p.state()?.session?.helperTabs?.[0]?.seen).toBe(true));
     open();
-    expect(await closing).toMatchObject({ status: 'rejected' });
+    expect(await closing).toMatchObject({ status: 'success' });
     expect(await browser.tabs.get(mail)).toBeDefined();
     await p.send({ type: 'stop', sessionId });
   });
 
-  test('a helper tab the user takes while another one opens stays theirs', async () => {
+  test('a helper tab the user looks at while another one opens stays marked as seen', async () => {
     const { p, sessionId } = await running();
     const mail = tabOf(await exec('open_tab', { url: 'https://mail.test/' }));
     const create = fakeBrowser.tabs.create.bind(fakeBrowser.tabs);
@@ -1786,20 +1846,20 @@ describe('helper tabs (spec §3.7)', () => {
     const opening = exec('open_tab', { url: 'https://docs.test/' });
     await vi.waitFor(() => expect(spy).toHaveBeenCalled());
     p.c.onTabActivated(mail, p.windowId!);
-    await vi.waitFor(() => expect(p.state()?.session?.helperTabs).toEqual([{ tabId: mail, user: true }]));
+    await vi.waitFor(() => expect(p.state()?.session?.helperTabs).toEqual([{ tabId: mail, seen: true }]));
     open();
     const docs = tabOf(await opening);
-    await vi.waitFor(() => expect(p.state()?.session?.helperTabs).toEqual([{ tabId: mail, user: true }, { tabId: docs }]));
+    await vi.waitFor(() => expect(p.state()?.session?.helperTabs).toEqual([{ tabId: mail, seen: true }, { tabId: docs }]));
     spy.mockRestore();
     await p.send({ type: 'stop', sessionId });
   });
 
   test('a return to the main tab that lands after the turn ended leaves nothing attached', async () => {
     const { p } = await running();
-    const mail = tabOf(await exec('open_tab', { url: 'https://mail.test/' }));
+    await exec('open_tab', { url: 'https://mail.test/' });
     let open!: () => void;
     h.attach = new Promise<void>((r) => (open = r));
-    p.c.onTabActivated(mail, p.windowId!); // the agent leaves it for the main tab...
+    h.signal!({ type: 'detached', reason: 'target_closed' }); // the helper tab went away: the agent leaves it for the main tab...
     await vi.waitFor(() => expect(h.target!.attached).toBe(false));
     h.end({ stopReason: 'end_turn' }); // ...as the turn ends
     await vi.waitFor(() => expect(p.state()?.session?.status).toBe('idle'));
@@ -1810,10 +1870,10 @@ describe('helper tabs (spec §3.7)', () => {
 
   test('when the main tab cannot be attached again on leaving a helper tab, the run is interrupted', async () => {
     const { p } = await running();
-    const mail = tabOf(await exec('open_tab', { url: 'https://mail.test/' }));
+    await exec('open_tab', { url: 'https://mail.test/' });
     h.attach = Promise.reject(new Error('Another debugger is attached to the tab'));
     h.attach.catch(() => {});
-    p.c.onTabActivated(mail, p.windowId!);
+    h.signal!({ type: 'detached', reason: 'target_closed' });
     await vi.waitFor(() => expect(p.state()?.session?.status).toBe('interrupted'));
   });
 

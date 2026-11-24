@@ -149,8 +149,9 @@ spec §8.3, §10; security review), or on a detached tab; a page that can't be r
 - `ctx.target` is the working tab. `open_tab` checks the URL in its schema (`^https?://`, so nothing opens for a bad
   one), asks the controller for a background tab (`ctx.openTab`), then runs the same `navigate` step as the `navigate`
   tool on it. Its result adds `data.tab` and `data.tabs`.
-- `switch_tab` and `close_tab` pass the fence, then the controller decides: only the main tab and the helper tabs the
-  user hasn't taken are reachable. Every result lists those tabs in `data.tabs`, so the model can recover a lost id.
+- `switch_tab` and `close_tab` pass the fence, then the controller decides: only the main tab and the task's helper
+  tabs are reachable, and `close_tab` leaves open a helper tab the user has looked at. Every result lists the task's
+  tabs in `data.tabs`, so the model can recover a lost id.
 - Refs, page tools and the observation baseline belong to one tab: the attachment changes, so `attach()` clears them
   as it does for a new turn.
 

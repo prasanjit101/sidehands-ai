@@ -766,7 +766,7 @@ export function buildHostTools(ctx: ToolContext, startTools: PageToolRecord[]): 
     },
     {
       name: 'close_tab',
-      description: 'Close a helper tab this task opened, once you are done with it. The main tab, and a helper tab the user has looked at, stay open. Closing the working tab goes back to the main tab.',
+      description: "Close a helper tab this task opened, once you are done with it. A helper tab the user has looked at is left open for them instead, and leaves this task's tabs. The main tab is never closed. Closing the working tab goes back to the main tab.",
       inputSchema: obj({ tab: TAB }, ['tab']),
       label: (i) => `Closing tab ${i.tab}`,
       run: async (i, s) => ((await ctx.gate(s)) ? ctx.closeTab(i.tab, s) : cancelled()),

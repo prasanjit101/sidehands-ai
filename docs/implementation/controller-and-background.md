@@ -261,16 +261,25 @@ journal, and calls `buildRecoverySummary()`:
 - Every attachment change goes through one queue per run (`inTabChain`): tool switches, lifecycle returns to the main
   tab (`leaveTab`), and a follow-up turn's reattach. Two at once would leave a tab attached with nothing watching it.
 - After an attach, `moveTo` checks again: a turn that ended meanwhile is detached (nothing stays attached while idle),
-  and a helper tab the user took meanwhile sends the run back to the main tab. If the main tab can't be attached
+  and if the main tab can't be attached
   again, the run is interrupted. `closeTab` re-reads the tab right before closing, and `openTab` appends to the list
   as it is after its awaits.
 - `openTab`: refuses at `LIMITS.helperTabs` (5) of the agent's own helper tabs, then `tabs.create({ active: false })`
   with no index (appended, so never inside a group of the user's, which may be shared), `autoDiscardable: false`, and
   `tabs.group` into `s.helperGroupId` if it is still in the task tab's window, else a new group named
   `Agent · <task>`, collapsed.
-- `s.helperTabs` is persisted and pushed to the sidebar. `onTabActivated` marks a helper `user: true`: from then on the
-  agent can't switch to or close it, the model's tab list leaves it out, and a run working in it goes back to the main
-  tab. `useTab` also refuses a helper tab that is active, before that event arrives. `onTabRemoved` drops the id.
+- `s.helperTabs` is persisted and pushed to the sidebar. `onTabActivated` marks a helper `seen: true`: the agent keeps
+  working in it (the user is watching), but `closeTab` on a seen or active tab only drops it from the list and
+  `tabs.ungroup`s it, leaving it open for the user. `onTabRemoved` drops the id.
+- The task's sidebar on a helper tab is `sidepanel.html?tabId=<main>&on=<helper>` (`openSidebar(helper, main)`, from
+  Show or from the toolbar via `taskTabOf`). `onConnect` keeps its port in `ports` for state pushes but in
+  `helperViews`, out of the close classification: its disconnects record nothing and never stop or pause the task.
+  `onPanelClosed` for the main tab classifies when no view of the main tab itself is connected (`hasOwnView`).
+  Commands run for the main tab; Stop and close closes the sidebar of the tab the view is on (`panelViewTab`).
+- `taskTabOf(tab)` maps a helper tab to its task only while that session is the one its main tab shows, and never a
+  tab with a session of its own. `onTabRemoved` for the main tab empties its `helperTabs`: they stay open, but belong
+  to no task.
+- `closeTab` on a seen helper ungroups it only from the task's own group and makes it `autoDiscardable` again.
 - `closeTab` returns to the main tab first if needed, then `tabs.discard` and `tabs.remove`. Without the discard, a page
   with a leave-page prompt made Chrome bring the tab forward to ask, and the call never returned (J30b).
 - A helper target that detaches (closed, crashed) returns the run to the main tab with a note; `canceled_by_user`
@@ -369,7 +378,8 @@ a dataset with more than 500 columns is refused (JSON keeps every field) instead
 | Earlier sessions: the newest 20 are listed; older ones are reached by Clear all or retention | Paging in the list |
 | Lifecycle history bounded by count | Per-tab windows |
 | Helper tabs stay open when the task's tab closes or the browser restarts; the user closes their group | Close the agent's untouched helper tabs in `onTabRemoved` for the main tab |
-| A helper tab Chrome brings forward by itself (a page's own leave-page prompt, Phase 0 P8) counts as the user's | Tell a Chrome-caused activation from the user's |
+| A helper tab Chrome brings forward by itself (a page's own leave-page prompt, Phase 0 P8) counts as seen, so the agent won't close it | Tell a Chrome-caused activation from the user's |
+| After a worker restart, a toolbar click on a helper tab can come before the sessions load, and opens that tab's own sidebar | Load the helper-to-task map synchronously (none is available in the gesture) |
 | A notice follows the badge's entry into `!` only: a card that queues while the badge already shows `!`, and one that arrives while the user is on the task tab, get no notice and are not offered later | Re-offer once when the user switches away from the task tab while attention is pending |
 | A replaced task tab (prerender) leaves its old tab id in a notice already on screen: clicking it activates nothing, though the badge and the sidebar name the new id | Rebuild the notice for the new id in `onTabReplaced` |
 | A worker that dies inside the 1,000 ms diagnostics debounce loses the entries it logged in that second | Write on every entry, or flush on suspend |

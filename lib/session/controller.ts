@@ -171,6 +171,15 @@ export function panelPortTabId(
   return ours && ids.length === 1 && ids[0] === raw ? Number(raw) : null;
 }
 
+/**
+ * The tab a panel view is shown on: `on` in its URL (`sidepanel.html?tabId=<task tab>&on=<helper tab>`, spec §3.7), or
+ * null for a view on the task tab itself. Only call it for a port panelPortTabId accepted.
+ */
+export function panelViewTab(port: { sender?: { url?: string } }): number | null {
+  const on = URL.parse(port.sender?.url ?? '')?.searchParams.getAll('on') ?? [];
+  return on.length === 1 && /^[1-9]\d{0,14}$/.test(on[0]!) ? Number(on[0]) : null;
+}
+
 /** A clean, bounded command built from known fields only, or why it was refused. */
 export function parseCommand(raw: unknown): { ok: true; cmd: PanelCommand } | { ok: false; id: string; error: string } {
   const m = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
@@ -464,6 +473,8 @@ export class SessionController {
   private readonly sessions = new Map<string, SessionRecord>();
   private readonly runs = new Map<string, Run>();
   private readonly ports = new Map<number, Set<Browser.runtime.Port>>();
+  /** Ports of the task's sidebar shown on one of its helper tabs (spec §3.7). */
+  private readonly helperViews = new WeakSet<Browser.runtime.Port>();
   /** OpenRouter models this extension supports (loadOpenRouterModels); empty until loaded. */
   private openRouter: ModelOption[] = [];
   private openRouterLoad: Promise<boolean> | null = null;
@@ -499,12 +510,17 @@ export class SessionController {
       port.disconnect();
       return;
     }
-    this.record({ kind: 'panel_connected', tabId, at: Date.now() });
+    // The task's sidebar shown on one of its helper tabs (`&on=<helper>`, spec §3.7): it shows and controls the task, but
+    // its comings and goings say nothing about the task tab's own sidebar, so they stay out of close classification (§4.1).
+    const view = panelViewTab(port);
+    const helperView = view !== null && view !== tabId;
+    if (helperView) this.helperViews.add(port);
+    else this.record({ kind: 'panel_connected', tabId, at: Date.now() });
     let set = this.ports.get(tabId);
     if (!set) this.ports.set(tabId, (set = new Set()));
     set.add(port);
     port.onMessage.addListener((msg) => void this.onCommand(port, tabId, msg));
-    port.onDisconnect.addListener(() => this.onPanelDisconnected(port, tabId));
+    port.onDisconnect.addListener(() => (helperView ? this.dropPort(port, tabId) : this.onPanelDisconnected(port, tabId)));
     this.later(async () => {
       const s = this.current(tabId);
       if (s && !s.desiredPanelOpen) {
@@ -521,6 +537,11 @@ export class SessionController {
       for (const s of this.sessions.values()) {
         if (s.helperTabs?.some((x) => x.tabId === tabId)) this.dropHelper(s, tabId);
         if (s.ownerTabId !== tabId || s.browserSessionId !== this.bsid) continue;
+        // Its helper tabs stay open, but belong to no task now: the toolbar on one opens that tab's own sidebar (§3.7).
+        if (s.helperTabs?.length) {
+          s.helperTabs = [];
+          this.changed(s);
+        }
         // Closing the task tab stops its task, even in the background (spec §3.4, A06); other tabs: nothing (A07).
         if (isActive(s.status)) this.stop(s, windowClosing ? 'Stopped: the window was closed.' : 'Stopped: the task tab was closed.');
         else this.dropRun(s);
@@ -530,15 +551,23 @@ export class SessionController {
 
   onTabActivated(tabId: number, windowId: number): void {
     this.record({ kind: 'tab_activated', tabId, windowId, at: Date.now() });
-    // A helper tab the user looked at is theirs from now on: the agent leaves it, and never closes it (spec §3.7).
+    // Looking at a helper tab is watching, not taking it: the agent keeps working there, but never closes it (spec §3.7).
     this.later(() => {
-      for (const s of this.sessions.values()) {
-        if (!s.helperTabs?.some((x) => x.tabId === tabId && !x.user)) continue;
-        this.userTook(s, tabId);
-        const run = this.runs.get(s.sessionId);
-        if (run) this.leaveTab(s, run, tabId, "You opened a helper tab, so the agent left it to you and went back to the task's tab.");
-      }
+      for (const s of this.sessions.values()) if (s.helperTabs?.some((x) => x.tabId === tabId && !x.seen)) this.markSeen(s, tabId);
     });
+  }
+
+  /**
+   * The task tab whose sidebar a toolbar click on `tabId` opens: the task's tab when `tabId` is a helper tab of the
+   * session that tab shows, else `tabId` itself (spec §3.7). A tab with a session of its own always gets its own sidebar.
+   * Synchronous, for the user gesture.
+   */
+  taskTabOf(tabId: number): number {
+    if (this.current(tabId)) return tabId;
+    for (const s of this.sessions.values()) {
+      if (s.helperTabs?.some((x) => x.tabId === tabId) && this.current(s.ownerTabId) === s) return s.ownerTabId;
+    }
+    return tabId;
   }
 
   onTabReplaced(addedTabId: number, removedTabId: number): void {
@@ -589,7 +618,7 @@ export class SessionController {
     if (tabId === undefined) return;
     // Spec §4.1: a close is classified even when no port disconnect follows, because no view was connected (it closed
     // before its page connected, or between reconnects). With a view connected, its disconnect does the classifying.
-    this.later(() => this.serial(tabId, () => (this.ports.has(tabId) ? Promise.resolve() : this.classifyClose(tabId, true))));
+    this.later(() => this.serial(tabId, () => (this.hasOwnView(tabId) ? Promise.resolve() : this.classifyClose(tabId, true))));
   }
 
   // -------------------------------------------------------------------------------------------------
@@ -655,7 +684,7 @@ export class SessionController {
     const { cmd } = parsed;
     try {
       await this.ready;
-      const data = await this.execute(tabId, cmd);
+      const data = await this.execute(tabId, cmd, panelViewTab(port) ?? tabId);
       this.post(port, { type: 'reply', id: cmd.id, ok: true, data });
     } catch (e) {
       diag('panel.command_failed', { type: cmd.type, error: errName(e) });
@@ -663,7 +692,8 @@ export class SessionController {
     }
   }
 
-  private async execute(tabId: number, cmd: PanelCommand): Promise<unknown> {
+  /** `viewTabId`: the tab the sidebar that sent it is shown on, `tabId` or one of its task's helper tabs (spec §3.7). */
+  private async execute(tabId: number, cmd: PanelCommand, viewTabId = tabId): Promise<unknown> {
     switch (cmd.type) {
       case 'start':
         this.sameTab(tabId, cmd.tabId);
@@ -683,7 +713,7 @@ export class SessionController {
         this.stop(s, 'Stopped: you closed the sidebar.');
         s.desiredPanelOpen = false;
         this.changed(s);
-        browser.sidePanel.close({ tabId }).catch((e) => diag('panel.close_failed', { error: errName(e) }));
+        browser.sidePanel.close({ tabId: viewTabId }).catch((e) => diag('panel.close_failed', { error: errName(e) }));
         return;
       }
       case 'new_session':
@@ -1774,8 +1804,7 @@ export class SessionController {
   // task's main tab and its helper tabs can be reached. The agent never activates a tab.
 
   private async openTab(s: SessionRecord, run: Run, signal: AbortSignal): Promise<ToolOutcome | null> {
-    const helpers = s.helperTabs ?? [];
-    const own = helpers.filter((x) => !x.user).length;
+    const own = s.helperTabs?.length ?? 0;
     if (own >= LIMITS.helperTabs) {
       return {
         status: 'rejected',
@@ -1787,7 +1816,7 @@ export class SessionController {
     // No index: appended to the window, never inside a group of the user's, which may be shared with other people.
     const tab = await browser.tabs.create({ windowId: s.ownerWindowId, url: 'about:blank', active: false });
     const tabId = tab.id!;
-    s.helperTabs = [...(s.helperTabs ?? []), { tabId }]; // read again: the user may have taken one meanwhile
+    s.helperTabs = [...(s.helperTabs ?? []), { tabId }]; // read again: the user may have looked at one meanwhile
     this.changed(s);
     // Memory Saver must not unload it while the task may come back to it.
     await browser.tabs.update(tabId, { autoDiscardable: false }).catch((e) => diag('tabs.update_failed', { error: errName(e) }));
@@ -1817,7 +1846,6 @@ export class SessionController {
   private async switchTab(s: SessionRecord, run: Run, tabId: number): Promise<ToolOutcome> {
     const helper = s.helperTabs?.find((x) => x.tabId === tabId);
     if (tabId !== s.ownerTabId && !helper) return this.notTaskTab(s, run, tabId);
-    if (helper?.user) return this.usersTab(s, run, tabId);
     const out = await this.useTab(s, run, tabId);
     if (out) return out;
     const where = tabId === s.ownerTabId ? "the task's main tab" : `helper tab ${tabId}`;
@@ -1830,40 +1858,42 @@ export class SessionController {
       if (tabId !== s.ownerTabId) return this.notTaskTab(s, run, tabId);
       return { status: 'rejected', summary: "The task's main tab is never closed; nothing changed.", data: { tabs: await this.taskTabs(s, run) } };
     }
-    if (helper.user) return this.usersTab(s, run, tabId);
     const working = run.target?.tabId === tabId;
     if (working) {
       const out = await this.useTab(s, run, s.ownerTabId);
       if (out) return out;
     }
+    const back = working ? " Working in the task's main tab again; call inspect_page before acting." : '';
     // Read again after the awaits: the user may have brought it to the front meanwhile.
-    if (s.helperTabs?.find((x) => x.tabId === tabId)?.user || (await browser.tabs.get(tabId).catch(() => undefined))?.active) {
-      return this.usersTab(s, run, tabId);
-    }
+    const tab = await browser.tabs.get(tabId).catch(() => undefined);
+    const seen = s.helperTabs?.find((x) => x.tabId === tabId)?.seen || tab?.active;
     this.dropHelper(s, tabId);
+    if (seen) {
+      // The user has looked at it, so it may hold something of theirs: left open for them, out of the task's group (never
+      // out of one of the user's, which may be shared), and unloadable by Memory Saver again.
+      const fail = (e: unknown) => diag('tabs.release_failed', { error: errName(e) });
+      if (tab?.groupId !== undefined && tab.groupId === s.helperGroupId) await browser.tabs.ungroup(tabId).catch(fail);
+      await browser.tabs.update(tabId, { autoDiscardable: true }).catch(fail);
+      return {
+        status: 'success',
+        summary: `Tab ${tabId} stays open for the user, who has looked at it; it is no longer one of this task's tabs.${back}`,
+        data: { tabs: await this.taskTabs(s, run) },
+      };
+    }
     // Discarded first: closing a page with a leave-page prompt would make Chrome bring the tab to the front to ask
     // (Phase 0 P8). Only the agent worked in it, so it holds nothing of the user's.
     await browser.tabs.discard(tabId).catch((e) => diag('tabs.discard_failed', { error: errName(e) }));
     await browser.tabs.remove(tabId).catch((e) => diag('tabs.remove_failed', { error: errName(e) }));
     return {
       status: 'success',
-      summary: `Closed tab ${tabId}.${working ? " Working in the task's main tab again; call inspect_page before acting." : ''}`,
+      summary: `Closed tab ${tabId}.${back}`,
       data: { tabs: await this.taskTabs(s, run) },
     };
   }
 
-  private async usersTab(s: SessionRecord, run: Run, tabId: number): Promise<ToolOutcome> {
-    return {
-      status: 'rejected',
-      summary: `The user has looked at tab ${tabId}, so it is theirs now; nothing changed.`,
-      hint: 'Leave it alone; the user can close it. If the task needs that site again, open_tab it.',
-      data: { tabs: await this.taskTabs(s, run) },
-    };
-  }
-
-  /** The user brought a helper tab to the front: theirs from now on (spec §3.7). */
-  private userTook(s: SessionRecord, tabId: number): void {
-    s.helperTabs = s.helperTabs?.map((x) => (x.tabId === tabId ? { ...x, user: true } : x));
+  /** The user brought a helper tab to the front: the agent may still work in it, but never closes it (spec §3.7). */
+  private markSeen(s: SessionRecord, tabId: number): void {
+    s.helperTabs = s.helperTabs?.map((x) => (x.tabId === tabId ? { ...x, seen: true } : x));
     this.changed(s);
   }
 
@@ -1889,7 +1919,7 @@ export class SessionController {
   }
 
   /**
-   * Lifecycle (the user took a helper tab, or it went away): if the run works in `tabId`, back to the main tab. A turn
+   * Lifecycle (a helper tab went away): if the run works in `tabId`, back to the main tab. A turn
    * that is over by then is only detached: nothing reattaches while idle.
    */
   private leaveTab(s: SessionRecord, run: Run, tabId: number, note: string): void {
@@ -1903,11 +1933,6 @@ export class SessionController {
   private async moveTo(s: SessionRecord, run: Run, tabId: number): Promise<ToolOutcome | null> {
     const gone: ToolOutcome = { status: 'cancelled', summary: 'The task is no longer running.' };
     if (run.target?.attached && run.target.tabId === tabId) return null;
-    // A helper tab in front is the user's, even before tabs.onActivated has reached us.
-    if (tabId !== s.ownerTabId && (await browser.tabs.get(tabId).catch(() => undefined))?.active) {
-      this.userTook(s, tabId);
-      return this.usersTab(s, run, tabId);
-    }
     await run.target?.detach();
     try {
       if (!(await this.attach(s, run, tabId))) return gone;
@@ -1930,10 +1955,6 @@ export class SessionController {
       await run.target?.detach();
       return gone;
     }
-    // The user took this helper tab while it was being attached.
-    if (tabId !== s.ownerTabId && s.helperTabs?.find((x) => x.tabId === tabId)?.user) {
-      return (await this.moveTo(s, run, s.ownerTabId)) ?? this.usersTab(s, run, tabId);
-    }
     // Page tools belong to the other tab's document (spec §9.6.3).
     s.pageTools = [];
     s.webmcp = { ...s.webmcp, toolSetHash: undefined };
@@ -1950,8 +1971,7 @@ export class SessionController {
 
   /** The task's open tabs, main first, for the model. Titles and URLs are page content: one line, defanged. */
   private async taskTabs(s: SessionRecord, run: Run): Promise<{ tab: number; main: boolean; current: boolean; url: string; title: string }[]> {
-    // Tabs the user took are theirs, so the model is not shown them.
-    const ids = [s.ownerTabId, ...(s.helperTabs ?? []).filter((x) => !x.user).map((x) => x.tabId)];
+    const ids = [s.ownerTabId, ...(s.helperTabs ?? []).map((x) => x.tabId)];
     const tabs = await Promise.all(ids.map((id) => browser.tabs.get(id).catch(() => undefined)));
     return ids.flatMap((id, i) => {
       const t = tabs[i];
@@ -2223,7 +2243,7 @@ export class SessionController {
   private async userNavigated(s: SessionRecord, run: Run): Promise<void> {
     const a = await this.raise(s, run, {
       category: 'user_navigation',
-      reason: 'You navigated the task tab while the agent was working, so it paused.',
+      reason: 'You navigated the tab the agent was working in, so it paused.',
       proposal: 'Continue when the page is ready; the agent looks at it again before acting.',
       responses: ['completed', 'stop'],
     });
@@ -2280,10 +2300,19 @@ export class SessionController {
   // -------------------------------------------------------------------------------------------------
   // Sidebar lifecycle (spec §4.1; docs/implementation/session-state-lifecycle-grants.md "Controller flow")
 
-  private onPanelDisconnected(port: Browser.runtime.Port, tabId: number): void {
+  private dropPort(port: Browser.runtime.Port, tabId: number): void {
     const set = this.ports.get(tabId);
     set?.delete(port);
     if (set?.size === 0) this.ports.delete(tabId);
+  }
+
+  /** A sidebar view on the task tab itself is connected (helper-tab views don't count, spec §3.7). */
+  private hasOwnView(tabId: number): boolean {
+    return [...(this.ports.get(tabId) ?? [])].some((p) => !this.helperViews.has(p));
+  }
+
+  private onPanelDisconnected(port: Browser.runtime.Port, tabId: number): void {
+    this.dropPort(port, tabId);
     this.record({ kind: 'panel_disconnected', tabId, at: Date.now() });
     this.later(() => this.serial(tabId, () => this.classifyClose(tabId)));
   }

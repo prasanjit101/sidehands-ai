@@ -95,10 +95,9 @@ Malformed events and events from a superseded Port are ignored.
 | Data | `dataset_page`, `dataset_export`, `dataset_delete` |
 | Settings | `clear_history`; with `all: true`, "Clear all history and settings" |
 | Earlier sessions | `open_session`, `delete_session` |
+| Model menu | `set_model`; `list_models` for a provider whose list the snapshot does not carry |
 | Infobar notice | `ack_infobar_notice` |
 | Debug | `diagnostics_export` |
-
-`list_models` is not sent, because the snapshot carries `models`.
 
 **Reply data relied on.** The protocol leaves reply data untyped. These shapes match `lib/session/controller.ts`:
 
@@ -229,14 +228,14 @@ false, which the sidebar knows before sending because a session's model is fixed
 are hidden while steering and in Resume mode, whose command carries no files; the files travel with `start` or `message`
 and are cleared only once the command has succeeded, so a refused send keeps them beside the text.
 
-**Model picker.** The options are the curated models from the snapshot, falling back to `CURATED_MODELS`, plus "Custom model ID (untested)…". The value comes from the first of these that is set:
+**Model picker.** One drill-down menu (the native Popover API, no library), wherever a model is chosen: in the composer, and in the chat flow while the current provider has no key. The trigger is a quiet `#model` button naming the provider and the model (`Gateway · Claude Sonnet 5.5`, or "Choose a model"), with the full provider label and model ID in its tooltip. The menu opens one level down, on the provider in use: its models, each with " (untested)" when it has not passed the acceptance suite, and the selected one marked. For the Gateway the last row is "Custom model ID (untested)…", which reveals the field under the trigger instead. "‹ Providers" goes up to the three providers (Vercel AI Gateway, OpenRouter, OpenCode Go), the current one marked. It is anchored to its trigger with CSS anchor positioning and opens upward, flipping when there is no room. The value comes from the first of these that is set:
 
 1. The local choice.
 2. The session's model, once it has a task.
 3. `lastModelId`.
 4. The first model.
 
-A value that is empty or not curated shows the custom-ID field. A local `customMode` flag keeps that field open while the user types an ID that matches a curated one. If the chosen model differs from a session's fixed model (spec §7.2), the picker offers New session.
+A pick is sent to the worker at once (`set_model`, which writes `prefs.lastModelId`) and closes the menu, so choosing a provider and model and closing the panel without starting a task loses nothing. A value that is empty or not curated shows the custom-ID field under the trigger. A local `customMode` flag keeps that field open while the user types an ID that matches a curated one. If the chosen model differs from a session's fixed model (spec §7.2), the picker offers New session.
 
 **Attention card** (keyed by `requestId`).
 - It shows the category title and reason, plus the proposal, approval details, dialog message with its URL, and evidence when present.
@@ -284,9 +283,11 @@ plus prefs (spec §13).
 ### Helper tabs (spec §3.7)
 
 `HelperTabs` (`Panels.tsx`), under the task grants: "N tabs the agent opened", from `session.helperTabs`. Titles and
-hosts are read live with `tabs.get`, since the record keeps only ids. **Show** activates one (the user's click; the
-agent never does), and **Close all** removes them one by one. Tabs the user took are left out of both: they are the
-user's, and may hold their work or a task of their own.
+hosts are read live with `tabs.get`, since the record keeps only ids. **Show** opens the task's sidebar on that tab
+(`openSidebar(tab, ownerTabId)`, first, inside the click) and then activates it (the user's click; the agent never
+does), so the user can watch the agent there and stop or steer it. **Close all** removes them one by one.
+`useShownOver` counts the task's helper tabs as its own, so neither that sidebar nor Edge's one-per-window sidebar shows
+the "belongs to another tab" notice over them.
 
 ## Edge cases handled
 
@@ -299,7 +300,7 @@ user's, and may hold their work or a task of their own.
 - A failed preview page can be retried without closing the preview.
 - An unlock the passkey cannot complete says so and points at Forget; there is no retry counter.
 - Dataset labels are sanitized for filenames: control characters, path separators and reserved characters are replaced, and the length is capped at 80.
-- **Model provider** (spec §7.2.1). A provider select (Vercel AI Gateway, OpenRouter, OpenCode Go) sits above the key card while no run is active. It decides which provider's key card (setup, unlock) shows and which models the picker lists. The provider follows the chosen model (`providerOf`). A session's model fixes it: while the session has a task the picker is disabled and says so, and its key card and composer follow that provider. For OpenRouter and OpenCode Go only an offered model is ever selected or sent; a remembered model that is no longer listed falls back to the first offered one. Their lists are requested from the worker (`list_models`) the first time one is needed, with Loading and Try again states. Only the Gateway offers a custom ID. Settings list each provider whose key is set, with its own Lock and Forget. A locked key's Forget stays on its Unlock card, so a locked key is never listed twice. The OpenCode Go key card states that Go is meant for coding agents and its traffic is monitored for abuse.
+- **Model provider** (spec §7.2.1). The model menu is also the provider menu: "‹ Providers" lists Vercel AI Gateway, OpenRouter and OpenCode Go, and picking one shows its models. It decides which provider's key card (setup, unlock) shows while no run is active — in the chat flow the same picker is shown before the key card, so a model of another provider switches that card with it. The provider follows the chosen model (`providerOf`). A session's model fixes it: while the session has a task the menu has no Back and says "This session uses …", and its key card and composer follow that provider. For OpenRouter and OpenCode Go only an offered model is ever selected or sent; a remembered model that is no longer listed falls back to the first offered one. Their lists are requested from the worker (`list_models`) when the menu looks at that provider, with Loading and Try again states. Only the Gateway offers a custom ID. A pick is remembered at once (`set_model` → `prefs.lastModelId`), so it survives closing the panel without starting a task. Settings list each provider whose key is set, with its own Lock and Forget. A locked key's Forget stays on its Unlock card, so a locked key is never listed twice. The OpenCode Go key card states that Go is meant for coding agents and its traffic is monitored for abuse.
 - **A sidebar shown over another tab** (Microsoft Edge keeps one panel per window, so a toolbar click on tab B can first show A's sidebar). `useShownOver` checks, on every visibility change and tab activation, whether this document is a side panel (`tabs.getCurrent()` is undefined), is visible, and is not on its own tab. The active tab is taken from the bound tab's window, or from the panel's own window if that tab is gone. In that case the UI is hidden (kept mounted and `inert`, so a draft or card state survives a brief wrong result) under "This sidebar belongs to another tab" (with "Its tab was closed." for a leftover whose tab is gone) and **Open the sidebar for this tab**, which calls `openSidebar(activeTabId)` (`lib/shared/sidebar.ts`) inside its click gesture. Nothing that acts is rendered, so a task can't start on the wrong tab. A check that finishes after a newer one is discarded, visibility is re-read before applying a result, and a failed check is retried once. Chrome never shows a tab's panel over another tab, and the sidebar opened as an ordinary page (tests) is never a side panel. See [edge-support.md](edge-support.md) E2; J26.
 
 ## Security and invariant notes
@@ -372,6 +373,7 @@ pnpm exec vitest run tests/unit/commands.test.ts tests/unit/panel-client.test.ts
   - A message's attached files render as cards: an image's preview is an `<img>`, a text file shows its kind, and a
     screenshot tool entry renders as its picture rather than a row.
   - The Settings section contains the "Notify me when a task needs me" checkbox, unchecked while the fake browser has no permission, so a broken render is caught without a permission prompt.
-  - An empty model choice shows the custom-ID field.
+  - An empty model choice shows the custom-ID field, and the trigger says "Choose a model".
+  - The menu offers every provider in order, with the one in use marked; a session with a task has no "‹ Providers".
 - `tests/unit/sidepanel-files.test.ts` covers what the sidebar makes of picked files, with real `File` objects: a markdown file becomes a text attachment with its text, an extension-only match still reads as text (empty type, `application/json`), a PNG becomes an image with canonical base64 and no `data:` prefix, `image/jpg` is stored as `image/jpeg`, the bytes decide the image type (PNG saved as `.jpg`, GIF, WebP, and a RIFF file that is not WebP), a non-image named `.png` and an empty or BOM-only file are refused, a PDF and an unsupported extension are refused with a message each, a file that cannot be read is a message rather than a thrown error, an image is refused for a text-only model while a text file is still accepted, the per-image and per-file text limits refuse cleanly, the count limit stops at `LIMITS.attachmentFilesMax` with one message, and already-attached files count toward the count, the text total and the images total.
 - `tests/unit/markdown.test.ts` checks markdown at the UI boundary: emphasis, inline code, a fenced block and a GFM table become elements, raw HTML stays text, an image URL is never fetched, `javascript:` and `data:` link targets are dropped while autolinks stay links, links open in a new tab, hidden characters are still marked, user text stays literal while agent text is rendered, and the result's evidence stays literal inside a collapsed `Evidence` section.

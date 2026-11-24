@@ -17,7 +17,8 @@ export default defineBackground({
     const controller = new SessionController();
 
     browser.action.onClicked.addListener((tab) => {
-      if (tab.id !== undefined) openSidebar(tab.id);
+      // On a helper tab: the sidebar of the task it belongs to (spec §3.7).
+      if (tab.id !== undefined) openSidebar(tab.id, controller.taskTabOf(tab.id));
     });
 
     browser.runtime.onConnect.addListener((port) => controller.onConnect(port));

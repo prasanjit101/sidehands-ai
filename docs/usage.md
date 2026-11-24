@@ -168,8 +168,10 @@ When a task needs another site, like a lookup or your email, the agent opens it 
 there, and comes back. It never switches the tab you're looking at. Its tabs go in a collapsed group named
 "Agent · <your task>", at most 5 at a time, and stay open for your follow-up messages.
 
-- The sidebar lists them under **N tabs the agent opened**. **Show** brings one up; **Close all** closes them.
-- A helper tab you bring to the front is yours: the agent stops using it and won't close it.
+- The sidebar lists them under **N tabs the agent opened**. **Show** brings one up with the task's sidebar beside it,
+  so you can watch each step and **Stop** or redirect the agent from there. **Close all** closes them.
+- Looking at a helper tab doesn't interrupt the agent; it keeps working there. It won't close a tab you've looked at,
+  in case it holds something of yours. If you navigate it yourself, the task pauses as it would on its own tab.
 - The agent never reads or controls your other tabs.
 
 ### When the agent needs you

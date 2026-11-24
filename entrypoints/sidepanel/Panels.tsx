@@ -3,6 +3,7 @@
 
 import { useEffect, useState } from 'react';
 import type { PanelState } from '../../lib/shared/protocol';
+import { openSidebar } from '../../lib/shared/sidebar';
 import type { DatasetSummary, SessionRecord } from '../../lib/shared/types';
 import { downloadText, safeFilename, useCommand, type Send } from './client';
 import { Icon, IconButton } from './ui';
@@ -255,11 +256,11 @@ const hostOf = (url: string) => {
 };
 
 /**
- * The tabs the agent opened for this task and still has. Only the user's click shows one (the agent never does); Close
- * all closes them. A tab the user took is theirs and is left out: it may hold their work, or a task of its own.
+ * The tabs the agent opened for this task. Only the user's click shows one (the agent never does), with this task's
+ * sidebar open on it so the user can watch the agent work there and stop or steer it (spec §3.7). Close all closes them.
  */
 export function HelperTabs({ session }: { session: SessionRecord }) {
-  const ids = (session.helperTabs ?? []).filter((x) => !x.user).map((x) => x.tabId);
+  const ids = (session.helperTabs ?? []).map((x) => x.tabId);
   const key = ids.join(',');
   const [tabs, setTabs] = useState<{ id: number; title: string; url: string }[]>([]);
   useEffect(() => {
@@ -283,7 +284,13 @@ export function HelperTabs({ session }: { session: SessionRecord }) {
               <div className="text">{t.title}</div>
               <div className="muted">{hostOf(t.url)}</div>
             </div>
-            <button type="button" onClick={() => void browser.tabs.update(t.id, { active: true })}>
+            <button
+              type="button"
+              onClick={() => {
+                openSidebar(t.id, session.ownerTabId); // first, inside the click: open() needs the gesture
+                void browser.tabs.update(t.id, { active: true });
+              }}
+            >
               Show
             </button>
           </li>

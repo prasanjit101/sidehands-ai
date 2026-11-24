@@ -55,9 +55,12 @@ function useTabInfo(tabId: number) {
  * The tab this sidebar is shown over when that is not its own tab, else null. Edge keeps one extension sidebar per
  * window: a toolbar click on another tab can show the sidebar already open in the window, which still controls its own
  * tab (Edge 155; docs/implementation/edge-support.md). Chrome shows a tab's sidebar only on that tab. A sidebar opened
- * as an ordinary page (tests) is never shown over another tab.
+ * as an ordinary page (tests) is never shown over another tab. The task's helper tabs (`helpers`) count as its own: on
+ * them the sidebar shows the task, so the user can watch the agent work there (spec §3.7). `shownOn`: the helper tab it
+ * was opened on (`&on=`), whose window it is in.
  */
-function useShownOver(tabId: number) {
+function useShownOver(tabId: number, helpers: number[], shownOn: number | null) {
+  const key = helpers.join(',');
   const [over, setOver] = useState<{ id: number; title?: string; ownTabGone: boolean } | null>(null);
   useEffect(() => {
     let latest = 0; // a check that finishes after a newer one is stale
@@ -65,11 +68,15 @@ function useShownOver(tabId: number) {
       const mine = ++latest;
       let next: typeof over = null;
       if (document.visibilityState === 'visible' && !(await browser.tabs.getCurrent())) {
-        // The panel shows in its tab's window; if that tab is gone (Edge keeps such a panel), the panel's own window.
+        // The panel shows in the window of the tab it was opened on; if that tab is gone (Edge keeps such a panel), the
+        // panel's own window.
         const own = await browser.tabs.get(tabId).catch(() => null);
-        const windowId = own?.windowId ?? (await browser.windows.getCurrent()).id;
+        const on = shownOn === null ? own : await browser.tabs.get(shownOn).catch(() => null);
+        const windowId = on?.windowId ?? (await browser.windows.getCurrent()).id;
         const [active] = await browser.tabs.query({ active: true, windowId });
-        if (active?.id !== undefined && active.id !== tabId) next = { id: active.id, title: active.title, ownTabGone: !own };
+        if (active?.id !== undefined && active.id !== tabId && !key.split(',').includes(String(active.id))) {
+          next = { id: active.id, title: active.title, ownTabGone: !own };
+        }
       }
       // Visibility again: the panel may have been hidden while the check awaited.
       if (mine === latest) setOver(document.visibilityState === 'visible' ? next : null);
@@ -83,12 +90,15 @@ function useShownOver(tabId: number) {
       document.removeEventListener('visibilitychange', recheck);
       browser.tabs.onActivated.removeListener(recheck);
     };
-  }, [tabId]);
+  }, [tabId, key, shownOn]);
   return over;
 }
 
-export function App({ client, tabId }: { client: PanelClient; tabId: number }) {
-  const over = useShownOver(tabId);
+export function App({ client, tabId, shownOn = null }: { client: PanelClient; tabId: number; shownOn?: number | null }) {
+  const { state } = usePanel(client);
+  // Until the first snapshot, the helper tab it was opened on counts as the task's, so the notice doesn't flash there.
+  const helpers = state ? (state.session?.helperTabs?.map((x) => x.tabId) ?? []) : shownOn ? [shownOn] : [];
+  const over = useShownOver(tabId, helpers, shownOn);
   return (
     <>
       {over && <ShownOver over={over} tabId={tabId} />}
