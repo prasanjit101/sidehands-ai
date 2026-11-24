@@ -279,7 +279,11 @@ journal, and calls `buildRecoverySummary()`:
 - `taskTabOf(tab)` maps a helper tab to its task only while that session is the one its main tab shows, and never a
   tab with a session of its own. `onTabRemoved` for the main tab empties its `helperTabs`: they stay open, but belong
   to no task.
-- `closeTab` on a seen helper ungroups it only from the task's own group and makes it `autoDiscardable` again.
+- `handOver` gives a helper tab to the user, left open: dropped from `helperTabs`, ungrouped only from the task's own
+  group, `autoDiscardable` again. `closeTab` uses it for a seen or active tab. `onTabUpdated` with a new URL on a seen
+  helper the run isn't attached to uses it too (`helperMoved`): the user took the tab elsewhere, and the driver, which
+  only sees navigations while attached, can't tell. `moveTo` checks after an attach that the helper is still the
+  task's, and goes back to the main tab if not.
 - `closeTab` returns to the main tab first if needed, then `tabs.discard` and `tabs.remove`. Without the discard, a page
   with a leave-page prompt made Chrome bring the tab forward to ask, and the call never returned (J30b).
 - A helper target that detaches (closed, crashed) returns the run to the main tab with a note; `canceled_by_user`

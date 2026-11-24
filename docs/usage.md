@@ -171,7 +171,8 @@ there, and comes back. It never switches the tab you're looking at. Its tabs go 
 - The sidebar lists them under **N tabs the agent opened**. **Show** brings one up with the task's sidebar beside it,
   so you can watch each step and **Stop** or redirect the agent from there. **Close all** closes them.
 - Looking at a helper tab doesn't interrupt the agent; it keeps working there. It won't close a tab you've looked at,
-  in case it holds something of yours. If you navigate it yourself, the task pauses as it would on its own tab.
+  in case it holds something of yours. If you navigate it while the agent works there, the task pauses as it would on
+  its own tab; if you take it to another page while the agent is elsewhere, it's yours and the agent won't go back.
 - The agent never reads or controls your other tabs.
 
 ### When the agent needs you

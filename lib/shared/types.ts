@@ -286,7 +286,8 @@ export interface SessionRecord {
   boundAt?: number;
   /**
    * Background tabs the agent opened for this task, oldest first (spec §3.7). `seen`: the user has brought it to the
-   * front, so the agent keeps working in it but never closes it.
+   * front, so the agent keeps working in it but never closes it; if it goes to another page while the agent works
+   * elsewhere, it is the user's and leaves this list.
    */
   helperTabs?: { tabId: number; seen?: boolean }[];
   /** The collapsed tab group the helper tabs go in, once made. */

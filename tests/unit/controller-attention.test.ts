@@ -1740,6 +1740,54 @@ describe('helper tabs (spec §3.7)', () => {
     await p.send({ type: 'stop', sessionId });
   });
 
+  // Security review of the watch change: watching must not let the agent follow a tab the user took somewhere of theirs.
+  test('a helper tab the user has looked at and sent to another page while the agent works elsewhere is theirs', async () => {
+    const { p, sessionId } = await running();
+    const mail = tabOf(await exec('open_tab', { url: 'https://mail.test/' }));
+    expect(await exec('switch_tab', { tab: p.tabId })).toMatchObject({ status: 'success' });
+    await browser.tabs.update(mail, { active: true });
+    p.c.onTabActivated(mail, p.windowId!);
+    await vi.waitFor(() => expect(p.state()?.session?.helperTabs).toEqual([{ tabId: mail, seen: true }]));
+    await browser.tabs.update(mail, { url: 'https://bank.test/' }); // the user goes to their bank in it
+    p.c.onTabUpdated(mail, { url: 'https://bank.test/' }, (await browser.tabs.get(mail))!);
+    await vi.waitFor(() => expect(p.state()?.session?.helperTabs).toEqual([]));
+    expect(await exec('switch_tab', { tab: mail })).toMatchObject({ status: 'rejected' });
+    expect(h.target).toMatchObject({ tabId: p.tabId, attached: true });
+    expect(await browser.tabs.get(mail)).toMatchObject({ autoDiscardable: true }); // left open, the user's
+    await p.send({ type: 'stop', sessionId });
+  });
+
+  test("pages the agent opens in a helper tab the user is watching keep it the agent's", async () => {
+    const { p, sessionId } = await running();
+    const mail = tabOf(await exec('open_tab', { url: 'https://mail.test/' }));
+    await browser.tabs.update(mail, { active: true });
+    p.c.onTabActivated(mail, p.windowId!);
+    await vi.waitFor(() => expect(p.state()?.session?.helperTabs).toEqual([{ tabId: mail, seen: true }]));
+    p.c.onTabUpdated(mail, { url: 'https://mail.test/inbox' }, (await browser.tabs.get(mail))!); // the agent's own navigation
+    await new Promise((r) => setTimeout(r, 100));
+    expect(p.state()?.session?.helperTabs).toEqual([{ tabId: mail, seen: true }]);
+    expect(h.target).toMatchObject({ tabId: mail, attached: true });
+    await p.send({ type: 'stop', sessionId });
+  });
+
+  test('a helper tab the user takes to another page while the agent switches to it is refused, and the agent stays on the main tab', async () => {
+    const { p, sessionId } = await running();
+    const mail = tabOf(await exec('open_tab', { url: 'https://mail.test/' }));
+    expect(await exec('switch_tab', { tab: p.tabId })).toMatchObject({ status: 'success' });
+    p.c.onTabActivated(mail, p.windowId!);
+    await vi.waitFor(() => expect(p.state()?.session?.helperTabs?.[0]?.seen).toBe(true));
+    let open!: () => void;
+    h.attach = new Promise<void>((r) => (open = r));
+    const switching = exec('switch_tab', { tab: mail });
+    await vi.waitFor(() => expect(h.target!.attached).toBe(false)); // off the main tab, the helper's attach pending
+    p.c.onTabUpdated(mail, { url: 'https://bank.test/' }, (await browser.tabs.get(mail))!);
+    await vi.waitFor(() => expect(p.state()?.session?.helperTabs).toEqual([]));
+    open();
+    expect(await switching).toMatchObject({ status: 'rejected' });
+    await vi.waitFor(() => expect(h.target).toMatchObject({ tabId: p.tabId, attached: true }));
+    await p.send({ type: 'stop', sessionId });
+  });
+
   test("the task's sidebar on a helper tab shows the task, stops it, and its closing neither stops nor pauses it", async () => {
     const { p, sessionId } = await running();
     const mail = tabOf(await exec('open_tab', { url: 'https://mail.test/' }));

@@ -558,6 +558,19 @@ export class SessionController {
   }
 
   /**
+   * A helper tab the user has looked at went to another page while the agent was not working in it: the user took it
+   * somewhere of theirs (or the page moved on by itself), so it is theirs now and the agent can't come back to it (spec
+   * §3.7). While the agent works in it, its driver tells the user's navigations from the agent's and pauses for them.
+   */
+  private helperMoved(tabId: number): void {
+    for (const s of this.sessions.values()) {
+      if (!s.helperTabs?.some((x) => x.tabId === tabId && x.seen)) continue;
+      const target = this.runs.get(s.sessionId)?.target;
+      if (!(target?.attached && target.tabId === tabId)) void this.handOver(s, tabId);
+    }
+  }
+
+  /**
    * The task tab whose sidebar a toolbar click on `tabId` opens: the task's tab when `tabId` is a helper tab of the
    * session that tab shows, else `tabId` itself (spec §3.7). A tab with a session of its own always gets its own sidebar.
    * Synchronous, for the user gesture.
@@ -604,6 +617,7 @@ export class SessionController {
   onTabUpdated(tabId: number, change: Browser.tabs.OnUpdatedInfo, tab: Browser.tabs.Tab): void {
     if (change.title === undefined && change.url === undefined) return;
     this.later(() => {
+      if (change.url !== undefined) this.helperMoved(tabId);
       const s = this.current(tabId);
       if (!s) return;
       if (tab.title !== undefined) s.tabTitle = clip(tab.title, 300);
@@ -1866,20 +1880,16 @@ export class SessionController {
     const back = working ? " Working in the task's main tab again; call inspect_page before acting." : '';
     // Read again after the awaits: the user may have brought it to the front meanwhile.
     const tab = await browser.tabs.get(tabId).catch(() => undefined);
-    const seen = s.helperTabs?.find((x) => x.tabId === tabId)?.seen || tab?.active;
-    this.dropHelper(s, tabId);
-    if (seen) {
-      // The user has looked at it, so it may hold something of theirs: left open for them, out of the task's group (never
-      // out of one of the user's, which may be shared), and unloadable by Memory Saver again.
-      const fail = (e: unknown) => diag('tabs.release_failed', { error: errName(e) });
-      if (tab?.groupId !== undefined && tab.groupId === s.helperGroupId) await browser.tabs.ungroup(tabId).catch(fail);
-      await browser.tabs.update(tabId, { autoDiscardable: true }).catch(fail);
+    if (s.helperTabs?.find((x) => x.tabId === tabId)?.seen || tab?.active) {
+      // The user has looked at it, so it may hold something of theirs: left open for them.
+      await this.handOver(s, tabId, tab);
       return {
         status: 'success',
         summary: `Tab ${tabId} stays open for the user, who has looked at it; it is no longer one of this task's tabs.${back}`,
         data: { tabs: await this.taskTabs(s, run) },
       };
     }
+    this.dropHelper(s, tabId);
     // Discarded first: closing a page with a leave-page prompt would make Chrome bring the tab to the front to ask
     // (Phase 0 P8). Only the agent worked in it, so it holds nothing of the user's.
     await browser.tabs.discard(tabId).catch((e) => diag('tabs.discard_failed', { error: errName(e) }));
@@ -1889,6 +1899,18 @@ export class SessionController {
       summary: `Closed tab ${tabId}.${back}`,
       data: { tabs: await this.taskTabs(s, run) },
     };
+  }
+
+  /**
+   * Hands a helper tab to the user, left open: out of the task's tabs, out of the task's group (never out of one of the
+   * user's, which may be shared), and unloadable by Memory Saver again (spec §3.7).
+   */
+  private async handOver(s: SessionRecord, tabId: number, tab?: Browser.tabs.Tab): Promise<void> {
+    this.dropHelper(s, tabId);
+    const fail = (e: unknown) => diag('tabs.release_failed', { error: errName(e) });
+    const t = tab ?? (await browser.tabs.get(tabId).catch(() => undefined));
+    if (t?.groupId !== undefined && t.groupId === s.helperGroupId) await browser.tabs.ungroup(tabId).catch(fail);
+    await browser.tabs.update(tabId, { autoDiscardable: true }).catch(fail);
   }
 
   /** The user brought a helper tab to the front: the agent may still work in it, but never closes it (spec §3.7). */
@@ -1954,6 +1976,17 @@ export class SessionController {
     if (s.status !== 'running' && s.status !== 'needs_attention') {
       await run.target?.detach();
       return gone;
+    }
+    // The user took this helper tab elsewhere while it was being attached (helperMoved): back to the main tab.
+    if (tabId !== s.ownerTabId && !s.helperTabs?.some((x) => x.tabId === tabId)) {
+      return (
+        (await this.moveTo(s, run, s.ownerTabId)) ?? {
+          status: 'rejected',
+          summary: `The user took tab ${tabId} to another page, so it is theirs now; working in the task's main tab again.`,
+          hint: 'If the task still needs that site, open_tab it.',
+          data: { tabs: await this.taskTabs(s, run) },
+        }
+      );
     }
     // Page tools belong to the other tab's document (spec §9.6.3).
     s.pageTools = [];
