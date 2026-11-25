@@ -1,0 +1,91 @@
+name: Bug report
+description: Something in the extension behaved wrongly, crashed, or refused to work.
+title: '[bug]: '
+labels: ['bug']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Before filing, please check **Known limitations** in the README — several surprising
+        behaviours are deliberate trade-offs with an explanation.
+
+        If this is a security problem (a key reaching another host, a page escaping its tab, an approval that should
+        have appeared, a grant that outlived its turn), **do not file it here**: use
+        [SECURITY.md](https://github.com/prasanjit101/sidehands-ai/blob/main/SECURITY.md).
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Numbered steps, starting from opening the sidebar. Include the URL's site (not the full URL) if the page matters.
+      placeholder: |
+        1. Open the toolbar button on a tab showing example.com
+        2. Choose provider X and model Y
+        3. Send "fill the form and submit it"
+        4. …
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+      description: The activity log rows for the failed step, any error text in the sidebar, and whether a card appeared or was missing.
+    validations:
+      required: true
+
+  - type: input
+    id: extension-version
+    attributes:
+      label: Extension version
+      description: Settings → About, or the version on chrome://extensions
+      placeholder: 0.1.0
+    validations:
+      required: true
+
+  - type: input
+    id: browser
+    attributes:
+      label: Browser and OS
+      placeholder: Chrome 142.0.7444.60, macOS 15.1
+    validations:
+      required: true
+
+  - type: dropdown
+    id: provider
+    attributes:
+      label: Provider and model
+      options:
+        - Vercel AI Gateway
+        - OpenRouter
+        - OpenCode Go
+        - Custom Gateway model ID
+        - Not provider-specific / not reached
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics (redacted)
+      description: |
+        Attach the JSON from **Settings → Debug → Export diagnostics**. It contains no key, no field values, and no
+        page text. Paste it or drag the file in.
+      render: json
+
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: Confirmations
+      options:
+        - label: I searched the existing issues and the README's known limitations.
+          required: true
+        - label: This report contains no API key, credentials, or private page content. Diagnostics are redacted; I have removed anything else sensitive.
+          required: true

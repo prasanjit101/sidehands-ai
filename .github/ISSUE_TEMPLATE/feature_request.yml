@@ -1,0 +1,43 @@
+name: Feature request
+description: Suggest a capability or a change in behaviour.
+title: '[feat]: '
+labels: ['enhancement']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        `spec.md` is the source of truth for behaviour, and §17 is the phase plan. It is worth checking whether the
+        request is already planned, or deliberately out of scope — [status.md](https://github.com/prasanjit101/sidehands-ai/blob/main/status.md)
+        lists what is deferred and why.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do, and where does the extension stop you today?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like it to do
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you tried
+      description: Including anything the existing tools already do that nearly covers it.
+
+  - type: checkboxes
+    id: constraints
+    attributes:
+      label: Constraints worth knowing
+      description: The project protects these deliberately. A request that breaks one needs a much stronger case.
+      options:
+        - label: This would need a new browser permission or host access.
+        - label: This would need a new network destination (the extension currently reaches only the three model providers).
+        - label: This would need more than one tab, or more than one running task.
+        - label: I do not think it needs any of the above.

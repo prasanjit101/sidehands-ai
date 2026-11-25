@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/prasanjit101/sidehands-ai/security/advisories/new
+    about: Do not open a public issue for a security problem. See SECURITY.md for scope.
+  - name: Read the limitations first
+    url: https://github.com/prasanjit101/sidehands-ai/blob/main/README.md#known-limitations
+    about: Several surprising behaviours are deliberate, documented trade-offs.
+  - name: Chrome Web Store install problem
+    url: https://github.com/prasanjit101/sidehands-ai/blob/main/docs/usage.md#troubleshooting
+    about: Permission prompts, the debugging bar, and a missing sidebar are covered in the user guide.

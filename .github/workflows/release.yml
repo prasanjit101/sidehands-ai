@@ -1,0 +1,85 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to publish (for example v0.1.0)
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck and unit tests
+        run: |
+          pnpm compile
+          pnpm test
+
+      - name: Build Chrome and Edge packages
+        run: |
+          pnpm zip
+          pnpm exec wxt zip -b edge
+
+      - name: Assert the version matches the tag
+        run: |
+          tag="${{ inputs.tag || github.ref_name }}"
+          tag="${tag#v}"
+          version=$(node -p "require('./package.json').version")
+          if [ "$tag" != "$version" ]; then
+            echo "::error::tag $tag does not match package.json version $version"
+            exit 1
+          fi
+
+      - name: Name the artifacts
+        run: |
+          version=$(node -p "require('./package.json').version")
+          mkdir -p dist
+          for f in .output/*.zip; do
+            case "$f" in
+              *edge*) dest="dist/sidehands-ai-$version-edge.zip" ;;
+              *) dest="dist/sidehands-ai-$version-chrome.zip" ;;
+            esac
+            cp "$f" "$dest"
+          done
+          # AGPL-3.0: ship the corresponding source next to the binary.
+          git archive --format=zip --prefix="sidehands-ai-$version/" \
+            -o "dist/sidehands-ai-$version-source.zip" HEAD
+          ls -l dist
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${{ inputs.tag || github.ref }}"
+          gh release create "$tag" dist/*.zip \
+            --title "Sidehands AI ${tag#v}" \
+            --generate-notes \
+            --verify-tag || \
+          gh release upload "$tag" dist/*.zip --clobber
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-artifacts
+          path: dist/*.zip
+          retention-days: 30

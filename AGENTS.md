@@ -15,7 +15,12 @@ Sidehands AI is a Chrome and Microsoft Edge (MV3, 142+) extension: a tab-specifi
 - `entrypoints/background.ts` — service worker; owns sessions, the agent loop, and browser control
 - `entrypoints/sidepanel/` — React sidebar UI; renders state and sends commands, never owns the agent loop (spec §6.1)
 - `wxt.config.ts` — manifest (permissions, host permissions, CSP)
+- `tests/unit/`, `tests/e2e/`, `tests/live/` — Vitest, Playwright against the real extension, opt-in live provider checks
+- `store/` — Chrome Web Store listing copy, screenshots, promo tiles; `scripts/store-artwork.mjs` renders the artwork
+- `.github/workflows/` — CI (compile, tests, build, e2e) and the tagged release (zips + source archive)
 - `.wxt/`, `.output/` — generated; don't edit
+
+Release and store procedure: `docs/PUBLISHING.md`. Privacy policy and the store's data-disclosure answers: `PRIVACY.md`.
 
 ## Invariants
 
@@ -28,6 +33,10 @@ Sidehands AI is a Chrome and Microsoft Edge (MV3, 142+) extension: a tab-specifi
 
 - Respect SOLID, YAGNI principles always
 - Use Ponytail skill for design and implementations
+- Anything that adds a permission, a network destination, or a stored field also touches `PRIVACY.md` and the store's
+  privacy answers in `store/listing.md#privacy-practices-tab`. Update them in the same change.
+- The manifest `description` is capped at 132 characters by Chrome; the store's long description lives in
+  `store/listing.md`.
 
 ## Testing rules
 

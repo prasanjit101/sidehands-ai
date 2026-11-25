@@ -1,21 +1,50 @@
 # Sidehands AI
 
-A Chrome and Microsoft Edge extension (Manifest V3) that puts an AI agent in a sidebar bound to one tab. You describe a task, and the
-agent inspects and operates that tab through `chrome.debugger` (the Chrome DevTools Protocol): it navigates, clicks,
-fills forms, scrolls, runs scraping and action scripts, and calls tools the page offers through WebMCP. You can keep
-working in other tabs in the meantime. There is no backend: everything runs in the extension, and models are reached
-with your own key through Vercel AI Gateway, OpenRouter, or OpenCode Go. [`spec.md`](spec.md) is the specification;
-[`docs/implementation/`](docs/implementation/README.md) documents how it is built.
+[![CI](https://github.com/prasanjit101/sidehands-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/prasanjit101/sidehands-ai/actions/workflows/ci.yml)
+[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
+[![Version](https://img.shields.io/badge/version-0.1.0-orange.svg)](CHANGELOG.md)
+[![Chrome 142+](https://img.shields.io/badge/Chrome-142%2B-4285F4.svg)](https://www.google.com/chrome/)
 
-## Requirements
+**An AI agent in a sidebar, bound to one tab.** You describe a task; the agent inspects and operates that tab through
+`chrome.debugger` (the Chrome DevTools Protocol) while you keep working in other tabs. It navigates, clicks, fills
+forms, scrolls, runs scraping and action scripts, and calls tools the page offers through WebMCP.
 
-- Desktop Chrome 142 or later, or Microsoft Edge 142 or later (the manifest sets `minimum_chrome_version: 142`, which
-  Edge reads as its own version). Edge's sidebar works a little differently; see
-  [Microsoft Edge](#microsoft-edge).
-- An API key for at least one model provider: Vercel AI Gateway, OpenRouter, or OpenCode Go.
-- To build: Node.js and pnpm (the repo pins `pnpm@12.4.1` in `package.json`; development used Node 25).
+There is no backend and no account. Everything runs in the extension, and models are reached with **your own API key**
+through Vercel AI Gateway, OpenRouter, or OpenCode Go.
 
-## Build and load
+> **0.1.0 is an early preview.** The code is tested (830 unit tests, a Playwright suite that drives the real extension),
+> but some release checks still need a real branded Chrome, a real Edge, or a live provider key — they are listed in
+> [acceptance-matrix.md](docs/implementation/acceptance-matrix.md#manual-checks-before-release). Read
+> [Known limitations](#known-limitations) before you rely on it.
+
+## Why it is built this way
+
+- **One tab, one task.** The sidebar is bound to the tab you opened it on, never the active tab. The agent never brings
+  its tab to the front, never touches the clipboard, and never types into another tab. One task runs at a time, across
+  the whole browser.
+- **No backend, no telemetry.** The only network destinations are the three model providers. A per-task fetch wrapper
+  refuses any other host, cross-origin redirects, and cookies, so a key can only reach its own provider.
+- **The page is untrusted.** Page text and page-tool descriptions are data, not instructions. Tab ownership, the tool
+  set, approvals, and destinations are enforced in code ([spec §13](spec.md)).
+- **You see the code it will run.** Action scripts are shown in full, with their declared effects, before they run.
+
+## Contents
+
+[Install](#install) · [Requirements](#requirements) · [Screenshots](#screenshots) · [Model providers](#model-providers) ·
+[Using it](#using-it) · [Privacy](#privacy) · [Known limitations](#known-limitations) · [Development](#development) ·
+[Documentation](#documentation) · [Contributing](#contributing) · [License](#license)
+
+## Install
+
+0.1.0 is distributed as source and as a packaged zip. The Chrome Web Store and Edge Add-ons listings are not live yet.
+
+### From a release zip
+
+1. Download `sidehands-ai-<version>-chrome.zip` from [Releases](https://github.com/prasanjit101/sidehands-ai/releases)
+   and unpack it, or build it yourself ([below](#build-from-source)).
+2. Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**, and select the unpacked folder.
+
+### Build from source
 
 ```sh
 pnpm install   # also runs `wxt prepare`
@@ -27,16 +56,34 @@ pnpm build     # writes .output/chrome-mv3/
 3. Click **Load unpacked** and select `.output/chrome-mv3`.
 4. Optionally pin **Sidehands AI** to the toolbar.
 
-In Microsoft Edge, use the same `.output/chrome-mv3` folder: open `edge://extensions`, turn on **Developer mode**,
-and click **Load unpacked**.
+In Microsoft Edge, use the same `.output/chrome-mv3` folder: open `edge://extensions`, turn on **Developer mode**, and
+click **Load unpacked**.
 
-After a rebuild, click the reload icon on the extension's card. Reloading or updating the extension clears its
-session storage, so the extension treats it like a browser restart (see
+After a rebuild, click the reload icon on the extension's card. Reloading or updating the extension clears its session
+storage, so the extension treats it like a browser restart (see
 [below](#closing-the-sidebar-the-tab-or-the-browser)).
 
-The extension asks for `sidePanel`, `debugger`, `storage`, and `tabs`, plus host access to the three model providers
-only: `https://ai-gateway.vercel.sh/*`, `https://openrouter.ai/*`, and `https://opencode.ai/*`.
-It has no content scripts and no access to other sites' storage.
+The extension asks for `sidePanel`, `debugger`, `storage`, `tabs`, and `tabGroups`, plus host access to the three model
+providers only: `https://ai-gateway.vercel.sh/*`, `https://openrouter.ai/*`, and `https://opencode.ai/*`. It has no
+content scripts and no access to other sites' storage. Each permission and what it is for is listed in
+[PRIVACY.md](PRIVACY.md#permissions).
+
+## Requirements
+
+- Desktop Chrome 142 or later, or Microsoft Edge 142 or later (the manifest sets `minimum_chrome_version: 142`, which
+  Edge reads as its own version). Edge's sidebar works a little differently; see [Microsoft Edge](#microsoft-edge).
+- An API key for at least one model provider: Vercel AI Gateway, OpenRouter, or OpenCode Go. You pay that provider
+  directly; this project has no paid tier and no server of its own.
+- To build: Node.js 22 or later (`.nvmrc` pins one) and pnpm (the repo pins `pnpm@12.4.1` in `package.json`).
+
+## Screenshots
+
+| | |
+| --- | --- |
+| ![A task running, with the activity log](store/screenshots/01-task-running.png) | ![The approval card before an action script runs](store/screenshots/02-approval.png) |
+| A task running: each step in the activity log, on the tab it is bound to. | An action script, shown in full with its declared effects, before it is allowed to run. |
+| ![A finished result with its evidence collapsed](store/screenshots/03-result.png) | ![Extraction results in a dataset](store/screenshots/04-datasets.png) |
+| A finished answer, markdown rendered, with the evidence one click away. | Scraped rows collected into a dataset that can be exported as JSON or CSV. |
 
 ## Enabling WebMCP (optional)
 
@@ -206,6 +253,9 @@ and the debugging bar work as in Chrome. Edge's sidebar is the difference
 
 ## Privacy
 
+The full policy, including the Chrome Web Store data-disclosure answers, is in [PRIVACY.md](PRIVACY.md). The short
+version:
+
 - **No backend, no analytics.** The only network destinations are the model providers. Each task's requests go
   to its own provider only, so a key never reaches another provider. The extension's CSP (`connect-src`) and a fetch
   wrapper enforce this; the wrapper refuses other hosts, redirects, and cookies. OpenRouter's model list is fetched
@@ -283,6 +333,11 @@ Each module doc ends with its own list of limitations.
 
 The first time on a machine, run `pnpm exec playwright install chromium`.
 
+CI runs `pnpm compile`, `pnpm test`, `pnpm build`, and `pnpm test:e2e` on every push and pull request
+([.github/workflows/ci.yml](.github/workflows/ci.yml)). Pushing a `v*` tag builds the Chrome and Edge zips, the source
+archive, and a GitHub release ([.github/workflows/release.yml](.github/workflows/release.yml)); `docs/PUBLISHING.md` has
+the store steps.
+
 **How e2e works without a key.** Playwright launches Chrome for Testing with the unpacked build loaded; branded Chrome
 137+ ignores `--load-extension`. It serves deterministic fixture pages from a loopback server and runs two projects:
 `default`, and `webmcp-flag` for the `@webmcp` tests. The model is a scripted Gateway stub (`tests/e2e/gateway-stub.ts`):
@@ -309,4 +364,38 @@ coverage.
 - [docs/implementation/README.md](docs/implementation/README.md): index of the implementation docs, in reading order.
 - [docs/implementation/acceptance-matrix.md](docs/implementation/acceptance-matrix.md): status of acceptance criteria
   A01–A50, the Phase 0 summary, and the manual checks before release.
+- [PRIVACY.md](PRIVACY.md): what the extension handles, where it goes, and the Chrome Web Store disclosure answers.
+- [SECURITY.md](SECURITY.md): how to report a vulnerability, and the threat model.
+- [status.md](status.md): what is done, what is next, and what is deliberately out of scope.
 - [tests/e2e/README.md](tests/e2e/README.md): e2e harness, fixtures, Phase 0 measurements, and journeys.
+- [docs/PUBLISHING.md](docs/PUBLISHING.md): how a release and a store submission are made.
+- [site/](site/README.md): the landing page — one static `index.html`, publishable from GitHub Pages.
+
+## Contributing
+
+Issues and pull requests are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md); it lists the invariants that must
+not break, the checks to run, and the testing rules. Behaviour changes need a `spec.md` change in the same pull request.
+
+The most useful contributions right now are the outstanding checks in
+[acceptance-matrix.md](docs/implementation/acceptance-matrix.md#manual-checks-before-release): branded Chrome, Microsoft
+Edge, and a live OpenRouter or OpenCode Go run. If you have a key and five minutes, `pnpm test:live` and an issue with
+the result helps.
+
+Please read the [Code of Conduct](CODE_OF_CONDUCT.md). For a security problem, do **not** open a public issue: see
+[SECURITY.md](SECURITY.md).
+
+## License
+
+Copyright (C) 2026 Prasanjit Dutta.
+
+Sidehands AI is free software: you can redistribute it and/or modify it under the terms of the **GNU Affero General
+Public License, version 3 or later**, as published by the Free Software Foundation. It is distributed in the hope that
+it will be useful, but **without any warranty**; without even the implied warranty of merchantability or fitness for a
+particular purpose. See [LICENSE](LICENSE) for the full text.
+
+The AGPL's §13 matters here: if you modify this extension and let other people use it, you must offer them its complete
+corresponding source. The extension's **Settings → About** links back to this repository for that reason. A build you
+publish to a store must come from a public fork, or ship its source with the package.
+
+Third-party dependencies keep their own licenses; `pnpm licenses list` enumerates them. The extension icon and the store
+artwork in [store/](store/) are part of this project and carry the same license.

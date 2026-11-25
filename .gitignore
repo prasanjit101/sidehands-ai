@@ -1,7 +1,27 @@
-node_modules
-.output
-.wxt
-*env*
-.pi/tasks
+# Dependencies and build output
+node_modules/
+.output/
+.wxt/
+coverage/
+
+# Secrets and local configuration. Never commit a key: the sidebar stores keys itself, and nothing reads .env.
+.env
+.env.*
+*.local
+
+# Editor and OS noise
+.DS_Store
+Thumbs.db
+.idea/
+*.log
+
+# Local agent tooling and scratch notes
+.pi/
+.claude/
+.agents/
+skills-lock.json
 stash.md
-.pi/delegate
+
+# Landing page build state (the taste skill's gate and its Chrome profile)
+site/.taste-skill/
+site/shots/

@@ -1,0 +1,60 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+Versions below 1.0 are a preview: behaviour can change between minor versions, and the limitations listed in
+[README.md](README.md#known-limitations) are real.
+
+## [Unreleased]
+
+Nothing yet.
+
+## [0.1.0] — 2026-11-25
+
+The first public release. An early preview: everything below is implemented and tested, and the checks that need a real
+branded Chrome, a real Edge, or a live provider key are still outstanding
+([acceptance-matrix.md](docs/implementation/acceptance-matrix.md#manual-checks-before-release)).
+
+### Added
+
+- **A sidebar agent bound to one tab.** `sidePanel` opened from the toolbar for the tab it was opened on; there is no
+  global panel. The agent keeps working while you use other tabs, and never brings its tab to the front.
+- **Browser control over `chrome.debugger`.** A semantic accessibility snapshot with element refs, click, type, select,
+  scroll, hover, key presses, navigation, waits, whole-page and region extraction, and screenshots of the assigned tab.
+- **`run_script`, in two modes.** *Extract* mode for scraping, under Chrome's side-effect checker with a deadline;
+  *action* mode for multi-step interactions, with the declared effects reviewed by you before it runs.
+- **Datasets.** Extraction results collect into named datasets with row and batch counts, preview, and JSON or CSV
+  export. 20,000 rows and 200 batches per dataset.
+- **WebMCP page tools.** Detection, listing, and calls of tools a page offers, from an isolated world, with risk
+  signals and argument validation. Flag-gated and experimental; see [webmcp.md](docs/implementation/webmcp.md).
+- **Approvals and task grants.** Attention cards for scripts, consequential page tools, dialogs, popups, uploads,
+  uncertain outcomes, and your own navigation. "Allow this tool for this task" for low-risk cases, revocable, and ending
+  with the turn or the origin.
+- **An action journal and recovery.** Ambiguous actions are listed as **Recovery needed** rather than repeated.
+- **Three providers, your own key.** Vercel AI Gateway, OpenRouter, and OpenCode Go, each through its own AI SDK provider
+  package with no translation layer. Per-task destination isolation, redirect and cookie refusal.
+- **Credential storage.** Session-only by default; **Remember on this device** keeps it encrypted under a WebAuthn
+  passkey's PRF output.
+- **Helper tabs.** `open_tab`, `switch_tab`, and `close_tab` in a collapsed **Agent · task** tab group, without moving
+  your tab. A helper tab you take over becomes yours.
+- **Sessions.** Earlier sessions, resume after a stop or interruption, steering messages while the agent works, and
+  `/help`, `/new`, `/stop`, `/resume`.
+- **Microsoft Edge support**, with the sidebar differences documented and handled.
+- **Markdown answers**, image and text-file attachments, a bounded activity log, and a redacted diagnostics export.
+- Unit tests (Vitest), a Playwright e2e harness that drives the real extension with a scripted model provider, and an
+  opt-in live provider check.
+
+### Known limitations
+
+See [README.md § Known limitations](README.md#known-limitations). The most relevant for a first user:
+
+- One running task at a time, across one tab.
+- WebMCP needs a Chromium with the experimental flag on; Chrome 142 does not have it.
+- OpenRouter and OpenCode Go have been verified against scripted providers speaking each wire format, not yet against
+  the live APIs.
+- No web search; PDF and other binary attachments are refused.
+
+[Unreleased]: https://github.com/prasanjit101/sidehands-ai/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/prasanjit101/sidehands-ai/releases/tag/v0.1.0

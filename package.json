@@ -1,8 +1,32 @@
 {
   "name": "sidehands-ai",
-  "version": "0.0.1",
-  "private": true,
+  "version": "0.1.0",
+  "description": "A Chrome and Edge sidebar agent that inspects and operates one tab through the DevTools Protocol, using your own model provider key",
   "type": "module",
+  "license": "AGPL-3.0-or-later",
+  "author": "Prasanjit Dutta",
+  "homepage": "https://github.com/prasanjit101/sidehands-ai#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/prasanjit101/sidehands-ai.git"
+  },
+  "bugs": {
+    "url": "https://github.com/prasanjit101/sidehands-ai/issues"
+  },
+  "keywords": [
+    "chrome-extension",
+    "manifest-v3",
+    "browser-agent",
+    "ai-agent",
+    "chrome-devtools-protocol",
+    "webmcp",
+    "wxt",
+    "react",
+    "typescript"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "wxt",
     "build": "wxt build",

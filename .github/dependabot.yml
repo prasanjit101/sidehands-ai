@@ -1,0 +1,22 @@
+version: 2
+
+updates:
+  # The AI SDK and its provider packages are pinned exactly and upgraded deliberately (spec §18: recheck the service
+  # worker on every AI SDK upgrade), so they are grouped into one PR that a human reads rather than five that get merged.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      ai-sdk:
+        patterns:
+          - 'ai'
+          - '@ai-sdk/*'
+          - '@openrouter/*'
+      dev-tooling:
+        dependency-type: development
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly

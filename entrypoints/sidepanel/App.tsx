@@ -284,6 +284,25 @@ function Sidebar({ client, tabId }: { client: PanelClient; tabId: number }) {
           <summary>Debug</summary>
           <Debug state={state} connected={connected} send={send} />
         </details>
+        {/* AGPL-3.0 §13: the running program offers its source, and the store listing points at the same repo. */}
+        <div className="label">About</div>
+        <section className="card">
+          <p className="muted">
+            Sidehands AI{extVersion() ? ` ${extVersion()}` : ''} — free software under the GNU AGPL-3.0. No backend, no
+            analytics.{' '}
+            <a href="https://github.com/prasanjit101/sidehands-ai" target="_blank" rel="noreferrer">
+              Source code
+            </a>
+            {' · '}
+            <a
+              href="https://github.com/prasanjit101/sidehands-ai/blob/main/PRIVACY.md"
+              target="_blank"
+              rel="noreferrer"
+            >
+              Privacy policy
+            </a>
+          </p>
+        </section>
       </div>
       </main>
 
@@ -300,6 +319,18 @@ function Sidebar({ client, tabId }: { client: PanelClient; tabId: number }) {
       )}
     </div>
   );
+}
+
+/**
+ * The running version, from the manifest, for the About block (AGPL-3.0 §13). Undefined where there is no extension
+ * runtime: the UI is also server-rendered in tests, where `chrome` does not exist.
+ */
+function extVersion(): string | undefined {
+  try {
+    return browser.runtime.getManifest().version;
+  } catch {
+    return undefined;
+  }
 }
 
 function TabIdentity({ title, tabId }: { title?: string; tabId: number }) {

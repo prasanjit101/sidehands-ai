@@ -14,6 +14,10 @@ export default defineConfig({
   },
   manifest: {
     name: 'Sidehands AI',
+    // Kept under Chrome's 132-character manifest description limit; the store listing has its own, longer text.
+    description:
+      'An AI agent in a sidebar bound to one tab. It inspects and operates that tab while you work in others. Bring your own key.',
+    homepage_url: 'https://github.com/prasanjit101/sidehands-ai',
     minimum_chrome_version: '142',
     permissions: ['sidePanel', 'debugger', 'storage', 'tabs', 'tabGroups'],
     // Attention notifications are opt-in from Settings (spec §10, §12.1); the toggle requests this permission.

@@ -28,11 +28,6 @@ evidence.
   - The intermittent WebMCP journey J24 now reports which check refused the call. It did not reproduce in 30 runs.
   - Unit tests: 641 of 641 pass; type check clean. The browser tests passed before the final two fixes and were not
     re-run after them.
-- **Plans written, waiting for review** (not committed):
-  - `docs/superpowers/plans/2026-10-21-checkpoint-resume-and-model-switch.md`: Resume restores the saved conversation;
-    the model, and its provider, can be switched between turns. 5 tasks.
-  - `docs/superpowers/plans/2026-10-21-notifications-and-diagnostics-export.md`: opt-in attention notifications;
-    diagnostics that survive a worker restart and record why each run ended. 6 tasks.
 - **Remember is now a passkey** (spec §13.1). The passphrase path and PBKDF2 are gone: saving with Remember creates a
   WebAuthn credential and stores the key encrypted under its PRF output, so a browser restart is one Touch ID / Windows
   Hello confirmation. Supported where the authenticator exposes PRF (macOS, Windows, and Linux authenticators that
@@ -69,7 +64,7 @@ evidence.
   - Spec §3.2 records the rule. Unit tests 808 of 808; type check clean; e2e 61 passed, 0 failed (new: J20c, J20d, J20e,
     each seen failing first).
 
-- **Helper tabs** (spec §3.7, plan `docs/superpowers/plans/2026-11-22-helper-tabs.md`):
+- **Helper tabs** (spec §3.7):
   - `open_tab` opens a site in a background tab in a collapsed "Agent · <task>" group, `switch_tab` moves between
     the task's tabs, `close_tab` closes the agent's own. The user's tab never changes, and other tabs are refused.
   - A helper tab the user brings to the front is theirs: the agent leaves it. Closing discards the tab first, so a
@@ -79,47 +74,38 @@ evidence.
     update, a reattach after the turn ended, two attaches at once), a failed return to the main tab, epochs shared
     between tabs, and Close all closing taken tabs. All fixed, each with a test seen failing first.
 
-## Waiting on you
+## Roadmap
 
-1. **Review the two plans.** Choose how to run them: subagent-driven (recommended) or built directly in the session.
-2. **Pick the iframe and verification items** (my picks marked ✅):
+`spec.md` §17 is the phase plan; this is the short version. Each unit is planned, implemented, reviewed, tested, then
+committed.
 
-   | # | Item | Size | Pick |
+### Next
+
+1. Checkpoint-based resume (restore the saved conversation) and mid-session model switching.
+2. The remaining iframe and verification items:
+
+   | # | Item | Size | State |
    | --- | --- | --- | --- |
    | F1 | Waiting for text and whole-page reading also look inside iframes | M | done |
    | F2 | File pickers inside iframes are intercepted, so they don't take focus | S | done |
    | F3 | Wheel scrolling for lists and maps that ignore normal scrolling | S | done |
-   | F4 | Clicking controls in a cross-origin iframe nested inside another | M | skip (rare) |
-   | V1 | "Proceed here" button on the leave-page pause; the tab may come to the front | M | replaced by A1 (no focus change) |
+   | F4 | Clicking controls in a cross-origin iframe nested inside another | M | skipped (rare) |
+   | V1 | "Proceed here" button on the leave-page pause | M | replaced by A1 (no focus change) |
    | V2 | Don't pause on the leave-page warning when Chrome wouldn't show it | S | done |
    | V3 | Report what a click changed on the page (menu opened, error shown) | M | done (`data.observation`) |
-   | V4 | Record form submits sent in the background, so recovery knows if one went out | M | ✅ |
+   | V4 | Record form submits sent in the background, so recovery knows if one went out | M | open |
 
-3. **Manual checks**: the 16 in `docs/implementation/acceptance-matrix.md`, deferred by you to later. You run them by
-   hand.
+3. Wider acceptance testing: the manual checks in `docs/implementation/acceptance-matrix.md`.
+4. Performance tuning, deferred until there are real measurements.
 
-## Pending work (Phase 2)
+### Deliberately out of scope for 0.1
 
-In order:
-
-1. Resume from the saved conversation, and mid-session model switching (plan ready).
-2. Notifications and diagnostics (plan ready).
-3. Iframe and verification items you pick from the table above.
-4. Chrome Web Store package, published unlisted first: listing text, permission justifications, privacy policy, and a
-   real icon. You submit it from your account. A passkey is tied to the extension ID, so the store build has to be
-   enrolled again.
-5. Performance tuning: deferred until there are real measurements.
-
-Each unit is planned, implemented, reviewed, tested, then committed.
-
-## Phase 3: decisions needed before any work
-
-- **Several tasks at once:** breaks the "one running task at a time" rule. It needs your approval and a cap.
-- **Tasks across your own tabs:** reading or acting on tabs you opened breaks "each task belongs to one tab". It needs
-  a way for you to approve each one. (The agent's own helper tabs are done, spec §3.7.)
-- **Other browsers:** which ones? Brave, Opera and Vivaldi are mostly test passes. Firefox would mean rewriting the
+- **Several tasks at once:** breaks the "one running task at a time" rule (spec §2.1).
+- **Tasks across your own tabs:** breaks "each task belongs to one tab". The agent's own helper tabs are in
+  (spec §3.7); the user's tabs are not.
+- **Other browsers:** Brave, Opera and Vivaldi are mostly test passes; Firefox would mean rewriting the
   browser-control layer.
-- **Direct providers:** which ones (Anthropic, OpenAI, Google)? Recommendation: skip the AI SDK engine, since fx
-  passed Phase 0.
-- **Skills, site workflows or external MCP:** pick one or none. External MCP adds network destinations, which spec §13
-  forbids. Recommendation: user-loaded skills or none.
+- **Direct provider credentials** (Anthropic, OpenAI, Google) beyond the three AI SDK provider packages already
+  wired up.
+- **User-loaded skills, site workflows, or external MCP:** external MCP would add network destinations, which spec §13
+  forbids.
