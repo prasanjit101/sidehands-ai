@@ -497,7 +497,7 @@ test('P8 beforeunload on background A activates A; the listener is detectable be
       return listeners.map((l) => l.type);
     };
     const mainWorld = await listenerTypes();
-    const isolatedWorld = await listenerTypes(await cdp.isolatedWorld('gentic-driver-probe'));
+    const isolatedWorld = await listenerTypes(await cdp.isolatedWorld('sidehands-driver-probe'));
     record('P8.beforeunload.listenerTypes', { mainWorld, isolatedWorld });
     expect(mainWorld).toContain('beforeunload');
 
@@ -570,7 +570,7 @@ test('P9 extraction: DOM queries pass, mutations are rejected under throwOnSideE
   try {
     await cdp.send('Network.enable');
     await cdp.send('Runtime.enable'); // Runtime.compileScript fails with "Runtime agent is not enabled" otherwise
-    const ctx = await cdp.isolatedWorld('gentic-extract-probe');
+    const ctx = await cdp.isolatedWorld('sidehands-extract-probe');
     // The verified extraction configuration (spec §9.5.2).
     const extract = (expression: string) =>
       cdp.evaluate({ expression, contextId: ctx, throwOnSideEffect: true, timeout: 500, returnByValue: true, userGesture: false, includeCommandLineAPI: false });
@@ -673,7 +673,7 @@ test('P9 extraction: DOM queries pass, mutations are rejected under throwOnSideE
 test('P9 infinite loops are bounded by the Runtime.evaluate timeout (terminateExecution is refused); B stays responsive (A31)', async ({ ext }) => {
   const { b, cdp, dispose } = await backgroundPair(ext, 'table.html');
   try {
-    const ctx = await cdp.isolatedWorld('gentic-extract-probe');
+    const ctx = await cdp.isolatedWorld('sidehands-extract-probe');
     // A terminated evaluation surfaces as a protocol error ("Execution was terminated"), not exceptionDetails.
     const settle = (p: Promise<{ value?: unknown; exception?: string }>) => p.catch((e: Error) => ({ value: undefined, exception: e.message }));
     let t0 = Date.now();
@@ -723,7 +723,7 @@ test('P10 action scripts: isolated vs page world, awaitPromise, navigation and n
     const action = `(async () => { const el = document.getElementById('name'); el.value = 'scripted';
       el.dispatchEvent(new Event('input', { bubbles: true })); await new Promise((r) => setTimeout(r, 50));
       return { value: el.value, pageGlobal: typeof window.fixtureMarker }; })()`;
-    const iso = await cdp.isolatedWorld('gentic-action-probe');
+    const iso = await cdp.isolatedWorld('sidehands-action-probe');
     const inIsolated = await cdp.evaluate({ expression: action, contextId: iso, awaitPromise: true, timeout: 2_000 });
     const inPage = await cdp.evaluate({ expression: action, awaitPromise: true, timeout: 2_000 });
     record('P10.worlds', { isolated: inIsolated.value, page: inPage.value });
@@ -795,7 +795,7 @@ test('P11 WebMCP detect, list and call from a debugger-created isolated world (A
     const before = await userState(b);
     await expect.poll(() => valueIn(cdp, `document.getElementById('webmcp-status').textContent`)).not.toBe('pending');
     const pageStatus = await valueIn(cdp, `document.getElementById('webmcp-status').textContent`);
-    const iso = await cdp.isolatedWorld('gentic-webmcp-probe');
+    const iso = await cdp.isolatedWorld('sidehands-webmcp-probe');
     const isolated = await cdp.evaluate({ expression: WEBMCP_DETECT, contextId: iso });
     const main = await cdp.evaluate({ expression: WEBMCP_DETECT }); // measurement only: the bridge never uses the main world
     // Spec §9.6.2 assumed the CDP WebMCP domain is unreachable through chrome.debugger; measure it.
@@ -846,7 +846,7 @@ test('P11 WebMCP detect, list and call from a debugger-created isolated world (A
     // Declarative form tool (toolautosubmit + respondWith).
     await cdp.send('Page.navigate', { url: fixtureUrl('webmcp-declarative.html') });
     await waitForUrl(cdp, 'webmcp-declarative.html');
-    const isoDecl = await cdp.isolatedWorld('gentic-webmcp-probe');
+    const isoDecl = await cdp.isolatedWorld('sidehands-webmcp-probe');
     await expect.poll(async () => toolNames((await cdp.evaluate({ expression: WEBMCP_LIST, contextId: isoDecl, awaitPromise: true })).value ?? { tools: [] })).toContain('subscribe_newsletter');
     const declared = await cdp.evaluate({ expression: WEBMCP_LIST, contextId: isoDecl, awaitPromise: true });
     const decl = await cdp
@@ -857,14 +857,14 @@ test('P11 WebMCP detect, list and call from a debugger-created isolated world (A
     // A37: another page exposes a different tool set.
     await cdp.send('Page.navigate', { url: fixtureUrl('webmcp-page2.html') });
     await waitForUrl(cdp, 'webmcp-page2.html');
-    const iso2 = await cdp.isolatedWorld('gentic-webmcp-probe');
+    const iso2 = await cdp.isolatedWorld('sidehands-webmcp-probe');
     await expect.poll(async () => toolNames((await cdp.evaluate({ expression: WEBMCP_LIST, contextId: iso2, awaitPromise: true })).value ?? { tools: [] })).toEqual(['add_review', 'list_reviews']);
 
     // Tools inside same-origin and cross-origin iframes, as seen from the main frame (record only).
     await cdp.send('Page.navigate', { url: fixtureUrl('frames.html?child=webmcp-page2.html') });
     await waitForUrl(cdp, 'frames.html');
     await sleep(500);
-    const isoFrames = await cdp.isolatedWorld('gentic-webmcp-probe');
+    const isoFrames = await cdp.isolatedWorld('sidehands-webmcp-probe');
     const fromFrames = await cdp.evaluate({ expression: WEBMCP_LIST, contextId: isoFrames, awaitPromise: true });
     record('P11.framesFromMainFrame', fromFrames.value?.tools.map((t: { name: string; origin: string }) => `${t.name}@${t.origin}`) ?? fromFrames.exception);
 

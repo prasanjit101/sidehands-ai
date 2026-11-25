@@ -181,7 +181,12 @@ Screenshots and page observations make up most of the context.
   messages become `[older observation omitted]` (`engine.compacted {kind:'observations'}`), and the step is retried
   once. If there was nothing to cut, or the retry fails too, the turn rejects with the 413 message.
 - The task, the instructions and every user message are never dropped.
-- Upgrade path: an LLM-written summary, or provider-native compaction.
+- **On demand.** `EngineConversation.compact()` (`/compact`) runs between turns: one `streamText` call with the same
+  model summarizes the history (images stripped), and the summary replaces it as a single user message
+  (`engine.compacted {kind:'summary', messages}`). A failed or empty summary rejects and leaves the history untouched; a
+  running turn refuses it, since the loop will cut anyway. The user attachments go with the transcript it replaces, so
+  the dialog says a summary replaced the conversation rather than claiming the files stay.
+- Upgrade path: provider-native compaction.
 
 ### Errors
 
@@ -224,6 +229,8 @@ Screenshots and page observations make up most of the context.
   reported once, through `result`. The event queue is unbounded, so the loop never waits for a slow reader.
 - **`checkpoint()`.** Idle only. The history as UTF-8 JSON, with image data replaced by `[image omitted]`. Nothing
   restores it yet (Phase 2).
+- **`compact()`.** Idle only. One `streamText` call with the conversation's own model summarizes the history, and the
+  summary replaces it (see Compaction). Rejects on a provider failure or an empty summary, leaving the history untouched.
 - **`close()`.** Idempotent; cancels a running turn.
 
 ### Diagnostics
@@ -347,9 +354,10 @@ transport for its session's provider ([providers.md](providers.md)).
 
 ## Known limitations and ponytail ceilings
 
-- **Fixed compaction** (2 screenshots, 6 observations; `ponytail:` in `ai-sdk.ts`). Upgrade: an LLM summary or
-  provider-native compaction. There is no `/compact` command: compaction needs nothing from the user
-  ([sidepanel-ui.md](sidepanel-ui.md) "Slash commands"), and `/new` is the way to shed context deliberately.
+- **Fixed automatic compaction** (2 screenshots, 6 observations; `ponytail:` in `ai-sdk.ts`). Upgrade: provider-native
+  compaction. `/compact` ([sidepanel-ui.md](sidepanel-ui.md) "Slash commands") is the model-written summary, on demand and
+  between turns, replacing the transcript; the loop still cuts on its own as it runs, so the summary is the deliberate
+  choice and `/new` the way to shed context entirely.
 - **Retry window.** It follows the SDK's backoff schedule (about 62 s), and a long `Retry-After` stretches it. During
   backoff the turn shows no activity; only `gateway.request` diagnostics with the status appear. Upgrade: a normalized
   "retrying" event the UI can show.

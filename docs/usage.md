@@ -1,4 +1,4 @@
-# Using Gentic Browser AI
+# Using Sidehands AI
 
 A guide for the person using the extension. For how it is built, see [implementation/README.md](implementation/README.md);
 for the full reference on install, privacy and limits, see the [README](../README.md).
@@ -30,7 +30,7 @@ pnpm build
 1. Open `chrome://extensions` (Edge: `edge://extensions`).
 2. Turn on **Developer mode**.
 3. Click **Load unpacked** and choose `.output/chrome-mv3`.
-4. Pin **Gentic Browser AI** from the puzzle-piece menu so its button is always visible.
+4. Pin **Sidehands AI** from the puzzle-piece menu so its button is always visible.
 
 After you rebuild, click the reload icon on the extension's card. Reloading counts as a browser restart: unfinished
 tasks become *interrupted* and a session-only key is cleared (see [Closing things](#closing-the-sidebar-the-tab-or-the-browser)).
@@ -96,7 +96,7 @@ too, small enough to read inline; click it to see it larger, and click again (or
 
 ### Slash commands
 
-Type `/` in the message box to see the commands. They are shortcuts for controls that already exist:
+Type `/` in the message box to see the commands:
 
 | Command | What it does |
 | --- | --- |
@@ -104,15 +104,18 @@ Type `/` in the message box to see the commands. They are shortcuts for controls
 | `/new` | Start a new session on this tab (needs no running task). |
 | `/stop` | Stop the task running on this tab. |
 | `/resume` | Resume a stopped, failed, or interrupted task. |
+| `/compact` | Summarize the conversation so far, so the next message costs less. |
 
 A command is never sent to the agent. `/stop` and `/resume` use the session you are looking at, and `/resume` never skips a
 pending approval card. **Enter** runs a complete command and completes a unique prefix first (`/st` → `/stop`), and
 **Escape** clears a half-typed command while the menu is showing. The send button still follows the message rules, so in a
 blocked box a command runs with Enter.
 
-There is no `/compact`. The engine compacts the agent's history on its own: older screenshots lose their images, and when
-a request would overflow the model's context, older page observations are cut. There is nothing for the sidebar to
-trigger. `/new` is how you shed context deliberately.
+The engine also compacts on its own: older screenshots lose their images before each step, and a request that would
+overflow the model's context cuts older page observations. `/compact` is the deliberate version: between turns, the model
+summarizes the conversation, and the summary replaces it, so the next message carries the state of the task instead of its
+transcript. It costs one model call, says in the log how many earlier messages it replaced, and leaves the conversation
+alone if the summary fails. `/new` is still the way to shed context completely.
 
 ## Choosing a provider and model
 
@@ -242,7 +245,7 @@ Nothing ever resumes on its own. After a restart the session is under **Earlier 
 
 ## The "started debugging this browser" bar
 
-While a task is running, Chrome and Edge show **"Gentic Browser AI" started debugging this browser** with a **Cancel**
+While a task is running, Chrome and Edge show **"Sidehands AI" started debugging this browser** with a **Cancel**
 button. That is how the extension controls the tab (the browser's debugging interface). It attaches only to the task tab
 and only while a turn is running, so the bar comes and goes. **Cancel** stops the task.
 
@@ -322,7 +325,7 @@ Each task's requests go only to its own provider. The extension has no backend a
 | Task is **Interrupted** | Click **Resume**. If a **Recovery needed** card appears, check the page first. |
 | The agent can't click or fill something | Pages with cross-site iframes nested more than one level, or unusual widgets, may not work. Do that step yourself and click **I've completed this step**. |
 | A file upload | You must choose the file yourself when the card appears. |
-| You need to report a problem, or a task ended unexpectedly | Open **Debug → Export diagnostics**. It saves `gentic-diagnostics-<time>.json` with the extension version, the browser, the engine, a summary of this tab's task (status, failure, model, provider, engine, usage, times, and counted actions) and the diagnostic entries — including `run.end`, which says why the run ended (`cancelled`, `provider_or_network`, `browser`, `limit`, `setup`, `engine`, or `restart`), and the entries saved before a worker restart. It holds no key, typed values, task text, page text or URL. |
+| You need to report a problem, or a task ended unexpectedly | Open **Debug → Export diagnostics**. It saves `sidehands-diagnostics-<time>.json` with the extension version, the browser, the engine, a summary of this tab's task (status, failure, model, provider, engine, usage, times, and counted actions) and the diagnostic entries — including `run.end`, which says why the run ended (`cancelled`, `provider_or_network`, `browser`, `limit`, `setup`, `engine`, or `restart`), and the entries saved before a worker restart. It holds no key, typed values, task text, page text or URL. |
 | Something else | **Debug → Export diagnostics**, and share the file. |
 
 ## Limits worth knowing

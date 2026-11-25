@@ -29,7 +29,7 @@ const PAGE_TOOL_NAME = /^page__[A-Za-z0-9_-]{1,58}$/;
 export function buildInstructions(ctx: InstructionContext): string {
   const pageTools = ctx.pageToolNames.filter((n) => PAGE_TOOL_NAME.test(n)).slice(0, LIMITS.pageToolsFirstClass);
   const sections = [
-    `You are Gentic Browser AI, an agent that operates one browser tab for the user while they keep working in other tabs.`,
+    `You are Sidehands AI, an agent that operates one browser tab for the user while they keep working in other tabs.`,
 
     `# Assignment
 - Assigned tab: id ${Math.trunc(ctx.tabId)}. Every tool acts on this tab, or on a helper tab you opened with open_tab once you switch to it.

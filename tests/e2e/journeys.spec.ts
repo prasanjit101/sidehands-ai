@@ -156,7 +156,7 @@ async function dbAll<T = any>(ext: ExtensionBrowser, store: string): Promise<T[]
   return ext.sw.evaluate(
     (name) =>
       new Promise<any[]>((resolve, reject) => {
-        const open = indexedDB.open('gentic');
+        const open = indexedDB.open('sidehands');
         open.onerror = () => reject(open.error);
         open.onsuccess = () => {
           const db = open.result;
@@ -1003,7 +1003,7 @@ test('J9 a key never appears in storage, journal, or diagnostics; Remember needs
   const leaks = await ext.sw.evaluate(
     (needles) =>
       new Promise<string[]>((resolve, reject) => {
-        const open = indexedDB.open('gentic');
+        const open = indexedDB.open('sidehands');
         open.onerror = () => reject(open.error);
         open.onsuccess = () => {
           const db = open.result;

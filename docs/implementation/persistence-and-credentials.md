@@ -75,7 +75,7 @@ These signatures match `00-architecture.md` exactly.
 
 ## 4. How it works
 
-### 4.1 IndexedDB schema: database `gentic`, version 1
+### 4.1 IndexedDB schema: database `sidehands`, version 1
 
 | Store | keyPath | Index | Holds |
 | --- | --- | --- | --- |
@@ -166,7 +166,7 @@ no content scripts.
   WebAuthn PRF output. That output is already uniform, so it is imported directly as a
   non-extractable key: no salt, no iteration count, nothing to stretch. Each encryption uses a
   random 12-byte IV.
-- The PRF salt is a fixed constant in the sidebar (`gentic-browser-ai/prf-v1`), so one enrolled
+- The PRF salt is a fixed constant in the sidebar (`sidehands-ai/prf-v1`), so one enrolled
   credential yields one stable output per authenticator, and every provider's blob can share it
   safely because each has its own IV.
 - WebAuthn runs in the sidebar, never in the worker: a service worker has no document and no user

@@ -7,7 +7,7 @@
 //   'navigator.modelContextTesting'  listTools() → {name, description, inputSchema: JSON string}[], executeTool(name, inputJson)
 //
 // Never runs in the page's main world (spec §9.6.2): every call targets the context returned by
-// Page.createIsolatedWorld for 'gentic-webmcp', where page scripts can't patch globals or
+// Page.createIsolatedWorld for 'sidehands-webmcp', where page scripts can't patch globals or
 // prototypes. Host values reach page code only as Runtime.callFunctionOn arguments, never spliced
 // into source.
 
@@ -28,7 +28,7 @@ export interface ListedPageTool extends PageToolRecord {
   oversized?: true;
 }
 
-const WORLD = 'gentic-webmcp'; // the script runner uses 'gentic-script'
+const WORLD = 'sidehands-webmcp'; // the script runner uses 'sidehands-script'
 const DETECT_TIMEOUT_MS = 2_000;
 const LIST_TIMEOUT_MS = 5_000;
 // ponytail: hard ceilings so a hostile page can't flood the service worker. They are enforced in
@@ -98,7 +98,7 @@ const LIST_FN = `async function (lim, budget, onlyName) {${PICK_API}
 
 const CALL_FN = `async function (name, argsJson, callId, maxChars) {${PICK_API}
   if (!shape) return { ok: false, name: 'NotSupportedError', message: 'WebMCP API not available' };
-  const calls = globalThis.__genticWebmcpCalls || (globalThis.__genticWebmcpCalls = new Map());
+  const calls = globalThis.__sidehandsWebmcpCalls || (globalThis.__sidehandsWebmcpCalls = new Map());
   const ac = new AbortController();
   calls.set(callId, ac);
   try {
@@ -129,7 +129,7 @@ const CALL_FN = `async function (name, argsJson, callId, maxChars) {${PICK_API}
 }`;
 
 const ABORT_FN = `function (callId) {
-  const calls = globalThis.__genticWebmcpCalls;
+  const calls = globalThis.__sidehandsWebmcpCalls;
   const ac = calls && calls.get(callId);
   if (ac) ac.abort();
 }`;

@@ -71,7 +71,7 @@ kept as `phase0` annotations in `.output/e2e-results/report.json`, and failure a
 - **Process hygiene.** `close()` sends SIGTERM, escalates to SIGKILL after 5 s, then deletes the temporary
   profile. A synchronous `process.on('exit')` hook kills Chromium and removes the profile if the worker exits
   first, for example after a fixture timeout. A worker killed with SIGKILL runs no hook, so its Chromium and
-  `gentic-e2e-*` profile survive.
+  `sidehands-e2e-*` profile survive.
 - **`dynamic-code.ts`** holds the string-to-code indicator used by P12. `tests/unit/dynamic-code.test.ts`
   pins what it catches.
 
@@ -184,7 +184,7 @@ messages stream events. Such a request's body (`messages`) is also given a `prom
   the controller's hide-versus-close classifier. That panel is reached through `panel.evaluate`.
 - Downloads are captured, not saved. `captureDownloads` keeps the blob text that `downloadText()` hands to
   `<a download>`.
-- State is read where the product keeps it, from inside the worker: IndexedDB `gentic` (sessions, activity,
+- State is read where the product keeps it, from inside the worker: IndexedDB `sidehands` (sessions, activity,
   actions, datasets, checkpoints) and `chrome.storage.local`. `watchActivations` records `tabs.onActivated`
   so a test can assert that A was never activated.
 - `sendRaw` opens a second panel Port from A's own sidebar page. It is used only for protocol-level negative
@@ -274,7 +274,7 @@ dialog leaves the whole window hidden (J6 clicks the card through the DOM). `HEA
   tool. `LIST_FN` now filters only for a string. J8 passes as written, and the bridge's unit fake now delivers null as
   undefined (12 unit tests failed before the fix).
 - `phase0.spec.ts` P3 failed on every run with "Attempting to use a disconnected port object": a test bug. Its probe
-  port `gentic-p3-probe` reaches the wired `SessionController.onConnect`, which disconnects any port that is not
+  port `sidehands-p3-probe` reaches the wired `SessionController.onConnect`, which disconnects any port that is not
   `panel:<tabId>` from our sidebar page (spec §13); the listeners share the port, so the panel end saw a disconnect
   right after connecting (probed: a foreign name is closed, `panel:<A>` from A's panel stays). P3 now connects
   `panel:<A>` from A's panel, marks its port with a first `{p3: 'hello'}` message, and counts only its own `{seq}`

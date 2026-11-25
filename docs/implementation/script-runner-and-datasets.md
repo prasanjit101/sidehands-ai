@@ -29,7 +29,7 @@ before dispatch, dataset storage and paging, and the `LIMITS.datasetRowsMax` cap
 | §9.5.1 syntax | `Runtime.compileScript` (`persistScript: false`) of the exact expression that will run, in the target context. |
 | §9.5.1 output | `ScriptRun` plus `outcome.data`: status, frame, URL, `capturedAt`, `durationMs`, counts, truncation, a bounded preview. |
 | §9.5.1 no DOM/functions/cycles | The in-page `CHECK` rejects them by name; the host re-validates (`shape`). Every `objectId` is released. |
-| §9.5.2 extract boundary | A dedicated isolated world (`gentic-script`), `grantUniveralAccess: false`, `throwOnSideEffect: true`, a finite `timeout`, no gesture, no command-line API, an explicit `contextId`, bound to the epoch. No fallback to another world. |
+| §9.5.2 extract boundary | A dedicated isolated world (`sidehands-script`), `grantUniveralAccess: false`, `throwOnSideEffect: true`, a finite `timeout`, no gesture, no command-line API, an explicit `contextId`, bound to the epoch. No fallback to another world. |
 | §9.5.3 action | Isolated by default; page world only when explicitly requested. `awaitPromise`, a host deadline (2 s default, 10 s ceiling), a late result discarded as `uncertain`, observation of navigation, network, and dialogs, and page-world output tagged untrusted. |
 | §9.5.4 limits/stop | 32 KiB source, 250 ms / 1 s extract deadline, 500 / 2,000 records, 1 MiB batch, 8 KiB preview. One evaluation per tab at a time. Cancellation checked before every CDP call and raced against every call. No `Runtime.terminateExecution`. |
 | §9.5.5 datasets | `normalizeRecords`, `inferFields`, `mergeRows` (explicit-key dedupe), `toCsv` (RFC 4180 plus a formula guard), `toJson`. Provenance fields: `url`, `frameId`, `capturedAt`, `codeHash`. |
@@ -131,7 +131,7 @@ validate ─► per-tab queue ─► aborted? ─► attached + frame? ─► bi
    `start + deadline + 1 s`. Stop gives `cancelled`. Running out of budget gives `unavailable` ("The page did not
    respond in time; nothing was executed"). A CDP error is mapped as described in §4.4.
 4. **Context** (§9.5.2, §9.5.3). Neither world ever falls back to another.
-   - Isolated: `Page.createIsolatedWorld({ frameId, worldName: 'gentic-script', grantUniveralAccess: false })`, sent to
+   - Isolated: `Page.createIsolatedWorld({ frameId, worldName: 'sidehands-script', grantUniveralAccess: false })`, sent to
      the frame's own session for an OOPIF (CDP really spells the parameter `Univeral`). Chrome returns the same live
      context for the same frame and world name on a given document, so the host keeps no cache that could go stale.
    - Page: the frame's main-world context id comes from the registry (§4.6). If it isn't known, the run returns

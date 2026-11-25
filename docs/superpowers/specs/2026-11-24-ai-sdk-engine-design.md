@@ -4,7 +4,7 @@ Date: 2026-11-24. Status: approved 2026-11-24.
 
 ## Intent
 
-Gentic Browser AI is going to be published as a public, production, open-source Chrome/Edge extension. Its agent
+Sidehands AI is going to be published as a public, production, open-source Chrome/Edge extension. Its agent
 engine, libfx (`lib/engine/fx.ts`), is a 0.0.x experimental package. It speaks only the AI Gateway protocol, so every
 other provider goes through about 580 lines of hand-written translation (`openai-chat.ts`, `route-fetch.ts`). The
 adapter also depends on fx internals (`acp.receive` event shapes) to tell fx-written error text apart from model output.
@@ -182,7 +182,7 @@ cookies, header and idle timeouts, and request accounting for the budget.
 | Provider | Package and setup |
 | --- | --- |
 | Gateway | `createGateway({apiKey, fetch})`, using the model ID as is. |
-| OpenRouter | `createOpenRouter({apiKey, fetch, headers:{'X-OpenRouter-Title':'Gentic Browser AI'}})`. `maxOutputTokens` is capped at 16,384, because OpenRouter reserves credit for it. |
+| OpenRouter | `createOpenRouter({apiKey, fetch, headers:{'X-OpenRouter-Title':'Sidehands AI'}})`. `maxOutputTokens` is capped at 16,384, because OpenRouter reserves credit for it. |
 | OpenCode Go, `chat-completions` | `createOpenAICompatible({name:'opencode-go', baseURL:'https://opencode.ai/inference/go/openai/v1', includeUsage:true, …})` |
 | OpenCode Go, `messages` | `createAnthropic({baseURL:'https://opencode.ai/inference/go/anthropic/v1', …})` |
 

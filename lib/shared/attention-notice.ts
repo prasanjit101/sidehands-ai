@@ -28,7 +28,7 @@ export async function showAttentionNotice(
     await browser.notifications.create(NOTICE_PREFIX + tabId, {
       type: 'basic',
       iconUrl: browser.runtime.getURL('/icon/128.png'),
-      title: 'Gentic Browser AI',
+      title: 'Sidehands AI',
       message: 'A task needs your attention. Click to open it.',
     });
     // The card may have been answered while create() was in flight: the notice is already on screen, so clear it.

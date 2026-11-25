@@ -40,7 +40,7 @@ export function held(t: CdpTarget, signal: AbortSignal): boolean {
  */
 export async function stickyActivation(t: CdpTarget): Promise<boolean | undefined> {
   try {
-    const world = await t.send('Page.createIsolatedWorld', { frameId: t.mainFrameId, worldName: 'gentic-activation' });
+    const world = await t.send('Page.createIsolatedWorld', { frameId: t.mainFrameId, worldName: 'sidehands-activation' });
     const contextId = world?.executionContextId;
     if (typeof contextId !== 'number') return undefined;
     const r = await t.send('Runtime.evaluate', { expression: 'navigator.userActivation.hasBeenActive', contextId, returnByValue: true, silent: true });

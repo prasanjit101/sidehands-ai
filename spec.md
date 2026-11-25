@@ -1,4 +1,4 @@
-# Gentic Browser AI — Product and Technical Specification
+# Sidehands AI — Product and Technical Specification
 
 Status: Proposed implementation specification  
 Date: 2026-09-26; revised 2026-10-12 (design review decisions; Microsoft Edge support; OpenRouter and Qwen Token Plan);
@@ -403,7 +403,7 @@ Retries: the SDK retries a rate limit (429), a server error (5xx), or another re
 
 Errors: a provider error ends the turn with a message that names the provider and the HTTP status; the response body and the key never appear in it. Before the SDK reads an error response, an exhausted quota or credit balance (even one sent as 429) becomes 402, so it is reported as a credit problem and not retried, and a 400 saying the prompt is too long becomes 413. A content-filter finish ends the turn with its own message.
 
-Compaction: screenshots and page observations make up most of the context. Only the latest 2 screenshots the host attached keep their image data; older ones are replaced with a short note. On HTTP 413, tool results older than the last 6 are replaced with "[older observation omitted]" and the step is retried once; a second 413 fails the turn. The task, the instructions, user messages, and user attachments are never dropped. An LLM-written summary or provider-native compaction is the upgrade path.
+Compaction: screenshots and page observations make up most of the context. Only the latest 2 screenshots the host attached keep their image data; older ones are replaced with a short note. On HTTP 413, tool results older than the last 6 are replaced with "[older observation omitted]" and the step is retried once; a second 413 fails the turn. On request, `/compact` replaces the conversation between turns with a model-written summary of it, and on failure leaves the history as it was. Apart from that explicit compaction, the task, the instructions, user messages, and user attachments are never dropped. Provider-native compaction is the upgrade path.
 
 #### 7.2.1 OpenRouter and OpenCode Go
 
@@ -412,7 +412,7 @@ Two more providers are offered beside the Gateway, each through its own AI SDK p
 | Provider | Package and endpoint | Settings |
 | --- | --- | --- |
 | Vercel AI Gateway | `createGateway` from `ai`; `https://ai-gateway.vercel.sh` | The model ID as is |
-| OpenRouter | `@openrouter/ai-sdk-provider`, chat completions at `https://openrouter.ai/api/v1` | `X-OpenRouter-Title: Gentic Browser AI`; output capped at 16,384 tokens, because OpenRouter reserves credit for the maximum |
+| OpenRouter | `@openrouter/ai-sdk-provider`, chat completions at `https://openrouter.ai/api/v1` | `X-OpenRouter-Title: Sidehands AI`; output capped at 16,384 tokens, because OpenRouter reserves credit for the maximum |
 | OpenCode Go, `chat-completions` family | `@ai-sdk/openai-compatible` at `https://opencode.ai/inference/go/openai/v1` | Bearer key; usage requested in the stream; output capped at 32,768 tokens |
 | OpenCode Go, `messages` family (Anthropic messages) | `@ai-sdk/anthropic` at `https://opencode.ai/inference/go/anthropic/v1` | Bearer key; output capped at 32,768 tokens |
 
@@ -1005,7 +1005,7 @@ The sidebar should expose:
 - A one-time explanation of Chrome's debugging infobar, including that cancelling it stops the task.
 - Final result with relevant completion evidence: a short answer (outcome first) with the supporting evidence collapsed under it and expandable.
 - Conversation text rendered as sanitized markdown for agent messages and the result; markdown images are shown as their alt text and never fetched.
-- Slash commands in the message box as shortcuts for the existing Stop, Resume, and New-session controls, plus `/help` for the command list; a command is never sent to the agent.
+- Slash commands in the message box as shortcuts for the existing Stop, Resume, and New-session controls, plus `/help` for the command list and `/compact` to summarize the conversation on demand; a command is never sent to the agent.
 - Errors stated in user terms, with a useful next action where possible.
 - A data preview for scraping results, row/partial-result counts, and user-triggered JSON/CSV export.
 - Expandable script details showing mode, purpose, and source without forcing routine extraction into a per-call approval flow. Action-script approval cards show the full source, declared effects, and world, with the page world highlighted.

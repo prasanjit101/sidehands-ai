@@ -167,7 +167,7 @@ While nothing bundles `lib/webmcp/policy.ts`, `cfworkerUnderCsp()` builds one ex
 - **SW listeners survive across tests in one worker**: `__e2eCdp` and `__p3` are installed once and reset per use.
 - **The product owns `runtime.onConnect`**: the wired `SessionController.onConnect` disconnects every port that is not a
   valid sidebar port (`panel:<tabId>` from `sidepanel.html?tabId=<tabId>`, spec §13). The listeners share the port, so
-  P3's old probe name `gentic-p3-probe` was closed on connect: the panel end saw `onDisconnect`, and the SW's next
+  P3's old probe name `sidehands-p3-probe` was closed on connect: the panel end saw `onDisconnect`, and the SW's next
   `postMessage` threw "Attempting to use a disconnected port object" (P3 failed on every run once the controller was
   wired). P3 now connects `panel:<A>` from A's own panel document, as the sidebar does, and marks its port with a
   first `{p3: 'hello'}` message, since the real sidebar holds a port with the same name. The controller also posts
@@ -188,7 +188,7 @@ While nothing bundles `lib/webmcp/policy.ts`, `cfworkerUnderCsp()` builds one ex
 | Ceiling | Effect | Upgrade path |
 | --- | --- | --- |
 | Panel access uses deprecated non-flat `Target` sessions | Breaks if Chrome removes non-flat mode | Open a raw flat WebSocket session on the browser endpoint |
-| A SIGKILLed worker runs no exit hook | Its Chromium and `gentic-e2e-*` profile survive | Spawn under a process group and kill the group from `globalTeardown` |
+| A SIGKILLed worker runs no exit hook | Its Chromium and `sidehands-e2e-*` profile survive | Spawn under a process group and kill the group from `globalTeardown` |
 | `@cfworker/json-schema` runs from its CommonJS files, not from our bundle | Only the package code is validated under the CSP, not our bundling of it | Call `validateArgs()` through the e2e test seam once `lib/webmcp/policy.ts` is bundled |
 | `DYNAMIC_CODE` is a regex indicator | Obfuscated code evades it; the word `eval` in a comment is a false positive | Runtime CSP checks are the enforcement; on a hit, confirm by hand |
 | P4 closes the panel with `sidePanel.close()` | The native close button may produce different signals | Manual check (below) |

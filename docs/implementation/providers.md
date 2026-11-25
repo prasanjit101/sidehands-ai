@@ -15,7 +15,7 @@ origin, so a key can reach only its own provider.
 | Provider | Model ID form | Package and endpoint | Settings |
 | --- | --- | --- | --- |
 | Vercel AI Gateway | `provider/model` | `createGateway({ apiKey, fetch })` from `ai`; `https://ai-gateway.vercel.sh` | The model ID as is |
-| OpenRouter | `openrouter:<vendor>/<model>` | `createOpenRouter({ …, compatibility: 'strict' }).chat()` from `@openrouter/ai-sdk-provider@3.1.0`; `https://openrouter.ai/api/v1` | `X-OpenRouter-Title: Gentic Browser AI`; output ≤ 16,384 |
+| OpenRouter | `openrouter:<vendor>/<model>` | `createOpenRouter({ …, compatibility: 'strict' }).chat()` from `@openrouter/ai-sdk-provider@3.1.0`; `https://openrouter.ai/api/v1` | `X-OpenRouter-Title: Sidehands AI`; output ≤ 16,384 |
 | OpenCode Go, `chat-completions` | `opencode-go:<model>` | `createOpenAICompatible({ name: 'opencode-go', includeUsage: true })` from `@ai-sdk/openai-compatible@3.0.94`; `https://opencode.ai/inference/go/openai/v1` | Bearer key; `x-opencode-session`; output ≤ 32,768 |
 | OpenCode Go, `messages` | `opencode-go:<model>` | `createAnthropic({ authToken })` from `@ai-sdk/anthropic@4.0.107`; `https://opencode.ai/inference/go/anthropic/v1` | Bearer key; `x-opencode-session`; output ≤ 32,768 |
 

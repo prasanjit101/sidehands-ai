@@ -81,7 +81,7 @@ How the bridge reads these shapes:
 ### CDP usage
 - **Commands.** The bridge sends:
   - `Page.getFrameTree` to find the main frame and same-origin frames;
-  - `Page.createIsolatedWorld({frameId, worldName: 'gentic-webmcp'})`;
+  - `Page.createIsolatedWorld({frameId, worldName: 'sidehands-webmcp'})`;
   - `Runtime.callFunctionOn({functionDeclaration, executionContextId, arguments: [{value}], returnByValue: true, awaitPromise: true, userGesture: false, silent: true})`.
 - **Events.** It listens for `Page.javascriptDialogOpening` through `CdpTarget.on` while a call is running.
 - **Static in-page code.** The in-page functions (`DETECT_FN`, `LIST_FN`, `CALL_FN`, `ABORT_FN`) are static strings. Tool names, arguments, limits, and call ids arrive only as CDP `arguments`, so nothing is spliced into source. Arguments travel as a JSON string value.

@@ -13,7 +13,7 @@ async function restartWorker(): Promise<StoreModule> {
 function deleteDb(): Promise<void> {
   // Blocks forever unless open connections honour versionchange, so this also exercises that path.
   return new Promise((resolve, reject) => {
-    const req = indexedDB.deleteDatabase('gentic');
+    const req = indexedDB.deleteDatabase('sidehands');
     req.onsuccess = () => resolve();
     req.onerror = () => reject(req.error);
   });
@@ -22,7 +22,7 @@ function deleteDb(): Promise<void> {
 /** Every record anywhere in the database that still references `sessionId`. */
 function recordsFor(sessionId: string): Promise<unknown[]> {
   return new Promise((resolve, reject) => {
-    const open = indexedDB.open('gentic');
+    const open = indexedDB.open('sidehands');
     open.onerror = () => reject(open.error);
     open.onsuccess = () => {
       const db = open.result;

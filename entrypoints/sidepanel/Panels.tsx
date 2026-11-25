@@ -336,7 +336,7 @@ export function Debug({ state, connected, send }: { state: PanelState; connected
     const r = await run({ type: 'diagnostics_export' });
     if (!r.ok) return;
     const text = replyText(r.data, 'json') ?? JSON.stringify(r.data ?? null, null, 2);
-    downloadText(text, `gentic-diagnostics-${new Date().toISOString().replace(/[:.]/g, '-')}.json`, 'application/json');
+    downloadText(text, `sidehands-diagnostics-${new Date().toISOString().replace(/[:.]/g, '-')}.json`, 'application/json');
   };
   return (
     <>

@@ -14,7 +14,7 @@ let dbPromise: Promise<IDBDatabase> | null = null;
 function openDb(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise;
   const p = new Promise<IDBDatabase>((resolve, reject) => {
-    const req = indexedDB.open('gentic', 1);
+    const req = indexedDB.open('sidehands', 1);
     const forget = () => {
       if (dbPromise === p) dbPromise = null;
     };

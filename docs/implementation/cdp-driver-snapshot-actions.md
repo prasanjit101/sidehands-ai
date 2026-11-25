@@ -577,7 +577,7 @@ navigation is dispatched and a real prompt is answered on the `dialog` card the 
 `Emulation.setFocusEmulationEnabled` makes even a hidden tab report `visible` and `hasFocus()`.
 
 On a page only the agent has used (`TabTarget.userTouched === false`, spec §3.2), `dropLeaveGuard` first removes the
-guard: `Runtime.evaluate('window')` in the object group `gentic-leave` (handler objects come back only in a named
+guard: `Runtime.evaluate('window')` in the object group `sidehands-leave` (handler objects come back only in a named
 group), `DOMDebugger.getEventListeners`, then one `Runtime.callFunctionOn` that sets `onbeforeunload = null` and calls
 `removeEventListener('beforeunload', handler, useCapture)` for each listener with a handler object;
 the page function returns a function that puts them back, kept in the group. After every tool call the tools layer

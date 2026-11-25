@@ -24,7 +24,7 @@ export function languageModel(route: ModelRoute, apiKey: string, fetch: typeof g
     case 'gateway':
       return createGateway({ apiKey, fetch })(route.model);
     case 'openrouter':
-      return createOpenRouter({ apiKey, fetch, compatibility: 'strict', headers: { 'X-OpenRouter-Title': 'Gentic Browser AI' } }).chat(route.model);
+      return createOpenRouter({ apiKey, fetch, compatibility: 'strict', headers: { 'X-OpenRouter-Title': 'Sidehands AI' } }).chat(route.model);
     case 'opencode-go': {
       const headers = { 'x-opencode-session': sessionId };
       // Go documents `Authorization: Bearer` for every family; `authToken` sends that instead of Anthropic's x-api-key.

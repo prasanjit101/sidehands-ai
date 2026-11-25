@@ -180,7 +180,7 @@ export async function detectWebMcp(t: CdpTarget): Promise<WebMcpDetection>;
 export async function listPageTools(t: CdpTarget): Promise<{ tools: PageToolRecord[]; toolSetHash: string }>;   // main + same-origin frames
 export async function callPageTool(t: CdpTarget, tool: PageToolRecord, args: unknown, signal: AbortSignal): Promise<{ outcome: ToolOutcome; raw?: unknown; needsUserInteraction?: boolean }>;
 ```
-Own isolated world (`gentic-webmcp`), separate from the script runner's. Never the page main world. API shape probed: `navigator.modelContextTesting` (listTools/executeTool) and variants.
+Own isolated world (`sidehands-webmcp`), separate from the script runner's. Never the page main world. API shape probed: `navigator.modelContextTesting` (listTools/executeTool) and variants.
 
 ### lib/session/store.ts
 ```ts

@@ -12,7 +12,7 @@ import {
   showAttentionNotice,
 } from '../../lib/shared/attention-notice';
 
-const TITLE = 'Gentic Browser AI';
+const TITLE = 'Sidehands AI';
 const MESSAGE = 'A task needs your attention. Click to open it.';
 const ICON = 'chrome-extension://test-extension-id/icon/128.png';
 const noticeId = (tabId: number) => `${NOTICE_PREFIX}${tabId}`;

@@ -1,4 +1,4 @@
-# Gentic Browser AI
+# Sidehands AI
 
 A Chrome and Microsoft Edge extension (Manifest V3) that puts an AI agent in a sidebar bound to one tab. You describe a task, and the
 agent inspects and operates that tab through `chrome.debugger` (the Chrome DevTools Protocol): it navigates, clicks,
@@ -25,7 +25,7 @@ pnpm build     # writes .output/chrome-mv3/
 1. Open `chrome://extensions`.
 2. Turn on **Developer mode**.
 3. Click **Load unpacked** and select `.output/chrome-mv3`.
-4. Optionally pin **Gentic Browser AI** to the toolbar.
+4. Optionally pin **Sidehands AI** to the toolbar.
 
 In Microsoft Edge, use the same `.output/chrome-mv3` folder: open `edge://extensions`, turn on **Developer mode**,
 and click **Load unpacked**.
@@ -181,7 +181,7 @@ sidebar while it shows its own tab pauses the task ([Microsoft Edge](#microsoft-
 
 ## The "started debugging this browser" bar
 
-Chrome and Edge show **"Gentic Browser AI" started debugging this browser**, with a Cancel button, whenever an extension uses
+Chrome and Edge show **"Sidehands AI" started debugging this browser**, with a Cancel button, whenever an extension uses
 `chrome.debugger`. The extension attaches only to the task tab, and only while a turn is running. It detaches when the
 task is idle or ends, so the bar comes and goes. Clicking **Cancel** stops the task. The sidebar explains this once,
 before your first task.

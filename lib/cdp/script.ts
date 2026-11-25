@@ -38,7 +38,7 @@ const FIELDS = new Set(['mode', 'purpose', 'code', 'args', 'frameId', 'effects',
 const TEXT_MAX = 1_000;
 // ponytail: args share the source-size cap; give them their own LIMITS entry if bigger inputs are needed.
 const ARGS_MAX_BYTES = LIMITS.scriptSourceMaxBytes;
-const WORLD = 'gentic-script';
+const WORLD = 'sidehands-script';
 // Extraction's browser-side `timeout` should always fire first; this host backstop covers a stuck
 // transport or a renderer busy with page work. It also bounds the calls made before dispatch.
 const EXTRACT_GRACE_MS = 1_000;

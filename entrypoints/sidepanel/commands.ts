@@ -1,5 +1,6 @@
 // Slash commands for the composer. Pure text in, an existing `PanelCommandBody` out: a command is a shortcut for a
-// control that already exists (spec §6.1), never a new protocol message, and never text the agent sees.
+// panel command — usually one a control already sends (spec §6.1) — never a new protocol message, and never text the
+// agent sees.
 
 import { canResume, isActive } from '../../lib/session/state';
 import type { PanelCommandBody } from '../../lib/shared/protocol';
@@ -50,6 +51,11 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
       return { kind: 'error', message: 'There is no stopped or failed task to resume.' };
     }
     return { kind: 'run', command: { type: 'resume', sessionId: ctx.session.sessionId, generation: ctx.session.generation } };
+  }),
+  command('compact', 'Summarize the conversation so far, so a long task costs less.', (ctx) => {
+    // Compaction needs a live conversation: with no task on this tab there is nothing the engine could shrink.
+    if (!ctx.session) return { kind: 'error', message: 'There is no conversation to compact. Start a task first.' };
+    return { kind: 'run', command: { type: 'compact', sessionId: ctx.session.sessionId, generation: ctx.session.generation } };
   }),
 ];
 

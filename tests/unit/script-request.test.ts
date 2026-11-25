@@ -187,7 +187,7 @@ describe('runScript', () => {
     expect(run.records).toEqual([{ name: 'a!' }, { name: 'b!' }]);
     expect(run).toMatchObject({ frameId: 'MAIN', url: 'https://shop.example/list', truncated: false });
     expect(run.codeHash).toMatch(/^[0-9a-f]{64}$/);
-    expect(t.calls.find((c) => c.method === 'Page.createIsolatedWorld')?.params).toEqual({ frameId: 'MAIN', worldName: 'gentic-script', grantUniveralAccess: false });
+    expect(t.calls.find((c) => c.method === 'Page.createIsolatedWorld')?.params).toEqual({ frameId: 'MAIN', worldName: 'sidehands-script', grantUniveralAccess: false });
     expect(t.calls.find((c) => c.method === 'Runtime.evaluate')?.params).toMatchObject({
       contextId: 42,
       throwOnSideEffect: true,

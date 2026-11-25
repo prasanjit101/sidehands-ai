@@ -408,7 +408,7 @@ export async function dropLeaveGuard(t: CdpTarget): Promise<void> {
   removedGuards.set(t, { epoch: t.documentEpoch, putBack: putBack?.result?.objectId });
 }
 
-const LEAVE_GROUP = 'gentic-leave';
+const LEAVE_GROUP = 'sidehands-leave';
 /** The guard dropLeaveGuard last removed, per tab: its document and the page function that puts it back. */
 const removedGuards = new WeakMap<CdpTarget, { epoch: number; putBack?: string }>();
 

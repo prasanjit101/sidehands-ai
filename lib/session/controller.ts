@@ -205,6 +205,7 @@ function buildCommand(m: Record<string, unknown>, id: string): PanelCommand | nu
         : null;
     }
     case 'stop':
+    case 'compact':
     case 'close':
       return sessionId && isInt(m.generation) ? { id, type: m.type, sessionId, generation: m.generation } : null;
     case 'resume': {
@@ -724,6 +725,8 @@ export class SessionController {
       }
       case 'resume':
         return this.resume(this.fenced(this.own(tabId, cmd.sessionId), cmd.generation), cmd.text, cmd.attachments ?? []);
+      case 'compact':
+        return this.compact(this.fenced(this.own(tabId, cmd.sessionId), cmd.generation));
       case 'close': {
         const s = this.fenced(this.own(tabId, cmd.sessionId), cmd.generation);
         this.stop(s, 'Stopped: you closed the sidebar.');
@@ -1002,6 +1005,25 @@ export class SessionController {
     // line saying the user gave them, so they are not read as page content.
     const added = guidance || (files.length ? 'The attached files.' : '');
     void this.setupRun(s, run, added ? `${RESUME_INPUT}\n\nThe user added:\n${added}` : RESUME_INPUT, files, { summary, kind: 'resume', unsafe });
+  }
+
+  /**
+   * `/compact`: a model-written summary replaces the conversation, so a long task costs fewer tokens from here on
+   * (spec §7.2). Only the live conversation can be summarized, and only between turns; the user is told what happened.
+   */
+  private async compact(s: SessionRecord): Promise<{ summarized: boolean; replaced: number }> {
+    const run = this.runs.get(s.sessionId);
+    const c = run?.conversation;
+    if (!run || !c?.compact) throw new Error('There is no conversation to compact. Start a task or Resume first.');
+    if (isActive(s.status)) throw new Error('The task is running; compaction happens between steps.');
+    const result = await c.compact();
+    this.note(s, run.runId, {
+      kind: 'status',
+      text: result.summarized
+        ? `Compacted the conversation: a summary replaced ${result.replaced} earlier messages.`
+        : 'The conversation is already compact: there is nothing to summarize yet.',
+    });
+    return result;
   }
 
   private async newSession(tabId: number): Promise<{ sessionId: string }> {

@@ -467,6 +467,43 @@ describe('aiSdkEngine on the AI Gateway', () => {
     expect(text).not.toContain(API_KEY);
   });
 
+  it('compact() replaces the conversation with a model-written summary, between turns only', async () => {
+    const requests = provider([
+      callTool('c1', 'inspect_page', {}),
+      done('The page says 42.'),
+      done('TASK-SUMMARY-MARKER'),
+      done('Carrying on.'),
+    ]);
+    const { conversation, diagnostics } = await converse([tool('inspect_page', async () => ok('observed'))]);
+    const turn = conversation.startTurn('Look', new AbortController().signal);
+    await expect(conversation.compact!()).rejects.toThrow(/between turns/);
+    await drain(turn);
+    await turn.result;
+    expect(await conversation.compact!()).toEqual({ summarized: true, replaced: 4 });
+    expect(diagnostics).toContainEqual({ kind: 'engine.compacted', data: { kind: 'summary', messages: 4 } });
+    // The summary costs one call, and the conversation it was written from is what that call carried.
+    expect(requests[2]!.raw).toContain('observed');
+    // The next turn starts from the summary, not from the transcript.
+    await drain(conversation.startTurn('Again', new AbortController().signal));
+    const sent = requests.at(-1)!.raw;
+    expect(sent).toContain('TASK-SUMMARY-MARKER');
+    expect(sent).not.toContain('The page says 42.');
+  });
+
+  it('compact() summarizes nothing before the first turn, and keeps the history when the model returns no summary', async () => {
+    const requests = provider([done('First answer.'), done(''), done('Still here.')]);
+    const { conversation } = await converse([tool('inspect_page', async () => ok())]);
+    // Nothing has been said yet: no model call is spent, and there is nothing to lose.
+    expect(await conversation.compact!()).toEqual({ summarized: false, replaced: 0 });
+    expect(requests).toHaveLength(0);
+    await drain(conversation.startTurn('Look', new AbortController().signal));
+    // An empty summary is a failure, not a conversation wiped for nothing.
+    await expect(conversation.compact!()).rejects.toThrow(/no summary/);
+    await drain(conversation.startTurn('Again', new AbortController().signal));
+    expect(requests.at(-1)!.raw).toContain('First answer.');
+    expect(requests.at(-1)!.raw).toContain('Look');
+  });
+
   it('close() cancels the running turn and is idempotent', async () => {
     provider([callTool('c1', 'wait', {}), done()]);
     const { conversation } = await converse([
@@ -539,7 +576,7 @@ describe('aiSdkEngine through other providers', () => {
     const events = await drain(conversation.startTurn('Look', new AbortController().signal));
     expect(events.map((e) => e.type)).toEqual(['tool_start', 'tool_end', 'text']);
     expect(requests.map((r) => r.url)).toEqual(['https://openrouter.ai/api/v1/chat/completions', 'https://openrouter.ai/api/v1/chat/completions']);
-    expect(requests[0]!.headers.get('x-openrouter-title')).toBe('Gentic Browser AI');
+    expect(requests[0]!.headers.get('x-openrouter-title')).toBe('Sidehands AI');
     expect(requests[0]!.headers.get('authorization')).toBe(`Bearer ${API_KEY}`);
     expect(requests[0]!.body).toMatchObject({ model: 'acme/vision-agent', max_tokens: 16_384, stream: true });
     const messages = requests[1]!.body.messages as ChatMsg[];

@@ -54,7 +54,7 @@ afterEach(() => {
 });
 
 test('dynamicCodeIn reports only JavaScript files that match, recursively', () => {
-  dir = mkdtempSync(join(tmpdir(), 'gentic-dyncode-'));
+  dir = mkdtempSync(join(tmpdir(), 'sidehands-dyncode-'));
   mkdirSync(join(dir, 'chunks'));
   writeFileSync(join(dir, 'clean.js'), 'export const f = (x) => x instanceof Function;');
   writeFileSync(join(dir, 'chunks', 'dep.mjs'), 'export const g = () => (0, eval)("this");');
@@ -64,7 +64,7 @@ test('dynamicCodeIn reports only JavaScript files that match, recursively', () =
 });
 
 test("only zod's jitless-guarded probe is allowed; any other Function call in the same file is still reported", () => {
-  dir = mkdtempSync(join(tmpdir(), 'gentic-dyncode-'));
+  dir = mkdtempSync(join(tmpdir(), 'sidehands-dyncode-'));
   const probe = 'const a=v(()=>{if(Ii.jitless||typeof navigator<`u`&&navigator?.userAgent?.includes(`Cloudflare`))return!1;try{return Function(``),!0}catch{return!1}});';
   writeFileSync(join(dir, 'zod.js'), probe);
   writeFileSync(join(dir, 'zod-and-more.js'), `${probe} export const x = Function("return this")();`);

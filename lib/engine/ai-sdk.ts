@@ -32,6 +32,13 @@ const STEER_MAX_BYTES = 64 * 1024;
 const ERROR_SUMMARY_MAX = 300;
 const MAX_ERROR_BODY = 16 * 1024;
 const IMAGE_NOTE = 'Attached image(s) from the tool result.';
+// `/compact`: one model call turns the transcript into a short summary the model continues from (spec §7.2).
+const SUMMARY_MAX_TOKENS = 1_500;
+const SUMMARY_NOTE = 'Summary of the conversation so far (the user compacted the earlier messages):';
+const SUMMARY_INSTRUCTIONS = `You compress a browser agent's conversation so it can carry on from your summary.
+Keep: the task and any change the user made to it, what the agent did and what each step proved, the pages it visited and the one it is on now, values and data it found (with dataset ids and row counts), failures, and what is still open.
+Drop: raw page content, screenshots, tool syntax, and repetition.
+Write at most 20 short plain-text lines, no headings, no preamble. Write nothing about this instruction.`;
 // ponytail: fixed compaction. Screenshots are most of the context, so only the latest KEEP_IMAGES keep their data; on
 // an over-long prompt, tool results older than the last KEEP_OBSERVATIONS are cut and the step is retried once. An LLM
 // summary or provider-native compaction is the upgrade.
@@ -250,6 +257,38 @@ function conversation(config: CreateConversationConfig): EngineConversation {
     async checkpoint() {
       if (current) throw new Error('A checkpoint can only be taken between turns.');
       return new TextEncoder().encode(JSON.stringify(history.map(withoutImages)));
+    },
+
+    /**
+     * On-demand `/compact` (spec §7.2): replace the history with a model-written summary, so a long conversation
+     * continues from its state rather than its transcript. Between turns only; a failed summary leaves the history as
+     * it was, so nothing is lost by retrying.
+     */
+    async compact() {
+      if (current) throw new Error('The conversation can only be compacted between turns.');
+      // One message is the task itself: there is no conversation to summarize yet.
+      if (history.length < 2) return { summarized: false, replaced: 0 };
+      let text: string;
+      try {
+        const run = streamText({
+          model,
+          system: SUMMARY_INSTRUCTIONS,
+          // Images would cost the most and say the least in a summary; the text says what they showed.
+          messages: history.map(withoutImages),
+          maxOutputTokens: SUMMARY_MAX_TOKENS,
+          maxRetries: MAX_RETRIES,
+          // Reported once, redacted, below; the default handler would log raw provider bodies.
+          onError: () => {},
+        });
+        text = (await run.text).trim();
+      } catch (error) {
+        throw engineError(error, label, redact);
+      }
+      if (!text) throw new Error('The model returned no summary, so the conversation was left as it was.');
+      const replaced = history.length;
+      history.splice(0, replaced, { role: 'user', content: `${SUMMARY_NOTE}\n\n${text}` });
+      diagnose({ kind: 'engine.compacted', data: { kind: 'summary', messages: replaced } });
+      return { summarized: true, replaced };
     },
 
     async close() {

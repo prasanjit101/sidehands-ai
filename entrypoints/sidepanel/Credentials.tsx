@@ -9,7 +9,7 @@ import { ConfirmButton, ErrorText } from './Panels';
 
 // Passkey unlock (spec §13.1). WebAuthn needs a document and a user gesture, so it runs here rather than in the
 // worker; the worker only ever sees the 32-byte PRF output, which it uses as the AES-GCM key as it stands.
-const PRF_SALT = new TextEncoder().encode('gentic-browser-ai/prf-v1');
+const PRF_SALT = new TextEncoder().encode('sidehands-ai/prf-v1');
 const b64 = (b: ArrayBuffer | Uint8Array) => btoa(String.fromCharCode(...new Uint8Array(b)));
 const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
@@ -29,7 +29,7 @@ export async function createPasskey(label: string): Promise<PasskeyInput | null>
     const cred = (await navigator.credentials.create({
       publicKey: {
         challenge: crypto.getRandomValues(new Uint8Array(32)),
-        rp: { name: 'Gentic Browser AI' },
+        rp: { name: 'Sidehands AI' },
         user: { id: crypto.getRandomValues(new Uint8Array(16)), name: label, displayName: label },
         // Both default algorithms, or some authenticators refuse to register (Chromium's pub_key_cred_params).
         pubKeyCredParams: [

@@ -58,7 +58,7 @@ export async function launchExtension(opts: { webmcp?: boolean; headless?: boole
   }
   const headless = opts.headless ?? process.env.HEADED !== '1';
   const webmcp = opts.webmcp ?? false;
-  const userDataDir = mkdtempSync(join(tmpdir(), 'gentic-e2e-'));
+  const userDataDir = mkdtempSync(join(tmpdir(), 'sidehands-e2e-'));
   const args = [
     `--user-data-dir=${userDataDir}`,
     '--remote-debugging-port=0',
@@ -82,7 +82,7 @@ export async function launchExtension(opts: { webmcp?: boolean; headless?: boole
   const exitWithin = (ms: number) => Promise.race([exited.then(() => true), new Promise<boolean>((r) => setTimeout(r, ms, false))]);
   // We spawned Chromium, so Playwright's own process cleanup does not cover it. If the worker exits
   // before cleanup() runs (fixture timeout, teardown timeout), kill it synchronously on the way out.
-  // ponytail: a SIGKILLed worker runs no exit hook; Chromium and the gentic-e2e-* profile then survive.
+  // ponytail: a SIGKILLed worker runs no exit hook; Chromium and the sidehands-e2e-* profile then survive.
   const onExit = () => {
     if (running()) proc.kill('SIGKILL');
     try {

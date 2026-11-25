@@ -25,8 +25,8 @@ describe('parseSlash', () => {
     expect(parseSlash('  /help  ', tab())).toEqual({ kind: 'help' });
   });
 
-  it('lists help, new, stop, resume in that order', () => {
-    expect(SLASH_COMMANDS.map((c) => c.name)).toEqual(['help', 'new', 'stop', 'resume']);
+  it('lists help, new, stop, resume, compact in that order', () => {
+    expect(SLASH_COMMANDS.map((c) => c.name)).toEqual(['help', 'new', 'stop', 'resume', 'compact']);
   });
 
   it('/new starts a session for this tab, whether or not there is one', () => {
@@ -66,6 +66,16 @@ describe('parseSlash', () => {
     expect(parseSlash('/resume', tab())).toEqual(nothing);
   });
 
+  it('/compact asks the worker to compact the conversation the view is looking at', () => {
+    expect(parseSlash('/compact', tab('completed'))).toEqual({ kind: 'run', command: { type: 'compact', sessionId: 's1', generation: 4 } });
+    // Matched case-insensitively, like every other command.
+    expect(parseSlash('/Compact', tab('idle'))).toEqual(parseSlash('/compact', tab('idle')));
+  });
+
+  it('/compact says when there is no conversation to shrink', () => {
+    expect(parseSlash('/compact', tab())).toEqual({ kind: 'error', message: 'There is no conversation to compact. Start a task first.' });
+  });
+
   it('names an unknown command and points at /help', () => {
     const r = parseSlash('/frobnicate', tab());
     expect(r?.kind).toBe('error');
@@ -81,7 +91,7 @@ describe('parseSlash', () => {
 
   // The Resume box is a guidance line sent to the agent: text that looks like a command must stay text.
   it('treats nothing as a command while the box is Resume guidance', () => {
-    for (const text of ['/stop', '/new', '/help', '/resume', '/frobnicate']) {
+    for (const text of ['/stop', '/new', '/help', '/resume', '/compact', '/frobnicate']) {
       expect(parseSlash(text, { ...tab('stopped'), resume: true })).toBeNull();
     }
   });
@@ -89,8 +99,9 @@ describe('parseSlash', () => {
 
 describe('filterCommands', () => {
   it('lists every command for a bare slash and filters by the typed prefix', () => {
-    expect(filterCommands('/').map((c) => c.name)).toEqual(['help', 'new', 'stop', 'resume']);
+    expect(filterCommands('/').map((c) => c.name)).toEqual(['help', 'new', 'stop', 'resume', 'compact']);
     expect(filterCommands('/S').map((c) => c.name)).toEqual(['stop']);
+    expect(filterCommands('/c').map((c) => c.name)).toEqual(['compact']);
     expect(filterCommands('/re').map((c) => c.name)).toEqual(['resume']);
   });
 

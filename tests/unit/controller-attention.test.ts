@@ -197,7 +197,7 @@ beforeEach(() => {
 /** The session's stored checkpoints, read straight from IndexedDB (the store has no reader for them). */
 function checkpointsOf(sessionId: string): Promise<unknown[]> {
   return new Promise((resolve, reject) => {
-    const open = indexedDB.open('gentic', 1);
+    const open = indexedDB.open('sidehands', 1);
     open.onerror = () => reject(open.error);
     open.onsuccess = () => {
       const db = open.result;

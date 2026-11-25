@@ -555,7 +555,7 @@ function InfobarNotice({ send }: { send: Send }) {
     <section className="card notice" aria-labelledby="infobar-h">
       <h2 id="infobar-h">Before your first task</h2>
       <p>
-        When the agent starts, the browser shows a bar saying “Gentic Browser AI started debugging this browser”. That is how
+        When the agent starts, the browser shows a bar saying “Sidehands AI started debugging this browser”. That is how
         the agent works on this tab while you use other tabs.
       </p>
       <p>
