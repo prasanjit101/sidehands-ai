@@ -16,7 +16,7 @@ copying the folder to any static host. It has no canonical URL yet; when the dom
 | Path | What it is |
 | --- | --- |
 | `index.html` | The page: hero, the app frame, four feature cards, a split, a dark band, the statement, the FAQ, the close and footer |
-| `assets/shots/` | Real captures of the running extension (same files as `store/screenshots/`), shown at the size they were taken |
+| `assets/shots/` | Two real captures of the running extension (the task running, and the approval card), shown at the size they were taken; the rest of the set is in `store/screenshots/` |
 | `share.jpg` | The link-preview tile (`og:image`) |
 | `assets/` (the rest) | The layout kit the page is built on: `system.css`/`system.js` (tokens, nav, footer, forms), `layout/layout.css` (the hero), `ui/cards.css` (cards and panels), `motion/` (hover and entrance), `backgrounds/` (grounds), `icons/`, and the two dealt scroll moments in `moments/` |
 
