@@ -169,9 +169,13 @@ function Sidebar({ client, tabId }: { client: PanelClient; tabId: number }) {
   // A session's provider is its model's, otherwise the preferred model's (spec §7.2).
   const provider = providerOf(sessionModel ?? preferred);
   const ofProvider = models.filter((m) => m.provider === provider);
+  // A remembered pick is a choice, not a catalog entry: until this provider's list arrives it stands, and the list refines
+  // its label and capabilities as soon as it does (spec §7.2). A list that has arrived still rules, so a remembered model
+  // that is gone falls back to the first offered one.
+  const pending = preferred !== '' && preferred === state.lastModelId && ofProvider.length === 0;
   // What is shown is what is sent: OpenRouter and OpenCode Go accept only an offered model (a remembered one may be gone);
   // the Gateway also takes a custom ID.
-  const offered = provider === 'gateway' || ofProvider.some((m) => m.id === preferred);
+  const offered = provider === 'gateway' || pending || ofProvider.some((m) => m.id === preferred);
   const modelId = providerOf(preferred) === provider && offered ? preferred : (ofProvider[0]?.id ?? '');
   const credential = state.credentials[provider];
   const keyReady = credential.state === 'set';

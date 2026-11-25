@@ -73,10 +73,13 @@ export function isValidModelId(id: string): boolean {
   return { gateway: GATEWAY_ID, openrouter: OPENROUTER_ID, 'opencode-go': OPENCODE_GO_ID }[providerOf(id)].test(id);
 }
 
-/** Curated entry (copied), a known listed entry, or an untested, text-only entry for a custom Gateway ID. */
+/**
+ * Curated entry (copied), a known listed entry, or an untested, text-only entry for an ID no list has confirmed. The
+ * label of that last one is the provider's own ID: ours is a namespace (`opencode-go:kimi-k3`), not a name.
+ */
 export function modelOption(id: string, known: ModelOption[] = []): ModelOption {
   const found = [...CURATED_MODELS, ...known].find((m) => m.id === id);
-  return found ? { ...found } : { id, label: id, image: false, tested: false, provider: providerOf(id) };
+  return found ? { ...found } : { id, label: providerModelId(id), image: false, tested: false, provider: providerOf(id) };
 }
 
 interface OpenRouterModel {

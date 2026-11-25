@@ -57,6 +57,11 @@ describe('modelOption', () => {
     });
   });
 
+  it('labels an ID no list has confirmed with the provider\u2019s own ID', () => {
+    expect(modelOption('opencode-go:kimi-k3').label).toBe('kimi-k3');
+    expect(modelOption('openrouter:acme/vision').label).toBe('acme/vision');
+  });
+
   it('cannot be used to alter the curated list', () => {
     const curated = CURATED_MODELS[0]!;
     const option = modelOption(curated.id);

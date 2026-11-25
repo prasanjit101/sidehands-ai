@@ -9,6 +9,7 @@ import { App } from '../../entrypoints/sidepanel/App';
 import { PanelClient, type PortLike } from '../../entrypoints/sidepanel/client';
 import { AttentionCard } from '../../entrypoints/sidepanel/Conversation';
 import { reveal } from '../../entrypoints/sidepanel/reveal';
+import { CURATED_MODELS } from '../../lib/agent/models';
 import type { PanelState } from '../../lib/shared/protocol';
 import type { AttentionRequest, SessionRecord } from '../../lib/shared/types';
 
@@ -329,6 +330,16 @@ describe('App', () => {
     const html = renderApp(panelState({ session: null, credentials, models: [vision], lastModelId: 'openrouter:gone/model' }));
     expect(modelTrigger(html)).toBe('OpenRouter · Acme Vision');
     expect(html).not.toContain('gone/model');
+  });
+
+  // The remembered pick must not be erased by a catalog that has not arrived yet: a fresh worker has no provider list, and
+  // blanking the choice to 'Choose a model' made the composer unusable until the picker was opened (spec §7.2).
+  it('a remembered OpenCode Go model stands while its model list is still unfetched', () => {
+    const credentials = { ...panelState().credentials, 'opencode-go': { state: 'set' as const, remembered: false, passkey: null } };
+    const html = renderApp(panelState({ session: null, credentials, models: [...CURATED_MODELS], lastModelId: 'opencode-go:kimi-k3' }));
+    expect(modelTrigger(html)).toBe('OpenCode Go · kimi-k3');
+    expect(html).toContain('id="msg"'); // the composer is usable, so the model that would be sent is the remembered one
+    expect(html).not.toContain('Choose a model');
   });
 
   // The menu lists every provider, in the order the extension supports them (spec §7.2.1), the current one marked.
