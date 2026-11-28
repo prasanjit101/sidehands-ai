@@ -80,10 +80,10 @@ content scripts and no access to other sites' storage. Each permission and what 
 
 | | |
 | --- | --- |
-| ![A task running, with the activity log](store/screenshots/01-task-running.png) | ![The approval card before an action script runs](store/screenshots/02-approval.png) |
-| A task running: each step in the activity log, on the tab it is bound to. | An action script, shown in full with its declared effects, before it is allowed to run. |
-| ![A finished result with its evidence collapsed](store/screenshots/03-result.png) | ![Extraction results in a dataset](store/screenshots/04-datasets.png) |
-| A finished answer, markdown rendered, with the evidence one click away. | Scraped rows collected into a dataset that can be exported as JSON or CSV. |
+| ![A task running on a real GitHub issue list](store/screenshots/01-task-running.png) | ![The approval card before an action script runs](store/screenshots/02-approval.png) |
+| A task running on the tab it is bound to, each step in the activity log. | An action script, shown in full with its declared effects, before it is allowed to run. |
+| ![A finished result with its evidence collapsed](store/screenshots/03-result.png) | |
+| A finished answer, markdown rendered, with the evidence one click away and the page changed in place. | |
 
 ## Enabling WebMCP (optional)
 

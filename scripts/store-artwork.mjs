@@ -17,8 +17,8 @@ const OUT = join(ROOT, 'store/promo');
 const mark = await readFile(join(ROOT, 'assets/icon.svg'), 'utf8');
 const shot = (await readFile(join(ROOT, 'store/screenshots/03-result.png'))).toString('base64');
 
-// The sidebar occupies the right 400 of a 1280×800 composite, below the 56 px browser bar.
-const SIDEBAR = { x: 880, y: 56, w: 400, h: 744 };
+// The sidebar occupies the right 400 of a 1280×800 composite, below the 76 px Chrome frame (tab strip + toolbar).
+const SIDEBAR = { x: 880, y: 76, w: 400, h: 724 };
 
 /** A real sidebar crop, scaled to `height` with the top-left corner kept. */
 const panel = (height) => {
