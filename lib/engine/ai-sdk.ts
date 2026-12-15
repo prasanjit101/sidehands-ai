@@ -83,12 +83,15 @@ function conversation(config: CreateConversationConfig): EngineConversation {
   const pendingImages = new Map<string, Image[]>();
   const tools = toolSet(config.tools, pendingImages, redact, diagnose);
   let current: { cancel(): void } | null = null;
+  /** A `/compact` request is in flight: it mutates the history, so no turn or second compaction may overlap it. */
+  let compacting: AbortController | null = null;
   let closed = false;
 
   return {
     /** Throws synchronously if a turn is already running or the conversation is closed. */
     startTurn(input: EnginePrompt, signal): EngineTurn {
       if (closed) throw new Error('The conversation is closed.');
+      if (compacting) throw new Error('The conversation is being compacted.');
       if (current) throw new Error('A turn is already running.');
       const abort = new AbortController();
       const stop = AbortSignal.any([signal, abort.signal]);
@@ -255,7 +258,7 @@ function conversation(config: CreateConversationConfig): EngineConversation {
     },
 
     async checkpoint() {
-      if (current) throw new Error('A checkpoint can only be taken between turns.');
+      if (current || compacting) throw new Error('A checkpoint can only be taken between turns.');
       return new TextEncoder().encode(JSON.stringify(history.map(withoutImages)));
     },
 
@@ -265,9 +268,13 @@ function conversation(config: CreateConversationConfig): EngineConversation {
      * it was, so nothing is lost by retrying.
      */
     async compact() {
+      if (closed) throw new Error('The conversation is closed.');
       if (current) throw new Error('The conversation can only be compacted between turns.');
+      if (compacting) throw new Error('The conversation is already being compacted.');
       // One message is the task itself: there is no conversation to summarize yet.
       if (history.length < 2) return { summarized: false, replaced: 0 };
+      const abort = new AbortController();
+      compacting = abort;
       let text: string;
       try {
         const run = streamText({
@@ -277,13 +284,18 @@ function conversation(config: CreateConversationConfig): EngineConversation {
           messages: history.map(withoutImages),
           maxOutputTokens: SUMMARY_MAX_TOKENS,
           maxRetries: MAX_RETRIES,
+          abortSignal: abort.signal,
           // Reported once, redacted, below; the default handler would log raw provider bodies.
           onError: () => {},
         });
         text = (await run.text).trim();
       } catch (error) {
+        if (closed) throw new Error('The conversation is closed.');
         throw engineError(error, label, redact);
+      } finally {
+        if (compacting === abort) compacting = null;
       }
+      if (closed) throw new Error('The conversation is closed.');
       if (!text) throw new Error('The model returned no summary, so the conversation was left as it was.');
       const replaced = history.length;
       history.splice(0, replaced, { role: 'user', content: `${SUMMARY_NOTE}\n\n${text}` });
@@ -294,6 +306,7 @@ function conversation(config: CreateConversationConfig): EngineConversation {
     async close() {
       closed = true;
       current?.cancel();
+      compacting?.abort(new DOMException('The conversation was closed.', 'AbortError'));
     },
   };
 }
@@ -479,8 +492,14 @@ function statusOf(error: unknown): number | undefined {
 export function providerStatus(status: number, error: ErrorBody | undefined): number {
   const code = `${String(error?.code ?? '')} ${String(error?.type ?? '')}`;
   const message = String(error?.message ?? '');
-  if (/insufficient_quota|insufficient_credits/i.test(code) || /quota (has been )?exhausted|insufficient credits/i.test(message)) return 402;
-  if (status === 400 && /context (length|window)|maximum context|too many tokens|range of input length|prompt is too long/i.test(message)) return 413;
+  if (/insufficient_quota|insufficient_credits/i.test(code) || /quota (has been )?exhausted|exceeded (?:your )?(?:current )?quota|insufficient credits/i.test(message)) return 402;
+  if (
+    status === 400 &&
+    (/context[_ ](length|window|limit)|maximum context|maximum number of tokens|too many tokens|range of input length|prompt is too long|input (?:token count|length)/i.test(message) ||
+      /context_length_exceeded/i.test(code))
+  ) {
+    return 413;
+  }
   return status;
 }
 
@@ -496,7 +515,14 @@ function withProviderStatus(send: typeof fetch): typeof fetch {
     } catch {
       // not JSON: match the text itself
     }
-    const error = (body && typeof body === 'object' ? (typeof body.error === 'object' && body.error ? body.error : body) : { message: text }) as ErrorBody;
+    const raw = body && typeof body === 'object' ? (body as { error?: unknown }) : null;
+    const error = (
+      typeof raw?.error === 'string'
+        ? { message: raw.error }
+        : raw?.error && typeof raw.error === 'object'
+          ? raw.error
+          : (raw ?? { message: text })
+    ) as ErrorBody;
     const headers = new Headers(response.headers);
     headers.delete('content-length');
     headers.delete('content-encoding');

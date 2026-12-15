@@ -14,7 +14,7 @@ The tab-specific sidebar renders the worker's `PanelState` for exactly one tab a
 | `entrypoints/sidepanel/Conversation.tsx` | Activity log, tool rows with script details, result, and the attention card (approvals, dialogs, information, manual steps). |
 | `entrypoints/sidepanel/Markdown.tsx` | Assistant and result text as sanitized markdown (`react-markdown` + `remark-gfm`), revealed and parsed to React elements. |
 | `entrypoints/sidepanel/Panels.tsx` | Datasets (preview, export, delete), task grants, page tools, the notifications toggle, debug view, `ConfirmButton`, `ErrorText`. |
-| `entrypoints/sidepanel/Credentials.tsx` | Key setup, unlock with countdown, Lock and Forget, privacy and limits notes. |
+| `entrypoints/sidepanel/Credentials.tsx` | Key setup, passkey unlock, Lock and Forget, privacy and limits notes. |
 | `entrypoints/sidepanel/reveal.ts` | Turns hidden and bidi characters in model- or page-supplied text into visible `⟨U+XXXX⟩` markers. |
 | `entrypoints/sidepanel/styles.css` | Light and dark tokens (including the one type scale and spacing rhythm every rule uses), plus the code-block rules that the approval card's safety depends on. |
 
@@ -28,7 +28,7 @@ The tab-specific sidebar renders the worker's `PanelState` for exactly one tab a
 | §3.4 Stop while active, Resume only for resumable states, Stop and close | `Composer` (`isActive`, `resumeMode` from `canResume`), `ActionsMenu` |
 | §3.5, §10 Attention cards fenced by `requestId` and generation | `AttentionCard` |
 | §3.6, A47 The message box stays usable during a run, and messages steer | `Composer` (`acceptsMessage`), with steering kept even while the key is locked |
-| §7.7 User attachments: images as image blocks, text files inlined, refused for a text-only model, never in steering or Resume | `files.ts`, `Composer` (`carryFiles`, `readAttachments`) |
+| §7.7 User attachments: images as image blocks, text files inlined, refused for a text-only model, never in steering (Resume does carry files) | `files.ts`, `Composer` (`carryFiles`, `readAttachments`) |
 | §14 Markdown for agent text only, a short result (the model is asked for four lines) with collapsed evidence, slash commands as existing controls | `Markdown.tsx`, `Result`, `commands.ts` |
 | §9.5.3, A43, A45 The action-script card shows purpose, full source, args, effects, world, origin and frame, and highlights the page world | `ApprovalDetails` |
 | §9.5.5 Data preview with paged reads, row and partial counts, export started by the user | `Datasets`, `Preview`, `downloadText`, the header's output chip |
@@ -103,7 +103,7 @@ Malformed events and events from a superseded Port are ignored.
 
 - `dataset_page` returns `{ rows, offset, total, fields, truncated }`. A bare array is also accepted.
 - `dataset_export` returns `{ filename, mimeType, text }`. A bare string is also accepted.
-- `credential_unlock` returns `{ unlocked: boolean, retryAfterMs }`.
+- `credential_unlock` returns `{ unlocked: boolean }`.
 - `diagnostics_export` returns `{ json }`. Any other value is saved as pretty JSON.
 
 ## How it works
@@ -223,12 +223,12 @@ rest of the selection with one message, and a per-file refusal is one message pe
 is read, and a read that fails (the file moved or was deleted since it was picked) is one more per-file message, never a
 thrown error. The messages appear in the
 composer itself (muted, `role="status"`, never an alert) and clear on the next successful selection or when a chip is
-removed. An image is refused with "This model cannot read images…" when `modelOption(modelId, state.models).image` is
-false, which the sidebar knows before sending because a session's model is fixed (spec §7.2). The paperclip and the chips
-are hidden while steering and in Resume mode, whose command carries no files; the files travel with `start` or `message`
-and are cleared only once the command has succeeded, so a refused send keeps them beside the text.
+removed. An image is refused with "This model cannot read images…" when `modelOption(sessionModel ?? modelId, state.models).image`
+is false, which the sidebar knows before sending because a session's model is fixed (spec §7.2). The paperclip and the
+chips are hidden while steering, which is text only; the files travel with `start`, `message` or `resume` and are
+cleared only once the command has succeeded, so a refused send keeps them beside the text.
 
-**Model picker.** One drill-down menu (the native Popover API, no library), wherever a model is chosen: in the composer, and in the chat flow while the current provider has no key. The trigger is a quiet `#model` button naming the provider and the model (`Gateway · Claude Sonnet 5.5`, or "Choose a model"), with the full provider label and model ID in its tooltip. The menu opens one level down, on the provider in use: its models, each with " (untested)" when it has not passed the acceptance suite, and the selected one marked. For the Gateway the last row is "Custom model ID (untested)…", which reveals the field under the trigger instead. "‹ Providers" goes up to the three providers (Vercel AI Gateway, OpenRouter, OpenCode Go), the current one marked. It is anchored to its trigger with CSS anchor positioning and opens upward, flipping when there is no room. The value comes from the first of these that is set:
+**Model picker.** One drill-down menu (the native Popover API, no library), wherever a model is chosen: in the composer, and in the chat flow while the current provider has no key. The trigger is a quiet `#model` button (in the chat-flow setup copy `#setup-model`) naming the provider and the model (`Gateway · Claude Sonnet 5.5`, or "Choose a model"), with the full provider label and model ID in its tooltip. The menu opens one level down, on the provider in use: its models, each with " (untested)" when it has not passed the acceptance suite, and the selected one marked. For the Gateway the last row is "Custom model ID (untested)…", which reveals the field under the trigger instead. "‹ Providers" goes up to the three providers (Vercel AI Gateway, OpenRouter, OpenCode Go), the current one marked. It is anchored to its trigger with CSS anchor positioning and opens upward, flipping when there is no room. The value comes from the first of these that is set:
 
 1. The local choice.
 2. The session's model, once it has a task.

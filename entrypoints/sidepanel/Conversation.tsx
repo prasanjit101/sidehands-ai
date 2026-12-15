@@ -36,6 +36,7 @@ export function ActivityLog({
   // page (or whichever ancestor scrolls) is at the end. Container-agnostic, unlike a window scroll listener.
   const atBottom = useRef(true);
   const end = useRef<HTMLDivElement>(null);
+  const hasLog = entries.length > 0;
   useEffect(() => {
     const el = end.current;
     if (!el) return;
@@ -44,13 +45,13 @@ export function ActivityLog({
     });
     io.observe(el);
     return () => io.disconnect();
-  }, []);
+  }, [hasLog]);
   const lastEntry = entries[entries.length - 1];
   useEffect(() => {
     if (atBottom.current) end.current?.scrollIntoView({ block: 'end' });
   }, [entries.length, lastEntry]);
 
-  if (!entries.length) return null;
+  if (!hasLog) return null;
   // No live region here: streamed text must not be announced token by token (spec §14).
   return (
     <>

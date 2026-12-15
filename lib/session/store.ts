@@ -79,6 +79,14 @@ async function run<T>(
 
 const put = (name: StoreName, value: unknown) => run<void>(name, 'readwrite', (tx) => void tx.objectStore(name).put(value));
 const del = (name: StoreName, key: string) => run<void>(name, 'readwrite', (tx) => void tx.objectStore(name).delete(key));
+
+// Summary cache: buildState renders datasets often, and counting rows needs the whole record. Any dataset write clears it.
+let datasetVersion = 0;
+const datasetSummaries = new Map<string, DatasetSummary[]>();
+function datasetChanged(): void {
+  datasetVersion++;
+  datasetSummaries.clear();
+}
 const get = <T>(name: StoreName, key: string) =>
   run<T | undefined>(name, 'readonly', (tx) => {
     const r = tx.objectStore(name).get(key);
@@ -156,12 +164,17 @@ export const store = {
   // ponytail: same-millisecond actions keep IndexedDB order (by random actionId); add a sequence if recovery needs strict order.
   actions: async (sessionId: string) => byCreated(await all<ActionRecord>('actions', sessionId)),
 
-  putDataset: (d: DatasetRecord) => put('datasets', d),
+  putDataset: (d: DatasetRecord) => {
+    datasetChanged();
+    return put('datasets', d);
+  },
   getDataset: (id: string) => get<DatasetRecord>('datasets', id),
   /** Summaries, oldest first. */
-  // ponytail: reads full rows to count them (≤ LIMITS.datasetRowsMax each); keep a summary store if this shows in profiles.
   async datasetsFor(sessionId: string): Promise<DatasetSummary[]> {
-    return byCreated(await all<DatasetRecord>('datasets', sessionId)).map((d) => ({
+    const hit = datasetSummaries.get(sessionId);
+    if (hit) return hit;
+    const version = datasetVersion;
+    const list = byCreated(await all<DatasetRecord>('datasets', sessionId)).map((d) => ({
       datasetId: d.datasetId,
       label: d.label,
       rowCount: d.rows.length,
@@ -171,8 +184,13 @@ export const store = {
       batches: d.sources.length,
       updatedAt: d.updatedAt,
     }));
+    if (datasetVersion === version) datasetSummaries.set(sessionId, list);
+    return list;
   },
-  deleteDataset: (id: string) => del('datasets', id),
+  deleteDataset: (id: string) => {
+    datasetChanged();
+    return del('datasets', id);
+  },
 
   /**
    * Keeps only the session's latest checkpoint: just the last idle one is ever restored (spec §8.1,
@@ -188,6 +206,7 @@ export const store = {
 
   /** Clear history (spec §9.5.5, §13): session, activity, journal, datasets, checkpoints — atomically. */
   clearSessionData(sessionId: string): Promise<void> {
+    datasetChanged();
     return run<void>(STORE_NAMES, 'readwrite', (tx) => {
       tx.objectStore('sessions').delete(sessionId);
       const related: [StoreName, string, IDBKeyRange][] = [

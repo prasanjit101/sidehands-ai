@@ -162,11 +162,12 @@ export function thumbnailOf(data: string, mimeType: ImageMime): Promise<string |
   return imagePreview(data, mimeType, { maxPx: THUMB_MAX_PX, quality: 0.7, maxChars: LIMITS.attachmentThumbChars });
 }
 
-/** The same attachments with a preview drawn for each image that does not have one yet. */
+/** The same attachments with a preview drawn for each image that does not have one yet, one at a time so a multi-image
+ *  selection does not decode every bitmap at once. */
 export async function withThumbs(files: readonly Attachment[]): Promise<Attachment[]> {
-  return Promise.all(
-    files.map(async (f) => (f.kind === 'image' && !f.thumb ? { ...f, thumb: await thumbnailOf(f.data, f.mimeType) } : f)),
-  );
+  const out: Attachment[] = [];
+  for (const f of files) out.push(f.kind === 'image' && !f.thumb ? { ...f, thumb: await thumbnailOf(f.data, f.mimeType) } : f);
+  return out;
 }
 
 /** An image by its MIME type; a text file by `text/*` or one of the known extensions; anything else is refused. */

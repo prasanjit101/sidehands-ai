@@ -6,7 +6,7 @@ export default defineBackground({
   type: 'module',
   main() {
     // No global panel: it would carry one conversation across tabs (spec §12.3).
-    browser.sidePanel.setOptions({ enabled: false });
+    browser.sidePanel.setOptions({ enabled: false }).catch(() => {}); // best effort; the per-tab setOptions owns the panel
 
     // Attention notices (spec §10): register the click before anything awaits, and sweep a notice the previous
     // worker left on screen (a restarted worker's badge is `null`, so it neither raises nor clears one).

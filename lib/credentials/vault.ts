@@ -10,7 +10,7 @@
 //   only ever receives the PRF output for the one call that needs it.
 // - The key and the PRF output are never logged, diag'd, or put in an error message (spec §13, A25).
 
-import type { CredentialState, PasskeyInput, ProviderId } from '../shared/types';
+import type { CredentialState, PasskeyInput, ProviderCredential, ProviderId } from '../shared/types';
 
 export interface PasskeySecret {
   v: 1;
@@ -32,7 +32,12 @@ const CREDENTIAL_ID_MAX = 2048;
 const GCM_TAG_BYTES = 16;
 const UNLOCK_FAILED = 'Could not unlock the saved key.';
 
-const toB64 = (bytes: ArrayBuffer | Uint8Array) => btoa(String.fromCharCode(...new Uint8Array(bytes)));
+function toB64(bytes: ArrayBuffer | Uint8Array): string {
+  const view = new Uint8Array(bytes);
+  let binary = '';
+  for (let at = 0; at < view.length; at += 0x8000) binary += String.fromCharCode(...view.subarray(at, at + 0x8000));
+  return btoa(binary);
+}
 const fromB64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
 /** The 32-byte PRF output, base64, as an AES-GCM key. Any other shape is refused (spec §13.1). */
@@ -135,6 +140,12 @@ export function keyVault(provider: ProviderId) {
       return (await readPasskey()) ? 'locked' : 'not_set';
     },
 
+    /** State, remembered flag, and passkey handle from one passkey read (the sidebar snapshot calls this). */
+    async info(): Promise<ProviderCredential> {
+      const [key, blob] = await Promise.all([readSessionKey(), readPasskey()]);
+      return { state: key ? 'set' : blob ? 'locked' : 'not_set', remembered: blob !== null, passkey: blob?.credentialId ?? null };
+    },
+
     /** True when the key is kept for a browser restart: that is exactly what a passkey blob means. */
     async remembered(): Promise<boolean> {
       return (await readPasskey()) !== null;
@@ -155,6 +166,18 @@ export function keyVault(provider: ProviderId) {
         const k = typeof key === 'string' ? key.trim() : '';
         if (!/^[\x21-\x7e]+$/.test(k) || k.length > KEY_MAX) throw new Error('Enter a valid API key.');
         if (passkey) {
+          // Validate the enrollment first, so a bad PRF never reads as an unlock failure (or a raw atob error) at save time.
+          let prfBytes = 0;
+          let idBytes = 0;
+          try {
+            prfBytes = fromB64(passkey.prf).length;
+            idBytes = fromB64(passkey.credentialId).length;
+          } catch {
+            prfBytes = -1;
+          }
+          if (prfBytes !== PRF_BYTES || idBytes === 0 || passkey.credentialId.length > CREDENTIAL_ID_MAX) {
+            throw new Error('That passkey could not be used to save the key. Re-enter the key without “Remember”.');
+          }
           await trustedOnly('local');
           await browser.storage.local.set({ [n.passkey]: await encryptWithPasskey(k, passkey) });
         } else {

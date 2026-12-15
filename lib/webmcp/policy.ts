@@ -12,6 +12,7 @@ import {
   type Schema,
   type SchemaDraft,
 } from '@cfworker/json-schema';
+import { defang } from '../cdp/snapshot';
 import { LIMITS } from '../shared/limits';
 import type { PageToolAnnotations } from '../shared/types';
 
@@ -207,7 +208,8 @@ export function riskSignals(
   }
   const sources: [string, string[], boolean][] = [
     ['name', [tool.name], true],
-    ['description', [tool.description], false],
+    // A description usually starts with an imperative too ("Email the seller", "Share this page").
+    ['description', [tool.description], true],
     ['schema', schemaTexts(tool.inputSchema), false],
     ['purpose', purpose ? [purpose] : [], true],
   ];
@@ -321,12 +323,13 @@ export function validateArgs(schema: unknown, args: unknown): { ok: true } | { o
     }
     const result = validate(args, clone as Schema, draftOf(clone.$schema) ?? '2020-12', lookup);
     if (result.valid) return { ok: true };
-    const details = [...new Set(result.errors.map((e) => `${e.instanceLocation}: ${e.error}`))].slice(0, 5).join('; ');
+    // Location and keyword only: validator messages echo page schema values (enum/const/pattern) and, on a broken
+    // $ref, the extension's own base URI. This string lands in a host-authored summary.
+    const details = [...new Set(result.errors.map((e) => `${e.instanceLocation}: ${e.keyword} failed`))].slice(0, 5).join('; ');
     return { ok: false, error: `Arguments do not match the tool schema: ${details}`.slice(0, MAX_ERROR_CHARS) };
-  } catch (e) {
-    // Unresolvable $ref, duplicate $id, invalid regex, stack overflow, non-JSON argument values.
-    const msg = String((e as Error)?.message ?? e);
-    return { ok: false, error: `Cannot validate arguments against the tool schema: ${msg}`.slice(0, MAX_ERROR_CHARS) };
+  } catch {
+    // Unresolvable $ref, duplicate $id, invalid regex, stack overflow, non-JSON argument values: report generically.
+    return { ok: false, error: 'Cannot validate arguments against the tool schema: the schema could not be resolved.' };
   }
 }
 
@@ -493,7 +496,7 @@ function countValues(v: unknown, max: number): number {
  */
 export function untrustedDescription(origin: string, description: string): string {
   const body = description.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim();
-  return truncateUtf8(`[untrusted page tool from ${origin}] ${body}`, LIMITS.pageToolDescriptionBytes);
+  return truncateUtf8(defang(`[untrusted page tool from ${origin}] ${body}`), LIMITS.pageToolDescriptionBytes);
 }
 
 export function utf8Length(s: string): number {

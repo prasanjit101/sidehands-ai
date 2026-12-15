@@ -116,6 +116,7 @@ vi.mock('../../lib/engine/ai-sdk', () => ({
       return {
         close: async () => void h.closed++,
         checkpoint: () => h.checkpoint!(),
+        compact: async () => ({ summarized: true, replaced: 2 }),
         startTurn: (input: string) => {
           h.inputs.push(input);
           let end!: (r: EngineTurnResult) => void;
@@ -156,7 +157,13 @@ vi.mock('../../lib/engine/ai-sdk', () => ({
 
 vi.mock('../../lib/credentials/vault', () => ({
   // A distinct key per provider, so a test can tell which one a request carried.
-  keyVault: (p: string) => ({ getKey: async () => (p === 'gateway' ? 'vck_test' : `key-${p}`), state: async () => 'set', remembered: async () => false, passkey: async () => null }),
+  keyVault: (p: string) => ({
+    getKey: async () => (p === 'gateway' ? 'vck_test' : `key-${p}`),
+    state: async () => 'set',
+    remembered: async () => false,
+    passkey: async () => null,
+    info: async () => ({ state: 'set', remembered: false, passkey: null }),
+  }),
 }));
 vi.mock('../../lib/webmcp/bridge', async (orig) => ({
   ...(await orig<typeof import('../../lib/webmcp/bridge')>()),
@@ -823,6 +830,58 @@ describe('datasets (spec §9.5.5, A34, A35)', () => {
       spy.mockRestore();
     }
     expect(await store.activity(sessionId, 100)).toEqual([]);
+  });
+
+  test('a follow-up sent while a finished task is still closing its dataset starts a fresh turn instead of stranding the session (regression)', async () => {
+    h.runScript = extracted([{ sku: 'A' }]);
+    const p = await sidebar();
+    const sessionId = await p.start('Collect SKUs');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    await runScriptTool().execute(extract(1), { signal: signal() });
+    const finish = h.tools.find((t) => t.name === 'finish')!;
+    await finish.execute({ status: 'success', summary: 'Found SKU A on the page.', evidence: 'Row A' }, { signal: signal() });
+
+    // The finished turn is held inside closeDatasets while the follow-up arrives.
+    const real = store.getDataset.bind(store);
+    let release!: () => void;
+    let reached!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const inside = new Promise<void>((r) => (reached = r));
+    let armed = true;
+    const spy = vi.spyOn(store, 'getDataset').mockImplementation(async (x) => {
+      if (armed) {
+        armed = false;
+        reached();
+        await held;
+      }
+      return real(x);
+    });
+    try {
+      h.end({ stopReason: 'end_turn' });
+      await inside;
+      const msg = p.send({ type: 'message', sessionId, text: 'Also collect page 2' });
+      await vi.waitFor(() => expect(h.inputs).toHaveLength(2));
+      expect(await msg).toMatchObject({ ok: true });
+      release();
+      await vi.waitFor(() => expect(p.state()?.session?.status).toBe('running'));
+      // The single-task slot is still stoppable: a live run owns the session, not a stranded running status.
+      const cur = p.state()!.session!;
+      expect(await p.send({ type: 'stop', sessionId, generation: cur.generation })).toMatchObject({ ok: true });
+      await vi.waitFor(() => expect(p.state()?.session?.status).toBe('stopped'));
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test('/compact can run more than once in the same idle run (regression)', async () => {
+    const p = await sidebar();
+    const sessionId = await p.start('Look around');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    h.end({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(p.state()?.session?.status).toBe('idle'));
+    const generation = p.state()!.session!.generation;
+    expect(await p.send({ type: 'compact', sessionId, generation })).toMatchObject({ ok: true });
+    expect(await p.send({ type: 'compact', sessionId, generation })).toMatchObject({ ok: true });
   });
 
   test('a dataset stops taking batches at the page limit and says so', async () => {
@@ -1846,6 +1905,15 @@ describe('helper tabs (spec §3.7)', () => {
     p.c.onTabRemoved(p.tabId, false);
     await vi.waitFor(() => expect(p.c.taskTabOf(docs)).toBe(docs));
     expect(await browser.tabs.get(docs)).toBeDefined(); // helper tabs stay open
+  });
+
+  test('when the task tab closes, its helper tabs are handed back to the user: out of the agent group and discardable', async () => {
+    const { p } = await running();
+    const mail = tabOf(await exec('open_tab', { url: 'https://mail.test/' }));
+    await browser.tabs.remove(p.tabId).catch(() => {});
+    p.c.onTabRemoved(p.tabId, false);
+    await vi.waitFor(() => expect(fakeBrowser.tabs.ungroup).toHaveBeenCalledWith(mail));
+    expect(await browser.tabs.get(mail)).toMatchObject({ autoDiscardable: true });
   });
 
   test("Stop and close in the task's sidebar on a helper tab closes that sidebar, not the task tab's", async () => {

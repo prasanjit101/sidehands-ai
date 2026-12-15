@@ -269,8 +269,10 @@ async function attachOnce(tabId: number, onSignal: (s: TargetSignal) => void, di
     },
     async detach() {
       if (closed) return;
+      // A newer attach of this tab replaces `live`; detaching this stale target must not detach the new session.
+      const wasLive = live.get(tabId) === target;
       release();
-      await browser.debugger.detach(debuggee).catch(() => {});
+      if (wasLive) await browser.debugger.detach(debuggee).catch(() => {});
     },
     async handleDialog(accept, promptText) {
       const d = dialog;

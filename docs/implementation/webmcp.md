@@ -74,7 +74,7 @@ How the bridge reads these shapes:
 - **Probe order and validity.** The probe order is the table order. A shape counts only when both of its methods are functions.
 - **Shadowing.** `document.modelContext` is read through the getter on `Document.prototype`, because `<form name="modelContext">` would shadow the attribute.
 - **Same-origin descendants.** `getTools()` also returns tools from same-origin descendant documents. Each frame keeps only the tools whose `window` is that frame's own window.
-- **Input format.** From Chrome 155, passing a JSON string as input is deprecated. Older builds reject object input with `Failed to parse input…`, which means the tool did not run, so the bridge retries once with the string form.
+- **Input format.** From Chrome 155, passing a JSON string as input is deprecated. Older builds reject object input with a `TypeError` whose message starts `Failed to parse input…`, which means the tool did not run, so the bridge retries once with the string form. Only that `TypeError` is retried, so a tool's own thrown error can never cause a second dispatch.
 - **Annotations.** `ToolAnnotations` has `readOnlyHint`, `untrustedContentHint`, `consequentialHint`, and `debugging`; each defaults to `false`. MCP's `destructiveHint` is also honoured.
 - **Errors.** The draft defines errors raised before the tool runs: `NotFoundError`, `DataError`, `NotAllowedError`, `InvalidStateError`, and `NotSupportedError`. Errors raised after the tool starts are `OperationError` and `AbortError`. There is no `requestUserInteraction` in the current draft.
 

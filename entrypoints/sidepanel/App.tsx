@@ -210,7 +210,7 @@ function Sidebar({ client, tabId }: { client: PanelClient; tabId: number }) {
       {/* Until this provider has a key, choosing one is part of starting: the picker stays in the chat flow; afterwards it
           moves to the composer, so the conversation is all that is left here. */}
       {!keyReady && !providerLocked && (
-        <ModelPicker models={models} provider={provider} value={modelId} onChange={setChoice} session={s} tabId={tabId} send={send} />
+        <ModelPicker models={models} provider={provider} value={modelId} onChange={setChoice} session={s} tabId={tabId} send={send} idPrefix="setup-" />
       )}
       {credential.state === 'not_set' && <KeySetup key={provider} provider={provider} send={send} />}
       {credential.state === 'locked' && <Unlock key={provider} provider={provider} credential={credential} send={send} />}
@@ -311,7 +311,7 @@ function Sidebar({ client, tabId }: { client: PanelClient; tabId: number }) {
           half-typed message survives a look at the output or the settings. */}
       {(keyReady || (s && isActive(s.status)) || resumable) && (
         <footer className="composer" hidden={view !== 'chat'}>
-          <Composer state={state} send={send} modelId={modelId} imageCapable={modelOption(modelId, state.models).image}>
+          <Composer state={state} send={send} modelId={modelId} imageCapable={modelOption(sessionModel ?? modelId, state.models).image}>
             {/* Where requests go is part of choosing a model, so it is one menu: the provider, then its models. */}
             <ModelPicker models={models} provider={provider} value={modelId} onChange={setChoice} session={s} tabId={tabId} send={send} />
           </Composer>
@@ -657,12 +657,14 @@ function ModelPicker(props: {
   session: SessionRecord | null;
   tabId: number;
   send: Send;
+  idPrefix?: string;
 }) {
-  const { models, provider, value, onChange, session, send } = props;
+  const { models, provider, value, onChange, session, send, idPrefix = '' } = props;
   const [customMode, setCustomMode] = useState(false);
   const [view, setView] = useState<ProviderId | null>(null);
-  // The provider whose list has come back, so a list that is still being fetched does not say it is unavailable.
+  // The provider whose list has come back, and one whose request failed (so the menu offers Try again).
   const [listed, setListed] = useState<ProviderId | null>(null);
+  const [listFailed, setListFailed] = useState<ProviderId | null>(null);
   const menu = useRef<HTMLDivElement>(null);
   const menuId = useId();
   const { run, busy, error } = useCommand(send);
@@ -671,11 +673,20 @@ function ModelPicker(props: {
   // A session's provider is its model's, so its models are the only ones there are to show while it has a task.
   const shown = locked !== null ? provider : view;
   // OpenRouter's and OpenCode Go's lists are fetched on demand: for the provider in use (a remembered model needs its
-  // list to be shown, even with the menu closed), and for the one the menu looks at.
+  // list to be shown, even with the menu closed), and for the one the menu looks at. A session's own model is only a
+  // single entry in the snapshot until its provider's list has been fetched, so the catalog is not a proxy for it.
   const want = shown ?? provider;
-  const listing = want === 'gateway' || models.some((m) => m.provider === want) ? null : want;
+  const listing = want === 'gateway' || listed === want ? null : want;
+  const fetchList = (provider: ProviderId) => {
+    setListFailed(null);
+    void list.run({ type: 'list_models', provider }).then((r) => {
+      const got = r.ok ? (r.data as { models?: { provider?: string }[] } | undefined)?.models : undefined;
+      if (got?.some((m) => m.provider === provider)) setListed(provider);
+      else setListFailed(provider);
+    });
+  };
   useEffect(() => {
-    if (listing) void list.run({ type: 'list_models', provider: listing }).then(() => setListed(listing));
+    if (listing) fetchList(listing);
   }, [listing]);
   // Only the Gateway takes custom IDs; the others offer only the models their lists support (spec §7.2).
   // An empty or non-curated Gateway value is custom, so the trigger never names a curated model it isn't using
@@ -694,7 +705,7 @@ function ModelPicker(props: {
     <div className="model">
       <button
         type="button"
-        id="model"
+        id={`${idPrefix}model`}
         className="model-trigger"
         popoverTarget={menuId}
         title={`${PROVIDERS[provider].label} · ${value || 'no model chosen'}`}
@@ -735,13 +746,13 @@ function ModelPicker(props: {
             {listing ? (
               <div className="model-status">
                 <p className="muted" role="status">
-                  {list.busy || listed !== listing ? `Loading ${PROVIDERS[listing].label} models…` : `${PROVIDERS[listing].label}’s model list isn’t available.`}
+                  {list.busy || listFailed !== listing ? `Loading ${PROVIDERS[listing].label} models…` : `${PROVIDERS[listing].label}’s model list isn’t available.`}
                 </p>
-                {!list.busy && listed === listing && (
+                {!list.busy && listFailed === listing && (
                   <button
                     type="button"
                     className="model-item model-retry"
-                    onClick={() => void list.run({ type: 'list_models', provider: listing })}
+                    onClick={() => fetchList(listing)}
                   >
                     Try again
                   </button>
@@ -787,11 +798,11 @@ function ModelPicker(props: {
       </div>
       {custom && (
         <div className="model-extra">
-          <label htmlFor="custom-model">
+          <label htmlFor={`${idPrefix}custom-model`}>
             Custom model ID <span className="tag warn-text">untested</span>
           </label>
           <input
-            id="custom-model"
+            id={`${idPrefix}custom-model`}
             placeholder="provider/model"
             spellCheck={false}
             value={value}
@@ -844,6 +855,13 @@ function Composer({
 }) {
   const [text, setText] = useState('');
   const [files, setFiles] = useState<Attachment[]>([]);
+  // The same list as `files`, readable by the async selection queue without a stale render closure.
+  const filesRef = useRef<Attachment[]>([]);
+  const picking = useRef<Promise<void>>(Promise.resolve());
+  const setAttached = (next: Attachment[]) => {
+    filesRef.current = next;
+    setFiles(next);
+  };
   const [fileError, setFileError] = useState<string | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -876,12 +894,20 @@ function Composer({
 
   // The new selection is added to the files already attached: what could be read is kept, what could not is said
   // per file. The input is emptied so choosing the same file again still fires a change.
-  const pickFiles = async (picked: File[]) => {
+  const pickFiles = (picked: File[]) => {
     if (!picked.length) return;
-    // The preview is drawn here, where there is a canvas: the worker keeps it instead of the image's bytes (spec §7.7).
-    const { attachments, errors } = await readAttachments(picked, { imageCapable, existing: files });
-    setFiles(await withThumbs(attachments));
-    setFileError(errors.length > 0 ? errors.join(' ') : null);
+    // Selections run one after another, each reading the live list: overlapping reads then neither drop nor resurrect a
+    // file, and a file removed while the next one is being read stays removed.
+    picking.current = picking.current
+      .then(async () => {
+        const existing = filesRef.current;
+        // The preview is drawn here, where there is a canvas: the worker keeps it instead of the image's bytes (spec §7.7).
+        const { attachments, errors } = await readAttachments(picked, { imageCapable, existing });
+        const added = attachments.slice(existing.length);
+        setAttached(await withThumbs([...filesRef.current, ...added]));
+        setFileError(errors.length > 0 ? errors.join(' ') : null);
+      })
+      .catch(() => {});
   };
 
   // Pasted and dropped files go the way picked ones do; while steering they are refused with the reason.
@@ -926,7 +952,7 @@ function Composer({
     // snapshot shows what happened; restoring would make Enter replay the task as steering (A03), and kept files would
     // ride along, unseen, with the next Resume or follow-up. A refused send leaves both in the box.
     if (r.ok || r.uncertain) {
-      setFiles([]);
+      setAttached([]);
       setFileError(null);
     } else setText((cur) => cur || t);
   };
@@ -1016,7 +1042,7 @@ function Composer({
           label="Attached files"
           files={files}
           onRemove={(at) => {
-            setFiles((cur) => cur.filter((_, i) => i !== at));
+            setAttached(filesRef.current.filter((_, i) => i !== at));
             setFileError(null);
           }}
         />

@@ -138,14 +138,15 @@ function DatasetItem({ d, send }: { d: DatasetSummary; send: Send }) {
 
 function Preview({ d, send }: { d: DatasetSummary; send: Send }) {
   const [offset, setOffset] = useState(0);
-  const [rows, setRows] = useState<Row[] | null>(null);
+  // The rows stay paired with the offset they were fetched for, so paging never labels the previous page's rows.
+  const [page, setPage] = useState<{ offset: number; rows: Row[] } | null>(null);
   const [attempt, setAttempt] = useState(0);
   const { run, busy, error } = useCommand(send);
 
   useEffect(() => {
     let live = true;
     void run({ type: 'dataset_page', datasetId: d.datasetId, offset, limit: PAGE }).then((r) => {
-      if (live && r.ok) setRows(pageRows(r.data));
+      if (live && r.ok) setPage({ offset, rows: pageRows(r.data) });
     });
     return () => {
       live = false;
@@ -163,9 +164,11 @@ function Preview({ d, send }: { d: DatasetSummary; send: Send }) {
       </div>
     );
   }
-  if (!rows) return <p className="muted">Loading…</p>;
+  if (!page) return <p className="muted">Loading…</p>;
+  const { rows } = page;
+  const at = page.offset;
   const fields = d.fields.length ? d.fields : [...new Set(rows.flatMap((r) => Object.keys(r)))];
-  const end = offset + rows.length;
+  const end = at + rows.length;
   return (
     <div>
       <div className="table-wrap" tabIndex={0} role="region" aria-label={`Preview of ${d.label}`}>
@@ -181,7 +184,7 @@ function Preview({ d, send }: { d: DatasetSummary; send: Send }) {
           </thead>
           <tbody>
             {rows.map((r, i) => (
-              <tr key={offset + i}>
+              <tr key={at + i}>
                 {fields.map((f) => (
                   <td key={f} className={r[f] === undefined ? 'missing' : undefined}>
                     {cell(r[f])}
@@ -193,15 +196,15 @@ function Preview({ d, send }: { d: DatasetSummary; send: Send }) {
         </table>
       </div>
       <div className="actions">
-        <IconButton icon="left" label="Previous" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - PAGE))} />
+        <IconButton icon="left" label="Previous" disabled={busy || at === 0} onClick={() => setOffset(Math.max(0, at - PAGE))} />
         <span className="muted">
-          {rows.length ? `Rows ${offset + 1}–${end} of ${d.rowCount}` : 'No rows'}
+          {rows.length ? `Rows ${at + 1}–${end} of ${d.rowCount}` : 'No rows'}
         </span>
         <IconButton
           icon="right"
           label="Next"
-          disabled={end >= d.rowCount || rows.length < PAGE}
-          onClick={() => setOffset(offset + PAGE)}
+          disabled={busy || end >= d.rowCount || rows.length < PAGE}
+          onClick={() => setOffset(at + PAGE)}
         />
       </div>
     </div>

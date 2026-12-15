@@ -226,6 +226,14 @@ export function renderTree(doc: FrameDoc, start: AXNode, o: RenderOptions): stri
 /** `budget` is shared by the whole walk: nested calls render into their own arrays. */
 function render(doc: FrameDoc, n: AXNode, depth: number, frameId: string, o: RenderOptions, out: string[], budget: { left: number }): void {
   if (budget.left <= 0) return;
+  if (depth > MAX_RENDER_DEPTH) {
+    const last = out[out.length - 1];
+    if (!last || !last.includes('rendering stopped')) {
+      budget.left--;
+      out.push(`${'  '.repeat(depth)}- … (rendering stopped: nesting deeper than ${MAX_RENDER_DEPTH})`);
+    }
+    return;
+  }
   const role = str(n.role?.value);
   const fid = role === 'RootWebArea' && n.frameId ? n.frameId : frameId;
   const children = (d: number, into: string[]) => {
@@ -235,6 +243,7 @@ function render(doc: FrameDoc, n: AXNode, depth: number, frameId: string, o: Ren
     }
   };
   const emit = (into: string[], line: string) => {
+    if (budget.left <= 0) return;
     budget.left--;
     into.push(line);
   };
@@ -340,18 +349,22 @@ export function diffLines(prev: string[], next: string[]): { added: string[]; re
 /** Header + body bounded by maxChars, cutting at line boundaries with explicit truncation info. */
 export function fitText(head: string[], body: string[], maxChars: number): { text: string; truncated: boolean } {
   const footerReserve = 260;
+  // One page node's line can be huge (a long name or value): clip it, or a single line defeats maxChars.
+  const lineMax = Math.max(200, maxChars - footerReserve - 200);
+  const fitted = body.map((l) => (l.length > lineMax ? clip(l, lineMax) : l));
+  const clipped = fitted.some((l, i) => l !== body[i]);
   let used = head.join('\n').length;
   let shown = 0;
-  for (const l of body) {
+  for (const l of fitted) {
     if (used + l.length + 1 > maxChars - footerReserve) break;
     used += l.length + 1;
     shown++;
   }
-  if (shown === body.length) return { text: [...head, ...body].join('\n'), truncated: false };
+  if (shown === body.length) return { text: [...head, ...fitted].join('\n'), truncated: clipped };
   const footer =
     `[truncated: showing ${shown} of ${body.length} lines. Narrow it with inspect_page regionRef=<ref of a ` +
     `main/list/form/table/dialog region above> or mode "interactive".]`;
-  return { text: [...head, ...body.slice(0, shown), footer].join('\n'), truncated: true };
+  return { text: [...head, ...fitted.slice(0, shown), footer].join('\n'), truncated: true };
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -482,6 +495,8 @@ async function safeValueNodes(t: CdpTarget, doc: FrameDoc): Promise<Set<string>>
 }
 
 const MAX_TOOL_FORMS = 50;
+/** Deeply nested DOMs (script-built) can yield a deeper AX tree than the JS stack survives; stop and say so. */
+const MAX_RENDER_DEPTH = 400;
 
 /**
  * Declarative WebMCP forms (`form[toolname]`, spec §9.6.1): the note for each form's line, by node. Found through the DOM,
@@ -589,9 +604,10 @@ export async function inspectPage(
   if (t.documentEpoch !== epoch) notes.push('[the page navigated while this snapshot was taken; call inspect_page again]');
   const history = await ask(t, 'Page.getNavigationHistory', {}).catch(() => undefined);
   const title = defang(String(history?.entries?.[history.currentIndex]?.title ?? ''));
+  // Page-supplied strings are clipped here too: a very long URL must not push the header past maxChars.
   const head = [
-    `[page] url: ${defang(url)} | title: ${JSON.stringify(clip(title, 200))} | tab: ${t.tabId} | epoch: ${epoch} | snapshot: ${snapshotId} | mode: ${interactive ? 'interactive' : 'full'}${comparable ? ' delta' : ''}${region ? ` | region: ${region.ref}` : ''}`,
-    ...notes,
+    `[page] url: ${clip(defang(url), Math.min(2_000, Math.max(200, maxChars - 600)))} | title: ${JSON.stringify(clip(title, 200))} | tab: ${t.tabId} | epoch: ${epoch} | snapshot: ${snapshotId} | mode: ${interactive ? 'interactive' : 'full'}${comparable ? ' delta' : ''}${region ? ` | region: ${region.ref}` : ''}`,
+    ...notes.map((n) => clip(n, 500)),
   ];
   let body = lines.length ? lines : ['(no accessible content)'];
   if (comparable) {

@@ -379,6 +379,8 @@ interface Run {
   steered: string[];
   /** Checkpoint + detach after a settled turn; the next turn waits for it. */
   idle: Promise<void>;
+  /** `/compact` in flight: a new turn waits for it, and a second compact is refused. */
+  compaction?: Promise<void>;
   /** Pending page-tool rediscovery after a document change or a re-attach. */
   rediscover?: ReturnType<typeof setTimeout>;
 }
@@ -536,15 +538,13 @@ export class SessionController {
 
   onTabRemoved(tabId: number, windowClosing: boolean): void {
     this.record({ kind: 'tab_removed', tabId, windowClosing, at: Date.now() });
-    this.later(() => {
+    this.later(async () => {
       for (const s of this.sessions.values()) {
         if (s.helperTabs?.some((x) => x.tabId === tabId)) this.dropHelper(s, tabId);
         if (s.ownerTabId !== tabId || s.browserSessionId !== this.bsid) continue;
         // Its helper tabs stay open, but belong to no task now: the toolbar on one opens that tab's own sidebar (§3.7).
-        if (s.helperTabs?.length) {
-          s.helperTabs = [];
-          this.changed(s);
-        }
+        // Hand them back to the user (out of the task's group, discardable) as close_tab does.
+        if (await this.releaseHelpers(s)) this.changed(s);
         // Closing the task tab stops its task, even in the background (spec §3.4, A06); other tabs: nothing (A07).
         if (isActive(s.status)) this.stop(s, windowClosing ? 'Stopped: the window was closed.' : 'Stopped: the task tab was closed.');
         else this.dropRun(s);
@@ -556,7 +556,9 @@ export class SessionController {
     this.record({ kind: 'tab_activated', tabId, windowId, at: Date.now() });
     // Looking at a helper tab is watching, not taking it: the agent keeps working there, but never closes it (spec §3.7).
     this.later(() => {
-      for (const s of this.sessions.values()) if (s.helperTabs?.some((x) => x.tabId === tabId && !x.seen)) this.markSeen(s, tabId);
+      for (const s of this.sessions.values()) {
+        if (s.browserSessionId === this.bsid && s.helperTabs?.some((x) => x.tabId === tabId && !x.seen)) this.markSeen(s, tabId);
+      }
     });
   }
 
@@ -567,6 +569,8 @@ export class SessionController {
    */
   private helperMoved(tabId: number): void {
     for (const s of this.sessions.values()) {
+      // An earlier browser lifetime's tab ids may name the user's tabs now (spec §3.7).
+      if (s.browserSessionId !== this.bsid) continue;
       if (!s.helperTabs?.some((x) => x.tabId === tabId && x.seen)) continue;
       const target = this.runs.get(s.sessionId)?.target;
       if (!(target?.attached && target.tabId === tabId)) void this.handOver(s, tabId);
@@ -1016,7 +1020,19 @@ export class SessionController {
     const c = run?.conversation;
     if (!run || !c?.compact) throw new Error('There is no conversation to compact. Start a task or Resume first.');
     if (isActive(s.status)) throw new Error('The task is running; compaction happens between steps.');
-    const result = await c.compact();
+    if (run.compaction) throw new Error('The conversation is already being compacted.');
+    // After an idle checkpoint/detach: the summary call must not overlap the previous turn's cleanup.
+    await run.idle;
+    if (this.stale(s, run) || run.conversation !== c) throw new Error('The conversation changed; try again.');
+    if (isActive(s.status)) throw new Error('The task is running; compaction happens between steps.');
+    const pending = c.compact();
+    run.compaction = pending.then(() => {}, () => {});
+    let result: { summarized: boolean; replaced: number };
+    try {
+      result = await pending;
+    } finally {
+      run.compaction = undefined;
+    }
     this.note(s, run.runId, {
       kind: 'status',
       text: result.summarized
@@ -1058,6 +1074,8 @@ export class SessionController {
     this.dropRun(s);
     this.sessions.delete(s.sessionId);
     for (const [id, e] of this.pendingActivity) if (e.sessionId === s.sessionId) this.pendingActivity.delete(id);
+    // A deleted task's helper tabs stay open for the user, out of the agent's group and discardable again.
+    await this.releaseHelpers(s);
     // A settled turn may still be marking its datasets complete; clearing first would let it write one back.
     await run?.datasetChain;
     await store.clearSessionData(s.sessionId);
@@ -1067,8 +1085,8 @@ export class SessionController {
    * Sessions no open tab's sidebar shows: from an earlier browser lifetime, of a closed tab, or replaced by New session
    * (spec §4 "restore history"). Tab ids are not durable across restarts, so these are listed, never rebound (§8.1).
    */
-  private async unreachable(): Promise<SessionRecord[]> {
-    const open = new Set((await browser.tabs.query({}).catch(() => [])).map((t) => t.id));
+  private async unreachable(openTabs?: ReadonlySet<number | undefined>): Promise<SessionRecord[]> {
+    const open = openTabs ?? new Set((await browser.tabs.query({}).catch(() => [])).map((t) => t.id));
     return [...this.sessions.values()].filter(
       (s) => !isActive(s.status) && !(s.browserSessionId === this.bsid && open.has(s.ownerTabId) && this.current(s.ownerTabId) === s),
     );
@@ -1346,6 +1364,7 @@ export class SessionController {
   private async continueRun(s: SessionRecord, run: Run, text: string, files: readonly Attachment[]): Promise<void> {
     try {
       await run.idle;
+      await run.compaction;
       if (this.stale(s, run)) return;
       // In the tab queue: a helper tab closing as the turn starts must not attach the main tab a second time.
       const how = await this.inTabChain(run, async () => (run.target?.attached ? 'kept' : (await this.attach(s, run)) ? 'new' : null));
@@ -1536,8 +1555,11 @@ export class SessionController {
     const f = run.finished!;
     this.clearAttention(s, run); // the turn ended while paused: nothing awaits the answer any more (A04)
     if (!this.move(s, 'complete')) return this.finalize(s, run);
-    await this.closeDatasets(run);
+    // The run is over: a follow-up arriving during the dataset close must start fresh, not reuse this run.
     run.dead = true;
+    await this.closeDatasets(run);
+    // A follow-up may have claimed the session meanwhile; its new run owns the status and result now.
+    if (this.sessions.get(s.sessionId) !== s || s.currentRunId !== run.runId || s.status !== 'completed') return this.finalize(s, run);
     const prefix = f.status === 'success' ? '' : f.status === 'partial' ? 'Partly done: ' : 'Not completed: ';
     s.result = { text: prefix + f.summary, evidence: f.evidence };
     this.endGrants(s, 'task_end'); // grants end with the task (spec §10.1)
@@ -1811,6 +1833,8 @@ export class SessionController {
         Object.assign(e, Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)), { at: Date.now() });
         e.summary = clip(e.summary, 500);
         this.activity({ ...e });
+        // Terminal rows are never patched again; drop them so screenshots (bounded per row) do not pile up in memory.
+        if (e.status !== 'running') run.tools.delete(id);
       },
       requestAttention: (req) => this.raise(s, run, req),
       grants: () => s.grants.slice(),
@@ -1858,6 +1882,21 @@ export class SessionController {
     // No index: appended to the window, never inside a group of the user's, which may be shared with other people.
     const tab = await browser.tabs.create({ windowId: s.ownerWindowId, url: 'about:blank', active: false });
     const tabId = tab.id!;
+    // Re-check after the await (another caller may have opened one meanwhile), and leave nothing behind if the
+    // session was deleted in the gap.
+    if ((s.helperTabs?.length ?? 0) >= LIMITS.helperTabs) {
+      await browser.tabs.remove(tabId).catch((e) => diag('tabs.remove_failed', { error: errName(e) }));
+      return {
+        status: 'rejected',
+        summary: `This task already has ${LIMITS.helperTabs} helper tabs open; nothing was opened.`,
+        hint: 'close_tab one you are done with, or switch_tab to one that is open.',
+        data: { tabs: await this.taskTabs(s, run) },
+      };
+    }
+    if (this.sessions.get(s.sessionId) !== s) {
+      await browser.tabs.remove(tabId).catch((e) => diag('tabs.remove_failed', { error: errName(e) }));
+      return { status: 'cancelled', summary: 'The task is no longer running; no tab was opened.' };
+    }
     s.helperTabs = [...(s.helperTabs ?? []), { tabId }]; // read again: the user may have looked at one meanwhile
     this.changed(s);
     // Memory Saver must not unload it while the task may come back to it.
@@ -1934,10 +1973,32 @@ export class SessionController {
    * user's, which may be shared), and unloadable by Memory Saver again (spec §3.7).
    */
   private async handOver(s: SessionRecord, tabId: number, tab?: Browser.tabs.Tab): Promise<void> {
+    const group = s.helperGroupId;
     this.dropHelper(s, tabId);
-    const fail = (e: unknown) => diag('tabs.release_failed', { error: errName(e) });
     const t = tab ?? (await browser.tabs.get(tabId).catch(() => undefined));
-    if (t?.groupId !== undefined && t.groupId === s.helperGroupId) await browser.tabs.ungroup(tabId).catch(fail);
+    if (t) await this.releaseHelperTab(tabId, t, group);
+  }
+
+  /** Hands every helper tab back to the user; true when there were any. Tab ids of an earlier browser lifetime are never touched. */
+  private async releaseHelpers(s: SessionRecord): Promise<boolean> {
+    if (!s.helperTabs?.length) return false;
+    const helpers = s.helperTabs;
+    const group = s.helperGroupId;
+    s.helperTabs = [];
+    s.helperGroupId = undefined;
+    if (s.browserSessionId === this.bsid) {
+      for (const { tabId } of helpers) {
+        const t = await browser.tabs.get(tabId).catch(() => undefined);
+        if (t) await this.releaseHelperTab(tabId, t, group);
+      }
+    }
+    return true;
+  }
+
+  /** One helper tab: out of the task's own group (never the user's) and unloadable by Memory Saver again. */
+  private async releaseHelperTab(tabId: number, t: Browser.tabs.Tab, group: number | undefined): Promise<void> {
+    const fail = (e: unknown) => diag('tabs.release_failed', { error: errName(e) });
+    if (t.groupId !== undefined && group !== undefined && t.groupId === group) await browser.tabs.ungroup(tabId).catch(fail);
     await browser.tabs.update(tabId, { autoDiscardable: true }).catch(fail);
   }
 
@@ -2217,7 +2278,16 @@ export class SessionController {
     const merged = full ? { rows: d.rows, duplicates: 0 } : mergeRows(d.rows, rows, meta.dedupeKey ?? d.dedupeKey);
     const capped = merged.rows.length > LIMITS.datasetRowsMax;
     d.rows = capped ? merged.rows.slice(0, LIMITS.datasetRowsMax) : merged.rows;
-    d.fields = inferFields(d.rows);
+    // Fields are a union in first-seen order: scan only the rows this batch added, not the whole dataset again.
+    if (d.rows.length > before) {
+      const known = new Set(d.fields);
+      for (const f of inferFields(d.rows.slice(before))) {
+        if (known.has(f)) continue;
+        if (d.fields.length >= FIELDS_MAX) break;
+        known.add(f);
+        d.fields.push(f);
+      }
+    }
     d.truncated = d.truncated || meta.truncated || capped || full;
     d.dedupeKey ??= meta.dedupeKey;
     if (!full) d.sources.push({ url: clip(meta.url, 2_048), frameId: meta.frameId, at: now, codeHash: meta.codeHash, rows: rows.length });
@@ -2560,7 +2630,9 @@ export class SessionController {
     for (const e of entries) {
       const s = this.sessions.get(e.sessionId);
       if (!s || this.current(s.ownerTabId) !== s) continue;
-      byTab.set(s.ownerTabId, [...(byTab.get(s.ownerTabId) ?? []), e]);
+      const list = byTab.get(s.ownerTabId);
+      if (list) list.push(e);
+      else byTab.set(s.ownerTabId, [e]);
     }
     for (const [tabId, list] of byTab) for (const p of this.ports.get(tabId) ?? []) this.post(p, { type: 'activity', entries: list });
     await store.appendActivity(entries).catch((e) => diag('store.activity_failed', { error: errName(e) }));
@@ -2573,29 +2645,30 @@ export class SessionController {
 
   private async flushState(): Promise<void> {
     this.stateTimer = undefined;
-    for (const [tabId, set] of [...this.ports]) {
-      const state = await this.buildState(tabId).catch((e) => {
-        diag('panel.state_failed', { error: errName(e) });
-        return null;
-      });
-      if (state) for (const p of set) this.post(p, { type: 'state', state });
-    }
+    const tabs = [...this.ports];
+    if (!tabs.length) return;
+    // One tab listing for every panel in this pass, and panels build in parallel.
+    const openTabs = new Set((await browser.tabs.query({}).catch(() => [])).map((t) => t.id));
+    await Promise.all(
+      tabs.map(async ([tabId, set]) => {
+        const state = await this.buildState(tabId, openTabs).catch((e) => {
+          diag('panel.state_failed', { error: errName(e) });
+          return null;
+        });
+        if (state) for (const p of set) this.post(p, { type: 'state', state });
+      }),
+    );
   }
 
-  private async buildState(tabId: number): Promise<PanelState> {
+  private async buildState(tabId: number, openTabs?: ReadonlySet<number | undefined>): Promise<PanelState> {
     await this.flushActivity();
     const s = this.current(tabId);
     const [credentialList, p, activity, datasets, unreachable] = await Promise.all([
-      Promise.all(
-        PROVIDER_IDS.map(
-          async (id) =>
-            [id, { state: await keyVault(id).state(), remembered: await keyVault(id).remembered(), passkey: await keyVault(id).passkey() }] as const,
-        ),
-      ),
+      Promise.all(PROVIDER_IDS.map(async (id) => [id, await keyVault(id).info()] as const)),
       prefs.get(),
       s ? store.activity(s.sessionId, LIMITS.activityInState) : [],
       s ? store.datasetsFor(s.sessionId) : [],
-      this.unreachable(),
+      this.unreachable(openTabs),
     ]);
     const earlier = unreachable
       .filter((e) => e.task !== null)
@@ -2605,9 +2678,14 @@ export class SessionController {
     const other = this.activeSession();
     const known = [...CURATED_MODELS, ...this.openRouter, ...this.goModels];
     const custom = s?.modelId && !known.some((m) => m.id === s.modelId) ? [this.model(s.modelId)] : [];
+    // The sidebar only shows page tool names: ship no schemas (up to 8 KB each) on every state push.
+    const panelSession = s && {
+      ...s,
+      pageTools: s.pageTools.map((t) => ({ ...t, description: '', inputSchema: undefined })),
+    };
     return {
       tabId,
-      session: s, // never holds the key (spec §13.1)
+      session: panelSession, // never holds the key (spec §13.1)
       activity,
       datasets,
       earlier,

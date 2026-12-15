@@ -1,7 +1,7 @@
 // Model-provider key setup, passkey unlock, Lock and Forget, one key per provider (spec §13, §13.1). The sidebar never
 // shows or keeps a key: it sends it once and clears the field; afterwards it sees only not_set / locked / set.
 
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { PROVIDERS } from '../../lib/agent/models';
 import type { PasskeyInput, ProviderCredential, ProviderId } from '../../lib/shared/types';
 import { useCommand, type Send } from './client';
@@ -22,7 +22,21 @@ interface PrfOutput {
 }
 const firstPrf = (c: PublicKeyCredential | null) => (c?.getClientExtensionResults() as PrfOutput | undefined)?.prf?.results?.first ?? null;
 
-/** null when the user cancelled or the authenticator has no PRF: the key is then not remembered at all. */
+/** The PRF output for one credential assertion: some authenticators only return it on get(), not on create(). */
+async function assertionPrf(credentialId: BufferSource): Promise<ArrayBuffer | null> {
+  const a = (await navigator.credentials.get({
+    publicKey: {
+      challenge: crypto.getRandomValues(new Uint8Array(32)),
+      allowCredentials: [{ type: 'public-key', id: credentialId }],
+      userVerification: 'preferred',
+      timeout: 60_000,
+      extensions: { prf: { eval: { first: PRF_SALT } } },
+    },
+  })) as PublicKeyCredential | null;
+  return firstPrf(a);
+}
+
+/** null when the user cancelled or no PRF output can be obtained: the key is then not remembered at all. */
 export async function createPasskey(label: string): Promise<PasskeyInput | null> {
   if (!passkeySupported()) return null;
   try {
@@ -41,8 +55,10 @@ export async function createPasskey(label: string): Promise<PasskeyInput | null>
         extensions: { prf: { eval: { first: PRF_SALT } } },
       },
     })) as PublicKeyCredential | null;
-    const prf = firstPrf(cred);
-    return cred && prf ? { credentialId: b64(cred.rawId), prf: b64(prf) } : null;
+    if (!cred) return null;
+    // The credential exists already, so an authenticator that only evaluates PRF on assertion still gets one chance.
+    const prf = firstPrf(cred) ?? (await assertionPrf(cred.rawId).catch(() => null));
+    return prf ? { credentialId: b64(cred.rawId), prf: b64(prf) } : null;
   } catch {
     return null; // NotAllowedError (cancelled), InvalidStateError, no authenticator
   }
@@ -51,16 +67,7 @@ export async function createPasskey(label: string): Promise<PasskeyInput | null>
 /** The PRF output for an enrolled credential, or null when the user cancelled or the authenticator refused. */
 export async function passkeyPrf(credentialId: string): Promise<string | null> {
   try {
-    const a = (await navigator.credentials.get({
-      publicKey: {
-        challenge: crypto.getRandomValues(new Uint8Array(32)),
-        allowCredentials: [{ type: 'public-key', id: unb64(credentialId) }],
-        userVerification: 'preferred',
-        timeout: 60_000,
-        extensions: { prf: { eval: { first: PRF_SALT } } },
-      },
-    })) as PublicKeyCredential | null;
-    const prf = firstPrf(a);
+    const prf = await assertionPrf(unb64(credentialId));
     return prf ? b64(prf) : null;
   } catch {
     return null;
@@ -101,22 +108,35 @@ export function KeySetup({ provider, send }: { provider: ProviderId; send: Send 
   const [key, setKey] = useState('');
   const [remember, setRemember] = useState(false);
   const [passkeyError, setPasskeyError] = useState<string | null>(null);
-  const { run, busy, error } = useCommand(send);
+  const saving = useRef(false);
+  const { run, busy, error, setError } = useCommand(send);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (busy || !key.trim()) return;
-    // Made now, because creating the credential needs the click that submits this form.
-    const passkey = remember ? await createPasskey(`${p.label} key`) : undefined;
-    if (remember && !passkey) {
-      // Say so rather than quietly saving a key the user expected to survive a restart.
-      setPasskeyError('Your device didn’t create a passkey, so the key wasn’t saved. Untick “Remember” to keep it only for this session.');
+    const k = key.trim();
+    if (busy || saving.current || !k) return;
+    // Refuse a key the worker would refuse before enrolling a passkey for it (and a second submit while the OS sheet
+    // is open would otherwise register a second credential for the same label).
+    if (!/^[\x21-\x7e]+$/.test(k) || k.length > 4096) {
+      setError('Enter a valid API key.');
       return;
     }
-    setPasskeyError(null);
-    // The key never stays in the sidebar after submit (spec §13.1).
-    setKey('');
-    void run({ type: 'credential_set' as const, provider, key, ...(passkey && { passkey }) });
+    saving.current = true;
+    try {
+      // Made now, because creating the credential needs the click that submits this form.
+      const passkey = remember ? await createPasskey(`${p.label} key`) : undefined;
+      if (remember && !passkey) {
+        // Say so rather than quietly saving a key the user expected to survive a restart.
+        setPasskeyError('This passkey couldn’t unlock a key on this device, so the key wasn’t saved. Untick “Remember” to keep it only for this session.');
+        return;
+      }
+      setPasskeyError(null);
+      // The key never stays in the sidebar after submit (spec §13.1).
+      setKey('');
+      await run({ type: 'credential_set' as const, provider, key: k, ...(passkey && { passkey }) });
+    } finally {
+      saving.current = false;
+    }
   };
 
   return (
@@ -170,16 +190,22 @@ export function Unlock({ provider, credential, send }: { provider: ProviderId; c
   const [failed, setFailed] = useState(false);
   const { run, busy, error } = useCommand(send);
   const forget = useCommand(send);
+  const unlocking = useRef(false);
   const usable = !!credential.passkey && passkeySupported();
 
   const unlock = async () => {
-    if (busy || !credential.passkey) return;
-    setFailed(false);
-    const prf = await passkeyPrf(credential.passkey);
-    if (!prf) return setFailed(true); // cancelled, or an authenticator that has no PRF
-    const r = await run({ type: 'credential_unlock', provider, prf });
-    const d = r.ok ? (r.data as { unlocked?: unknown } | undefined) : undefined;
-    if (d?.unlocked === false) setFailed(true);
+    if (busy || unlocking.current || !credential.passkey) return;
+    unlocking.current = true;
+    try {
+      setFailed(false);
+      const prf = await passkeyPrf(credential.passkey);
+      if (!prf) return setFailed(true); // cancelled, or an authenticator that has no PRF
+      const r = await run({ type: 'credential_unlock', provider, prf });
+      const d = r.ok ? (r.data as { unlocked?: unknown } | undefined) : undefined;
+      if (d?.unlocked === false) setFailed(true);
+    } finally {
+      unlocking.current = false;
+    }
   };
 
   return (

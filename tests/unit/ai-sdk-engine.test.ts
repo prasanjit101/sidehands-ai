@@ -1,7 +1,8 @@
 // Runs the AI SDK engine and the real provider packages against scripted providers (no network): the AI Gateway's
 // stream protocol, OpenAI chat completions (OpenRouter, OpenCode Go) and Anthropic messages (OpenCode Go).
+import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { aiSdkEngine } from '../../lib/engine/ai-sdk';
+import { aiSdkEngine, providerStatus } from '../../lib/engine/ai-sdk';
 import { createGatewayFetch } from '../../lib/engine/gateway-fetch';
 import type { CreateConversationConfig, EngineConversation, EngineDiagnostic, EngineEvent, EngineTurn, HostToolSpec, ModelRoute } from '../../lib/engine/types';
 import type { ToolOutcome } from '../../lib/shared/types';
@@ -333,6 +334,27 @@ describe('aiSdkEngine on the AI Gateway', () => {
     expect(requests.length).toBeLessThanOrEqual(6);
   });
 
+  it('a string error body with a quota message is a 402 credit failure, not a retried 429', async () => {
+    const requests = provider([{ status: 429, body: { error: 'You exceeded your current quota' } }]);
+    const { conversation } = await converse([], { providerLabel: 'OpenRouter' });
+    const turn = conversation.startTurn('Go', new AbortController().signal);
+    await drain(turn);
+    await expect(turn.result).rejects.toMatchObject({ status: 402 });
+    expect(requests).toHaveLength(1);
+  });
+
+  it('maps the curated providers context-overflow prose and codes to 413', () => {
+    expect(providerStatus(400, { message: 'The input token count (200000) exceeds the maximum number of tokens allowed (128000)' })).toBe(413);
+    expect(providerStatus(400, { message: 'input length and `max_tokens` exceed context limit: 197372 + 8192 > 200000' })).toBe(413);
+    expect(providerStatus(400, { code: 'context_length_exceeded', message: 'request too big' })).toBe(413);
+    expect(providerStatus(400, { message: 'model not found' })).toBe(400);
+  });
+
+  it('the reported engine version matches the pinned ai package', () => {
+    const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { dependencies: Record<string, string> };
+    expect(aiSdkEngine.version).toBe(pkg.dependencies.ai);
+  });
+
   it('an over-long prompt compacts older observations, retries once, and succeeds', async () => {
     const steps: Step[] = Array.from({ length: 8 }, (_, n) => callTool(`c${n}`, 'inspect_page', {}));
     const tooLong = { status: 400, body: { error: { message: 'prompt is too long: 300000 tokens > 200000 maximum' } } };
@@ -488,6 +510,23 @@ describe('aiSdkEngine on the AI Gateway', () => {
     const sent = requests.at(-1)!.raw;
     expect(sent).toContain('TASK-SUMMARY-MARKER');
     expect(sent).not.toContain('The page says 42.');
+  });
+
+  it('compact() refuses overlapping turns and compactions, and checkpoints wait for it', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const requests = provider([done('First.'), async () => (await gate, done('SUMMARY-MARKER')), done('After.')]);
+    const { conversation } = await converse([]);
+    await drain(conversation.startTurn('Hi', new AbortController().signal));
+    const summarizing = conversation.compact!();
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    expect(() => conversation.startTurn('Too soon', new AbortController().signal)).toThrow(/being compacted/);
+    await expect(conversation.compact!()).rejects.toThrow(/already being compacted/);
+    await expect(conversation.checkpoint!()).rejects.toThrow(/between turns/);
+    release();
+    expect(await summarizing).toEqual({ summarized: true, replaced: 2 });
+    await drain(conversation.startTurn('After', new AbortController().signal));
+    expect(requests.at(-1)!.raw).toContain('SUMMARY-MARKER');
   });
 
   it('compact() summarizes nothing before the first turn, and keeps the history when the model returns no summary', async () => {

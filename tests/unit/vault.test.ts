@@ -54,6 +54,17 @@ describe('the key itself', () => {
     expect(await mod.vault.getKey()).toBe(KEY);
   });
 
+  test('a malformed passkey enrollment fails at save time, before anything is stored', async () => {
+    for (const bad of [
+      { credentialId: ENROLL.credentialId, prf: btoa('short') },
+      { credentialId: '!!not-base64!!', prf: ENROLL.prf },
+    ]) {
+      await expect(mod.vault.setKey(KEY, bad)).rejects.toThrow(/passkey could not be used/);
+    }
+    expect(await mod.vault.state()).toBe('not_set');
+    expect(await mod.vault.getKey()).toBeNull();
+  });
+
   test('each provider has its own key and passkey; only the remembered one survives a restart', async () => {
     await mod.vault.setKey(KEY);
     await mod.keyVault('openrouter').setKey(OR_KEY, ENROLL);

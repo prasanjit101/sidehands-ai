@@ -78,7 +78,7 @@ export function isValidModelId(id: string): boolean {
  * label of that last one is the provider's own ID: ours is a namespace (`opencode-go:kimi-k3`), not a name.
  */
 export function modelOption(id: string, known: ModelOption[] = []): ModelOption {
-  const found = [...CURATED_MODELS, ...known].find((m) => m.id === id);
+  const found = CURATED_MODELS.find((m) => m.id === id) ?? known.find((m) => m.id === id);
   return found ? { ...found } : { id, label: providerModelId(id), image: false, tested: false, provider: providerOf(id) };
 }
 
@@ -108,12 +108,17 @@ export function openRouterModels(response: unknown): ModelOption[] {
   const data = (response as { data?: unknown } | null)?.data;
   if (!Array.isArray(data)) return [];
   const out: ModelOption[] = [];
+  const seen = new Set<string>();
   for (const m of data as OpenRouterModel[]) {
     if (typeof m?.id !== 'string') continue;
     const id = `openrouter:${m.id}`;
     const a = m.architecture;
     if (!isValidModelId(id) || !has(a?.input_modalities, 'image') || !has(a?.input_modalities, 'text') || !has(a?.output_modalities, 'text')) continue;
     if (!has(m.supported_parameters, 'tools')) continue;
+    // IDs are case-insensitive in practice: a repeated entry must not show twice (React keys, duplicate rows).
+    const key = id.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
     const name = typeof m.name === 'string' && m.name.trim() ? m.name.trim().slice(0, 100) : m.id;
     out.push({ id, label: name, image: true, tested: false, provider: 'openrouter', contextWindow: positive(m.context_length), maxOutput: Math.min(positive(m.top_provider?.max_completion_tokens) ?? OPENROUTER_MAX_OUTPUT, OPENROUTER_MAX_OUTPUT) });
   }

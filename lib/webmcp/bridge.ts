@@ -61,10 +61,13 @@ const PICK_API = `
     : has(nmc, 'getTools', 'executeTool') ? 'navigator.modelContext'
     : has(tmc, 'listTools', 'executeTool') ? 'navigator.modelContextTesting' : '';
   const api = shape === 'document.modelContext' ? dmc : shape === 'navigator.modelContext' ? nmc : tmc;
-  // getTools() also returns same-origin descendants' tools; keep this document's (they carry its window).
-  const ownTools = async () => shape === 'navigator.modelContextTesting'
-    ? Array.from(await api.listTools())
-    : Array.from(await api.getTools()).filter((t) => t.window === undefined || t.window === window);
+  // getTools() also returns same-origin descendants' tools; keep this document's (they carry its window). A build
+  // without the window field lists descendants from the top frame already, so only the top frame returns them.
+  const ownTools = async () => {
+    if (shape === 'navigator.modelContextTesting') return Array.from(await api.listTools());
+    const all = Array.from(await api.getTools());
+    return all.some((t) => t.window !== undefined) ? all.filter((t) => t.window === window) : window === window.top ? all : [];
+  };
 `;
 
 const DETECT_FN = `function () {${PICK_API} return shape; }`;
@@ -111,16 +114,17 @@ const CALL_FN = `async function (name, argsJson, callId, maxChars) {${PICK_API}
       try {
         result = await api.executeTool(tool, JSON.parse(argsJson), { signal: ac.signal });
       } catch (e) {
-        // Builds before the object form rejected parsed input; the input was refused, so nothing ran.
-        if (!String(e && e.message).startsWith('Failed to parse input')) throw e;
+        // Builds before the object form rejected parsed input with a TypeError, so the tool did not run. A tool
+        // that ran and then threw its own "Failed to parse input…" error must never be dispatched a second time.
+        if (!(e instanceof TypeError) || !/^Failed to parse input\b/.test(String(e.message))) throw e;
         result = await api.executeTool(tool, argsJson, { signal: ac.signal });
       }
     }
-    if (result === null || result === undefined) return { ok: true, text: null, length: 0, json: false };
+    if (result === null || result === undefined) return { ok: true, text: null, length: 0 };
     let text;
     try { text = typeof result === 'string' ? result : JSON.stringify(result); } catch (e) { text = undefined; }
     if (typeof text !== 'string') text = String(result);
-    return { ok: true, text: text.length > maxChars ? text.slice(0, maxChars) : text, length: text.length, json: typeof result !== 'string' };
+    return { ok: true, text: text.length > maxChars ? text.slice(0, maxChars) : text, length: text.length };
   } catch (e) {
     return { ok: false, name: String((e && e.name) || 'Error').slice(0, 64), message: String((e && e.message) || e).slice(0, 2048) };
   } finally {
@@ -146,7 +150,7 @@ interface Inventory {
   skipped: number;
 }
 type CallResult =
-  | { ok: true; text: string | null; length: number; json: boolean }
+  | { ok: true; text: string | null; length: number }
   | { ok: false; name: string; message: string };
 
 // ---------------------------------------------------------------------------------------------
@@ -211,8 +215,14 @@ async function inWorld<T>(t: CdpTarget, frameId: string, fn: string, args: unkno
 // ---------------------------------------------------------------------------------------------
 // Detection and listing
 
+/** Detection is a document-level fact: cache the answer per target and epoch (inspect_page asks on every call). */
+const detections = new WeakMap<CdpTarget, { epoch: number; detection: WebMcpDetection }>();
+
 /** Whether the assigned document exposes a usable consumer API (spec §9.6.1). Never throws. */
 export async function detectWebMcp(t: CdpTarget): Promise<WebMcpDetection> {
+  const cached = detections.get(t);
+  if (cached?.epoch === t.documentEpoch) return cached.detection;
+  const epoch = t.documentEpoch;
   let det: WebMcpDetection;
   try {
     const [main] = await sameOriginFrames(t);
@@ -223,7 +233,9 @@ export async function detectWebMcp(t: CdpTarget): Promise<WebMcpDetection> {
           available: false,
           reason: 'No WebMCP API on this page (needs a secure page and WebMCP enabled at chrome://flags/#enable-webmcp-testing, or edge://flags/#enable-webmcp-testing in Edge).',
         };
+    if (t.documentEpoch === epoch) detections.set(t, { epoch, detection: det });
   } catch (e) {
+    // Not cached: a transient timeout should not hide the API for the rest of the document.
     det = { available: false, reason: `WebMCP detection failed: ${errorText(e)}` };
   }
   diag('webmcp.detect', { available: det.available, apiShape: det.apiShape, chrome: chromeMajor() });

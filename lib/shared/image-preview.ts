@@ -14,18 +14,38 @@ export async function imagePreview(
 ): Promise<string | undefined> {
   try {
     const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
-    const bitmap = await createImageBitmap(new Blob([bytes], { type: mimeType }));
-    const scale = Math.min(1, opts.maxPx / Math.max(bitmap.width, bitmap.height));
-    const canvas = new OffscreenCanvas(Math.max(1, Math.round(bitmap.width * scale)), Math.max(1, Math.round(bitmap.height * scale)));
-    canvas.getContext('2d')?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    bitmap.close();
-    const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality: opts.quality });
+    const bitmap = await boundedBitmap(new Blob([bytes], { type: mimeType }), opts.maxPx);
+    let blob: Blob;
+    try {
+      const scale = Math.min(1, opts.maxPx / Math.max(bitmap.width, bitmap.height));
+      const canvas = new OffscreenCanvas(
+        Math.max(1, Math.round(bitmap.width * scale)),
+        Math.max(1, Math.round(bitmap.height * scale)),
+      );
+      canvas.getContext('2d')?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      blob = await canvas.convertToBlob({ type: 'image/jpeg', quality: opts.quality });
+    } finally {
+      bitmap.close();
+    }
     const url = `data:image/jpeg;base64,${base64(new Uint8Array(await blob.arrayBuffer()))}`;
     return url.length <= opts.maxChars ? url : undefined;
   } catch {
     // No canvas, no decoder, or an image the decoder refuses: the card shows its kind instead of the picture.
     return undefined;
   }
+}
+
+/** Decode at the target size, not full resolution: a compressed bomb can otherwise decode to hundreds of MB. One edge
+ *  is resized first, then the other if that pass was still too tall; createImageBitmap preserves the aspect ratio. */
+async function boundedBitmap(blob: Blob, maxPx: number): Promise<ImageBitmap> {
+  const first = await createImageBitmap(blob, { resizeWidth: maxPx, resizeQuality: 'high' });
+  if (first.width <= maxPx && first.height <= maxPx) return first;
+  first.close();
+  const second = await createImageBitmap(blob, { resizeHeight: maxPx, resizeQuality: 'high' });
+  if (second.width <= maxPx && second.height <= maxPx) return second;
+  second.close();
+  // Only reachable if a browser ignored the resize hint: draw one bounded square rather than keep a huge bitmap.
+  return createImageBitmap(blob, { resizeWidth: maxPx, resizeHeight: maxPx, resizeQuality: 'high' });
 }
 
 /** Canonical base64, built in chunks: spreading megabytes into `fromCharCode` overflows the stack. */

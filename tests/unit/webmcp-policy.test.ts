@@ -198,6 +198,12 @@ describe('riskSignals and grantForbidden', () => {
     expect(riskSignals({ name: 'x', description: 'Check out the basket', inputSchema: {} })).toEqual(['description: checkout']);
   });
 
+  it('flags a send-class verb leading a description (regression: a send tool ran with no approval card)', () => {
+    const tool = { name: 'contact_seller', description: 'Email the seller your question.', inputSchema: {} };
+    expect(riskSignals(tool)).toContain('description: email');
+    expect(grantForbidden(riskSignals(tool), tool)).toBe(true);
+  });
+
   it('only allows grants for non-forbidden classes (book/reserve are approvable but grantable)', () => {
     const tool = { name: 'book_table', description: 'Reserve a table.', inputSchema: {} };
     const signals = riskSignals(tool);
@@ -234,6 +240,22 @@ describe('validateArgs', () => {
     expect(bad.ok).toBe(false);
     if (!bad.ok) expect(bad.error).toMatch(/flightId|passengers|extra/);
     expect(validateArgs(schema, {}).ok).toBe(false);
+  });
+
+  it('does not echo page schema strings or the extension base URI in validation errors', () => {
+    const enumSchema = { type: 'object', properties: { x: { enum: ['PAGE-ENUM-MARKER'] } }, required: ['x'] };
+    const mismatch = validateArgs(enumSchema, { x: 'other' });
+    expect(mismatch.ok).toBe(false);
+    if (!mismatch.ok) {
+      expect(mismatch.error).toMatch(/x/);
+      expect(mismatch.error).not.toContain('PAGE-ENUM-MARKER');
+    }
+    const badRef = validateArgs({ type: 'object', properties: { a: { $ref: '#/properties/missing' } } }, { a: 1 });
+    expect(badRef.ok).toBe(false);
+    if (!badRef.ok) {
+      expect(badRef.error).not.toContain('chrome-extension://');
+      expect(badRef.error).not.toContain('Absolute URI');
+    }
   });
 
   it('requires a plain JSON object for arguments', () => {
@@ -599,6 +621,17 @@ describe('bridge', () => {
     expect(r.outcome.data).toMatchObject({ result: { hits: ['scarf'] }, truncated: false });
     expect(r.raw).toEqual({ hits: ['scarf'] });
     expect(main.received).toEqual([{ q: 'scarf' }]);
+  });
+
+  it('does not dispatch twice when a tool that ran throws its own parse-looking error', async () => {
+    const main = frame('main', ORIGIN, [
+      { name: 'parse_it', description: 'Parse a document.', inputSchema: { type: 'object' }, run: () => { throw new Error('Failed to parse input JSON at line 3'); } },
+    ]);
+    const t = fakeTarget([main]);
+    const [tool] = (await listPageTools(t)).tools;
+    const r = await callPageTool(t, tool!, { q: 'x' }, new AbortController().signal);
+    expect(r.outcome.status).toBe('error');
+    expect(main.received).toHaveLength(1);
   });
 
   it('passes a JSON string to the legacy testing API', async () => {

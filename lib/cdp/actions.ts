@@ -332,6 +332,7 @@ const dialogOutcome = (type: string): ToolOutcome => ({
   status: 'needs_attention',
   summary: `A ${type} dialog is open on the page and needs the user's response`,
   hint: 'The run pauses for the user; observe the page again after it is answered.',
+  data: { dialog: type },
 });
 
 function effects(t: CdpTarget, w: PageWatch): string {
@@ -378,39 +379,55 @@ const leaveGuardOutcome = (checked: boolean): ToolOutcome => ({
  */
 export async function dropLeaveGuard(t: CdpTarget): Promise<void> {
   await restoreLeaveGuard(t); // one at a time: the object group holds the last removal only
-  // Recorded first, so the group is released even when this fails half way.
-  removedGuards.set(t, { epoch: t.documentEpoch });
-  // A named group: handler objects come back only in the window handle's object group, and live until it is released.
-  const r = await t.send('Runtime.evaluate', { expression: 'window', returnByValue: false, silent: true, objectGroup: LEAVE_GROUP });
-  const objectId: string | undefined = r?.result?.objectId;
-  if (!objectId) throw new Error('no window handle');
-  const l = await t.send('DOMDebugger.getEventListeners', { objectId });
-  const found = (l?.listeners ?? []).filter((x: { type?: string; handler?: { objectId?: string } }) => x.type === 'beforeunload' && x.handler?.objectId);
-  // Returns the function that puts the guard back (in the same object group).
-  const putBack = await t.send('Runtime.callFunctionOn', {
-    objectId,
-    functionDeclaration: `function () {
-      var win = this, on = null, removed = [];
-      try { on = win.onbeforeunload; win.onbeforeunload = null; } catch (e) {}
-      for (var i = 0; i < arguments.length; i += 2) {
-        if (arguments[i] === on) continue; // the property's own handler: put back as the property
-        win.removeEventListener('beforeunload', arguments[i], arguments[i + 1]);
-        removed.push([arguments[i], arguments[i + 1]]);
-      }
-      return function () {
-        try { if (on && win.onbeforeunload == null) win.onbeforeunload = on; } catch (e) {}
-        removed.forEach(function (x) { win.addEventListener('beforeunload', x[0], x[1]); });
-      };
-    }`,
-    arguments: found.flatMap((x: { useCapture?: boolean; handler: { objectId: string } }) => [{ objectId: x.handler.objectId }, { value: x.useCapture === true }]),
-    returnByValue: false,
-  });
-  removedGuards.set(t, { epoch: t.documentEpoch, putBack: putBack?.result?.objectId });
+  // Recorded before the awaits, so a restore that arrives while the removal is still in flight waits for it.
+  const rec: RemovedGuard = { epoch: t.documentEpoch, drop: Promise.resolve() };
+  removedGuards.set(t, rec);
+  let failure: unknown;
+  rec.drop = (async () => {
+    try {
+      // A named group: handler objects come back only in the window handle's object group, and live until released.
+      const r = await t.send('Runtime.evaluate', { expression: 'window', returnByValue: false, silent: true, objectGroup: LEAVE_GROUP });
+      const objectId: string | undefined = r?.result?.objectId;
+      if (!objectId) throw new Error('no window handle');
+      const l = await t.send('DOMDebugger.getEventListeners', { objectId });
+      const found = (l?.listeners ?? []).filter((x: { type?: string; handler?: { objectId?: string } }) => x.type === 'beforeunload' && x.handler?.objectId);
+      // Returns the function that puts the guard back (in the same object group).
+      const putBack = await t.send('Runtime.callFunctionOn', {
+        objectId,
+        functionDeclaration: `function () {
+          var win = this, on = null, removed = [];
+          try { on = win.onbeforeunload; win.onbeforeunload = null; } catch (e) {}
+          for (var i = 0; i < arguments.length; i += 2) {
+            if (arguments[i] === on) continue; // the property's own handler: put back as the property
+            win.removeEventListener('beforeunload', arguments[i], arguments[i + 1]);
+            removed.push([arguments[i], arguments[i + 1]]);
+          }
+          return function () {
+            try { if (on && win.onbeforeunload == null) win.onbeforeunload = on; } catch (e) {}
+            removed.forEach(function (x) { win.addEventListener('beforeunload', x[0], x[1]); });
+          };
+        }`,
+        arguments: found.flatMap((x: { useCapture?: boolean; handler: { objectId: string } }) => [{ objectId: x.handler.objectId }, { value: x.useCapture === true }]),
+        returnByValue: false,
+      });
+      rec.putBack = putBack?.result?.objectId;
+    } catch (e) {
+      failure = e;
+      if (removedGuards.get(t) === rec) removedGuards.delete(t);
+    }
+  })();
+  await rec.drop;
+  if (failure) throw failure;
 }
 
 const LEAVE_GROUP = 'sidehands-leave';
-/** The guard dropLeaveGuard last removed, per tab: its document and the page function that puts it back. */
-const removedGuards = new WeakMap<CdpTarget, { epoch: number; putBack?: string }>();
+/** The guard dropLeaveGuard last removed, per tab: its document, the page function that puts it back, and the in-flight removal. */
+interface RemovedGuard {
+  epoch: number;
+  putBack?: string;
+  drop: Promise<void>;
+}
+const removedGuards = new WeakMap<CdpTarget, RemovedGuard>();
 
 /**
  * Puts back the guard dropLeaveGuard removed when the tab still shows that document: the step stayed on the page (an
@@ -423,6 +440,8 @@ export async function restoreLeaveGuard(t: CdpTarget): Promise<void> {
   if (!r) return;
   removedGuards.delete(t);
   try {
+    // A timed-out drop may still be finishing the removal: wait for it so the guard is put back, not left off.
+    await r.drop;
     if (r.putBack && t.attached && t.documentEpoch === r.epoch) {
       await t.send('Runtime.callFunctionOn', { objectId: r.putBack, functionDeclaration: 'function () { this(); }', returnByValue: true });
     }
@@ -606,7 +625,9 @@ const HIT_FN = `function (x, y, forClick) {
     nav = submitTo === 'top' || (linkTo === 'top' && (${PAGE_LINK_LEAVES})(a));
   }
   if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ visibilityProperty: true })) return { ok: false, reason: 'it is not visible' };
-  var hit = el.ownerDocument.elementFromPoint(x, y);
+  var root = el.getRootNode && el.getRootNode();
+  var from = root && typeof root.elementFromPoint === 'function' ? root : el.ownerDocument;
+  var hit = from.elementFromPoint(x, y);
   while (hit && hit.shadowRoot) { var inner = hit.shadowRoot.elementFromPoint(x, y); if (!inner || inner === hit) break; hit = inner; }
   if (!hit) return { ok: false, reason: 'nothing is rendered at its position' };
   for (var n = hit; n; n = n.parentNode || n.host) if (n === el) return { ok: true, navigates: nav };
@@ -795,8 +816,9 @@ const VERIFY_FN = `function (value, mode, beforeLen, fireChange) {
     : cur === want;
   if (ok && fireChange && !editable) el.dispatchEvent(new Event('change', { bubbles: true }));
   var invalid = !!((el.validity && !el.validity.valid) || el.getAttribute('aria-invalid') === 'true');
-  return { ok: ok, length: cur.length, shown: (${PAGE_IS_SECRET})(el) ? null : cur.slice(0, 120),
-    invalid: invalid, message: invalid ? String(el.validationMessage || '').slice(0, 120) : '' };
+  var secret = (${PAGE_IS_SECRET})(el);
+  return { ok: ok, length: cur.length, shown: secret ? null : cur.slice(0, 120),
+    invalid: invalid, message: invalid && !secret ? String(el.validationMessage || '').slice(0, 120) : '' };
 }`;
 
 interface FillPrep {
@@ -853,7 +875,9 @@ export function fill(t: TabTarget, refs: RefRegistry, i: { ref: string; value: s
       v = await call<FillVerify>(t, objectId, VERIFY_FN, [i.value, 'replace', 0, false], sid);
     }
     const hidden = prep.secret || v.shown === null;
-    const validity = v.invalid ? `; the field reports invalid${v.message ? `: ${v.message}` : ''}` : '';
+    const validity = v.invalid
+      ? `; the field reports invalid${v.message ? `: ${defang(String(v.message).replace(/\s+/g, ' ').trim())}` : ''}`
+      : '';
     if (v.ok) {
       return { status: 'success', summary: `Filled ${describe(el)}${hidden ? ' (value hidden)' : ''}`, evidence: `value verified via ${via} (${v.length} chars)${validity}` };
     }
@@ -1387,7 +1411,7 @@ async function raceSend<T>(w: PageWatch, p: Promise<T>, deadline: number, signal
   return { why: blockingDialog(w) ? 'dialog' : 'timeout' };
 }
 
-type LoadResult = 'load' | 'dcl' | 'timeout' | 'aborted' | 'dialog';
+type LoadResult = 'load' | 'dcl' | 'samedoc' | 'bfcache' | 'timeout' | 'aborted' | 'dialog';
 
 /** Waits for the main frame's load for `loaderId`; after DOMContentLoaded allows a short grace for load. */
 async function waitLoad(w: PageWatch, loaderId: string, deadline: number, signal: AbortSignal): Promise<LoadResult> {
@@ -1419,10 +1443,18 @@ function navOutcome(t: CdpTarget, w: PageWatch, load: LoadResult, expected: stri
     return { status: 'timeout', summary: `${verb}: the page did not finish loading within ${LIMITS.navigationTimeoutMs / 1000}s`, evidence: `the tab is at ${shown}`, hint: 'inspect_page to see what loaded.' };
   }
   const redirected = expected !== undefined && !sameUrl(final, expected);
+  const how =
+    load === 'load'
+      ? 'load event fired'
+      : load === 'dcl'
+        ? 'DOMContentLoaded fired (subresources still loading)'
+        : load === 'samedoc'
+          ? 'same-document navigation'
+          : 'restored from the back/forward cache';
   return {
     status: 'success',
     summary: redirected ? `${verb}: redirected to ${shown}` : `${verb}: now at ${shown}`,
-    evidence: `${load === 'load' ? 'load event fired' : 'DOMContentLoaded fired (subresources still loading)'}; document epoch ${t.documentEpoch}`,
+    evidence: `${how}; document epoch ${t.documentEpoch}`,
     data: { url: final, requestedUrl: expected, redirected, documentEpoch: t.documentEpoch },
   };
 }
@@ -1447,8 +1479,17 @@ export async function navigate(t: TabTarget, i: { url: string }, signal: AbortSi
     if (res?.errorText) return sent({ status: 'error', summary: `Navigation failed: ${String(res.errorText).slice(0, 120)}`, evidence: `the tab is at ${defang(t.url)}` });
     if (res?.isDownload) return sent({ status: 'unsupported', summary: 'The URL starts a download instead of opening a page' });
     if (!res?.loaderId) {
-      await w.until(() => w.st.sameDoc, 1_000, signal); // same-document: only the URL changes
-      return sent(navOutcome(t, w, 'load', v.url, 'Navigation'));
+      // Same-document (fragment, pushState): only the URL changes. A reply with neither a loader nor a change means
+      // nothing navigated; never report that as a successful load.
+      const wait = await w.until(() => w.st.sameDoc, 1_000, signal);
+      if (wait === 'aborted') return sent(navOutcome(t, w, 'aborted', v.url, 'Navigation'));
+      if (w.st.sameDoc || sameUrl(t.url, v.url)) return sent(navOutcome(t, w, 'samedoc', v.url, 'Navigation'));
+      return sent({
+        status: 'uncertain',
+        summary: `Navigation: the page did not navigate to ${defang(v.url)}`,
+        evidence: `the tab is at ${defang(t.url)}`,
+        hint: 'Call inspect_page to see the page.',
+      });
     }
     return sent(navOutcome(t, w, await waitLoad(w, res.loaderId, deadline, signal), v.url, 'Navigation'));
   } catch (e) {
@@ -1506,7 +1547,7 @@ export async function navigateHistory(t: TabTarget, i: { action: 'back' | 'forwa
     if (r !== 'ok') return afterSend(navOutcome(t, w, r, expected, verb), true);
     if (blockingDialog(w)) return afterSend(navOutcome(t, w, 'dialog', expected, verb), true);
     // Same-document and back/forward-cache restores fire no new load event.
-    if (w.st.loaderId === undefined || w.st.bfcache) return afterSend(navOutcome(t, w, 'load', expected, verb), true);
+    if (w.st.loaderId === undefined || w.st.bfcache) return afterSend(navOutcome(t, w, w.st.loaderId === undefined ? 'samedoc' : 'bfcache', expected, verb), true);
     return afterSend(navOutcome(t, w, await waitLoad(w, w.st.loaderId, deadline, signal), expected, verb), true);
   } catch (e) {
     return afterSend(failure(t, e, verb), sent);
@@ -1526,7 +1567,7 @@ export function readConsole(t: TabTarget): ToolOutcome {
   const entries = all.slice(-CONSOLE_SHOWN).map((e) => ({
     level: e.level,
     text: clip(redactSecrets(e.text), CONSOLE_TEXT_SHOWN),
-    url: e.url ? e.url.split(/[?#]/)[0] : undefined,
+    url: e.url ? clip(redactSecrets(e.url.split(/[?#]/)[0]!), 200) : undefined,
     at: e.at,
   }));
   const errors = entries.filter((e) => e.level === 'error').length;

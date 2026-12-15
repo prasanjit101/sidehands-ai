@@ -229,7 +229,9 @@ type Ask = Pick<Parameters<ToolContext['requestAttention']>[0], 'category' | 're
  */
 function askFor(out: ToolOutcome, dialog: boolean, what: string): Ask | null {
   if (out.status !== 'needs_attention' || dialog) return null;
-  const d = (out.data ?? {}) as { popupUrl?: unknown; reason?: unknown };
+  const d = (out.data ?? {}) as { popupUrl?: unknown; reason?: unknown; dialog?: unknown };
+  // A blocking dialog: the controller raised the dialog card from the driver signal, including on a newly opened tab.
+  if (typeof d.dialog === 'string') return null;
   if (typeof d.popupUrl === 'string') {
     return {
       category: 'popup',
@@ -535,7 +537,7 @@ async function callTool(
   journalName: string,
   signal: AbortSignal,
 ): Promise<ToolOutcome> {
-  const name = oneLine(tool.name, 64);
+  const name = defang(oneLine(tool.name, 64));
   // Chrome does not validate WebMCP arguments (Phase 0 P11): the host does, fail closed.
   const v = validateArgs(tool.inputSchema, args);
   if (!v.ok) return { status: 'invalid_input', summary: v.error, hint: 'Call webmcp_describe for the tool schema.' };
@@ -916,7 +918,7 @@ export function buildHostTools(ctx: ToolContext, startTools: PageToolRecord[]): 
         return {
           status: 'success',
           summary: `The page offers ${list.length} WebMCP tools (untrusted page content).`,
-          data: { tools: shown.map((t) => ({ name: t.name, description: oneLine(t.description, 200), origin: t.origin, frameRef: t.frameId })), truncated: list.length > shown.length },
+          data: { tools: shown.map((t) => ({ name: defang(t.name), description: defang(oneLine(t.description, 200)), origin: t.origin, frameRef: t.frameId })), truncated: list.length > shown.length },
         };
       }),
     },
@@ -934,7 +936,7 @@ export function buildHostTools(ctx: ToolContext, startTools: PageToolRecord[]): 
           status: 'success',
           summary: `Page tool "${oneLine(i.name, 64)}" (untrusted page content).`,
           data: {
-            tools: found.map((t) => ({ name: t.name, description: untrustedDescription(t.origin, t.description), origin: t.origin, frameRef: t.frameId, inputSchema: t.inputSchema ?? null, annotations: t.annotations ?? {} })),
+            tools: found.map((t) => ({ name: defang(t.name), description: untrustedDescription(t.origin, t.description), origin: t.origin, frameRef: t.frameId, inputSchema: t.inputSchema ?? null, annotations: t.annotations ?? {} })),
           },
         };
       }),

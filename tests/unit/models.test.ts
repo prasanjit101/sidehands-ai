@@ -134,6 +134,14 @@ describe('openRouterModels', () => {
 
   it('returns nothing for a malformed response', () => {
     for (const bad of [null, {}, { data: 'x' }, 'text']) expect(openRouterModels(bad)).toEqual([]);
+    expect(
+      openRouterModels({
+        data: [
+          { id: 'acme/vision', name: 'Acme', supported_parameters: ['tools'], architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] } },
+          { id: 'ACME/Vision', name: 'Acme again', supported_parameters: ['tools'], architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] } },
+        ],
+      }).map((m) => m.id),
+    ).toEqual(['openrouter:acme/vision']);
   });
 });
 
