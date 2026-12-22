@@ -22,6 +22,30 @@ import { FileCards, Icon } from './ui';
 
 type ToolEntry = Extract<ActivityEntry, { kind: 'tool' }>;
 
+/** Finished steps in a row fold into one line from this many up; fewer take no more room than the reader gains. */
+const FOLD_FROM = 3;
+
+/** The log in order, each long run of finished steps as one array. What the reader should see never folds: a step that
+ *  failed, one still running or waiting for them, a screenshot. */
+function foldSteps(entries: ActivityEntry[]): (ActivityEntry | ToolEntry[])[] {
+  const out: (ActivityEntry | ToolEntry[])[] = [];
+  let run: ToolEntry[] = [];
+  const flush = () => {
+    if (run.length < FOLD_FROM) out.push(...run);
+    else out.push(run);
+    run = [];
+  };
+  for (const e of entries) {
+    if (e.kind === 'tool' && e.status === 'success' && !e.shot) run.push(e);
+    else {
+      flush();
+      out.push(e);
+    }
+  }
+  flush();
+  return out;
+}
+
 export function ActivityLog({
   entries,
   datasets,
@@ -52,15 +76,30 @@ export function ActivityLog({
   }, [entries.length, lastEntry]);
 
   if (!hasLog) return null;
+  const row = (e: ActivityEntry) => (
+    <li key={e.id} className={`entry kind-${e.kind}`}>
+      <Entry e={e} datasets={datasets} paused={paused} />
+    </li>
+  );
   // No live region here: streamed text must not be announced token by token (spec §14).
   return (
     <>
       <ol className="log" aria-label="Conversation and activity">
-        {entries.map((e) => (
-          <li key={e.id} className={`entry kind-${e.kind}`}>
-            <Entry e={e} datasets={datasets} paused={paused} />
-          </li>
-        ))}
+        {foldSteps(entries).map((e) =>
+          Array.isArray(e) ? (
+            // Keyed by its first step, so a fold the reader opened stays open while steps are added to it.
+            <li key={`steps-${e[0]!.id}`} className="entry kind-steps">
+              <details className="steps">
+                <summary>
+                  <span className="count">Ran {e.length} steps</span> <span className="text">{e[e.length - 1]!.summary}</span>
+                </summary>
+                <ol className="log">{e.map(row)}</ol>
+              </details>
+            </li>
+          ) : (
+            row(e)
+          ),
+        )}
       </ol>
       <div ref={end} className="log-end" aria-hidden="true" />
     </>

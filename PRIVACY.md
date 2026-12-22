@@ -32,7 +32,7 @@ The extension needs the following to do the job you asked it to do.
 | Names, descriptions, schemas, and results of tools the page offers through WebMCP | Only when the page offers them and the agent calls one | To call a page-provided tool. Page-provided text is treated as untrusted. |
 | Your API key | When you save it | To authenticate your own requests to your own provider. |
 | Sessions, activity log, action journal, datasets, and a conversation checkpoint | As you use it | So the sidebar can show history, resume a session, export data you scraped, and recover after an interruption. |
-| Your preferences (chosen provider and model, notifications, onboarding) | As you change them | To remember your settings. |
+| Your preferences (chosen provider and model, theme, notifications, onboarding) | As you change them | To remember your settings. |
 | Redacted diagnostics | Only when you click **Export diagnostics** | A local JSON file for bug reports. It contains no key, no field values, and no page text. |
 
 **Not accessed:** other tabs, your browsing history, bookmarks, downloads, cookies, clipboard, passwords, or any
@@ -60,14 +60,14 @@ a tab until you ask it to work on one.
 
 ## What is stored, and for how long
 
-All of it is local, in the extension's own IndexedDB and `chrome.storage`, inside your browser profile.
+All of it is local, in the extension's own IndexedDB, `chrome.storage` and `localStorage`, inside your browser profile.
 
 | Item | Where | Lifetime |
 | --- | --- | --- |
 | API key, default | Service-worker memory and `chrome.storage.session` (trusted extension contexts only) | Until the browser restarts or the extension is reloaded, updated, or disabled. Survives the service worker being stopped. |
 | API key, with **Remember on this device** | `chrome.storage.local`, as AES-GCM-256 ciphertext | Until you click **Forget**. After each browser restart it reads as *locked* and is unlocked with your passkey (Touch ID, Windows Hello, or an equivalent authenticator). Only the passkey's 32-byte PRF output is used, and it is never stored. |
 | Sessions, activity log, action journal, datasets, checkpoints | Extension IndexedDB | Until you delete them, or 30 days of no use (at startup). A session removed from every open tab appears under **Earlier sessions** first. |
-| Preferences | `chrome.storage.local` | Until **Clear all history and settings**, or you change them. |
+| Preferences | `chrome.storage.local`; the theme in the extension's own `localStorage` | Until **Clear all history and settings**, or you change them. |
 | Diagnostics | `chrome.storage.session`, redacted, bounded ring | Cleared when the browser closes, or by **Clear all**. |
 
 **Deleting data:** **Clear history** removes this tab's sessions. **Clear all history and settings** removes every

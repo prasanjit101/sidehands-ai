@@ -1427,6 +1427,19 @@ describe('model providers (spec §7.2, §13)', () => {
     expect(p.activity().findLast((e) => e.kind === 'error')).toMatchObject({ action: 'Change the task or choose another model, then Resume.' });
   });
 
+  test('a retried answer replaces the half-shown one, and the sidebar says it is trying again', async () => {
+    const p = await sidebar();
+    await p.start('Summarize the forum thread');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    h.emit({ type: 'text', delta: 'The thread is ab' });
+    h.emit({ type: 'retry', attempt: 1, of: 3, discardText: true });
+    h.emit({ type: 'text', delta: 'The thread is about socks.' });
+    h.end({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(p.state()?.session?.status).toBe('idle'));
+    await vi.waitFor(() => expect(p.activity().filter((e) => e.kind === 'assistant').map((e) => e.kind === 'assistant' && e.text)).toEqual(['The thread is about socks.']));
+    expect(p.activity()).toContainEqual(expect.objectContaining({ kind: 'status', text: 'The model request failed. Trying again (1 of 3).' }));
+  });
+
   // OpenCode Console was removed: its key and passkey blob must not linger in storage, and OpenCode Go's are untouched.
   test("stale OpenCode Console key entries are deleted at startup; OpenCode Go's are kept", async () => {
     await browser.storage.session.set({ opencodeKey: 'oc_sk_console', 'opencode-goKey': 'oc_sk_go' });

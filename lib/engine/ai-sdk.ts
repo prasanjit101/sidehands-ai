@@ -28,6 +28,9 @@ const AI_VERSION = '7.0.180';
 // (spec §11.3). ponytail: a provider's Retry-After (honored up to 60 s per wait) can stretch this; the run's own time
 // limit still bounds it.
 const MAX_RETRIES = 5;
+// What the SDK does not retry: a connection that fails without an HTTP status (Chrome's "Failed to fetch", a timeout) and
+// a stream that breaks after it started. The whole step is sent again, after 2, 4 and 8 s (spec §7.2).
+const STEP_RETRIES = 3;
 const STEER_MAX_BYTES = 64 * 1024;
 const ERROR_SUMMARY_MAX = 300;
 const MAX_ERROR_BODY = 16 * 1024;
@@ -81,7 +84,10 @@ function conversation(config: CreateConversationConfig): EngineConversation {
   const hostImages = new WeakSet<ModelMessage>();
   /** Screenshots of the running step's tool calls, by call id, until the step's messages are in the history. */
   const pendingImages = new Map<string, Image[]>();
-  const tools = toolSet(config.tools, pendingImages, redact, diagnose);
+  /** Tool calls started so far: a failed step that started one is never sent again (spec §11.2). */
+  let toolsStarted = 0;
+  const counted = config.tools.map((t): HostToolSpec => ({ ...t, execute: (input, ctx) => (toolsStarted++, t.execute(input, ctx)) }));
+  const tools = toolSet(counted, pendingImages, redact, diagnose);
   let current: { cancel(): void } | null = null;
   /** A `/compact` request is in flight: it mutates the history, so no turn or second compaction may overlap it. */
   let compacting: AbortController | null = null;
@@ -100,6 +106,8 @@ function conversation(config: CreateConversationConfig): EngineConversation {
       /** Steering in the history whose request the provider has not accepted yet: not reported as applied. */
       const unconfirmed: string[] = [];
       let settled = false;
+      /** The running step has shown text. */
+      let textShown = false;
       const cancel = () => abort.abort(new DOMException('The turn was cancelled.', 'AbortError'));
       current = { cancel };
       history.push(userMessage(input));
@@ -112,7 +120,8 @@ function conversation(config: CreateConversationConfig): EngineConversation {
       };
 
       /** One model call and its tools. Returns how many tool results it produced, and why the model stopped. */
-      const step = async (): Promise<{ toolResults: number; finishReason: string; usage?: LanguageModelUsage }> => {
+      const step = async (attempt: AbortSignal): Promise<{ toolResults: number; finishReason: string; usage?: LanguageModelUsage }> => {
+        textShown = false;
         const run = streamText({
           model,
           instructions: config.instructions,
@@ -121,10 +130,10 @@ function conversation(config: CreateConversationConfig): EngineConversation {
           // Browser actions are stateful and tab-scoped: never two at once (spec §7.3).
           toolCallConcurrency: 1,
           maxRetries: MAX_RETRIES,
-          // ponytail: no stream retries. A stream that fails after it started fails the step (the user can Resume): the
-          // SDK would re-stream text already shown, with no marker of where the retry began.
+          // The SDK's own `streamRetries` stays off: it covers neither a failed connection nor a timeout, and gives no
+          // marker of where the retry began, so text already shown would repeat. The turn loop below retries instead.
           maxOutputTokens: config.route.maxOutputTokens,
-          abortSignal: stop,
+          abortSignal: AbortSignal.any([stop, attempt]),
           // Errors are reported once, redacted, through `result`; the default handler would log raw provider bodies.
           onError: () => {},
         });
@@ -139,7 +148,9 @@ function conversation(config: CreateConversationConfig): EngineConversation {
               for (const text of unconfirmed.splice(0)) events.push({ type: 'steering_applied', text });
               break;
             case 'text-delta':
-              if (part.text) events.push({ type: 'text', delta: part.text });
+              if (!part.text) break;
+              textShown = true;
+              events.push({ type: 'text', delta: part.text });
               break;
             case 'tool-call':
               events.push({ type: 'tool_start', callId: part.toolCallId, name: part.toolName });
@@ -183,6 +194,7 @@ function conversation(config: CreateConversationConfig): EngineConversation {
       const result: Promise<EngineTurnResult> = (async () => {
         const usage: EngineUsage = {};
         let stepNo = 0;
+        let retries = 0;
         try {
           for (;;) {
             if (stop.aborted) return { stopReason: 'cancelled', usage };
@@ -190,16 +202,28 @@ function conversation(config: CreateConversationConfig): EngineConversation {
             if (dropOldImages(history, hostImages)) diagnose({ kind: 'engine.compacted', data: { kind: 'images' } });
             const started = performance.now();
             stepNo++;
+            const startedBefore = toolsStarted;
+            const attempt = new AbortController();
             let outcome: Awaited<ReturnType<typeof step>>;
             try {
-              outcome = await step();
+              outcome = await step(attempt.signal);
             } catch (error) {
               pendingImages.clear();
-              if (stop.aborted || statusOf(error) !== 413 || !dropOldObservations(history)) throw error;
-              // Over-long prompt: cut older observations and retry the step once (spec §7.2).
-              diagnose({ kind: 'engine.compacted', data: { kind: 'observations' } });
-              outcome = await step();
+              attempt.abort(); // nothing of the failed request may still run beside its retry
+              if (stop.aborted) throw error;
+              if (statusOf(error) === 413 && dropOldObservations(history)) {
+                // Over-long prompt: cut older observations and retry the step (spec §7.2). A second 413 finds none to cut.
+                diagnose({ kind: 'engine.compacted', data: { kind: 'observations' } });
+                continue;
+              }
+              if (retries >= STEP_RETRIES || toolsStarted > startedBefore || !transient(error)) throw error;
+              retries++;
+              diagnose({ kind: 'engine.step_retry', data: { step: stepNo, attempt: retries, error: engineError(error, label, redact).name, status: statusOf(error) } });
+              events.push({ type: 'retry', attempt: retries, of: STEP_RETRIES, discardText: textShown });
+              await pause(2_000 * 2 ** (retries - 1), stop);
+              continue;
             }
+            retries = 0;
             addUsage(usage, outcome.usage);
             diagnose({
               kind: 'engine.step',
@@ -309,6 +333,20 @@ function conversation(config: CreateConversationConfig): EngineConversation {
       compacting?.abort(new DOMException('The conversation was closed.', 'AbortError'));
     },
   };
+}
+
+/** Resolves after `ms`, or as soon as the signal aborts. */
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener('abort', done);
+  });
 }
 
 /** Unbounded single-reader queue: the loop never waits for the reader. */
@@ -478,11 +516,18 @@ interface ErrorBody {
 /**
  * The status a provider error stands for, after provider quirks. HTTP errors (APICallError, the Gateway's own) and errors
  * sent inside a stream (StreamProviderError, with the provider's `code`, `type` and `message`) all carry `statusCode`.
+ * A stream that broke carries the 200 it started with, which says nothing about the failure: no status.
  */
 function statusOf(error: unknown): number | undefined {
   const e = (RetryError.isInstance(error) ? error.lastError : error) as ({ statusCode?: unknown } & ErrorBody) | null;
-  if (!e || typeof e !== 'object' || typeof e.statusCode !== 'number') return undefined;
+  if (!e || typeof e !== 'object' || typeof e.statusCode !== 'number' || e.statusCode < 400) return undefined;
   return providerStatus(e.statusCode, e);
+}
+
+/** Worth sending the step again: no HTTP status (network, timeout, broken stream), or a 429/5xx the SDK has not retried. */
+function transient(error: unknown): boolean {
+  const status = statusOf(error);
+  return status === undefined || (!RetryError.isInstance(error) && (status === 429 || status >= 500));
 }
 
 /**

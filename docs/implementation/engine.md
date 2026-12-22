@@ -211,9 +211,15 @@ Screenshots and page observations make up most of the context.
   (spec §11.3). 402 and 413 are not retried by the SDK.
 - A provider's `retry-after-ms`/`retry-after` replaces a wait when it is under 60 s, so a provider can stretch the
   window; the run's 30-minute limit still bounds it.
-- No stream retries: a stream that fails after it started fails the step, with the provider-named error (a provider's
-  error inside the stream gets the same quirk mapping and statuses as an HTTP error). The SDK would re-stream text
-  already shown with no marker of where the retry began, so the activity log would repeat it. The user Resumes.
+- `STEP_RETRIES: 3`. The turn loop sends a step again, after 2, 4 and 8 s, when it failed in a way the SDK does not
+  retry: no HTTP status (Chrome's `Failed to fetch`, a header or idle timeout, a stream that broke) or a 429/5xx sent
+  inside the stream. A provider's error inside the stream gets the same quirk mapping and statuses as an HTTP error.
+  Each step has its own 3 retries.
+- Each retry emits `{type:'retry', attempt, of, discardText}`. The controller notes it in the activity log and, with
+  `discardText`, lets the retried answer replace the half-shown one. The SDK's `streamRetries` is not used: it covers
+  neither a failed connection nor a timeout, and has no such marker.
+- A step that started a tool is never sent again, since the action may have happened (spec §11.2). The SDK starts tools
+  only once the response is complete, so this is a connection that broke while a tool ran.
 - Cancelling during a backoff resolves the turn `{stopReason:'cancelled'}`, not as a provider failure.
 
 ### Results, cancellation, checkpoints
@@ -324,6 +330,8 @@ transport for its session's provider ([providers.md](providers.md)).
 | Context overflow (413, or a 400 saying the prompt is too long) | Older observations are cut and the step is retried once. A second 413 rejects with 413. |
 | Transient 429/5xx | The SDK's backoff retries, and the turn succeeds when the provider recovers. |
 | Persistent 429/5xx | The turn rejects with `GatewayHttpError` about 62 s in. |
+| No connection, a timeout, or a stream that breaks | The step is sent again up to 3 times, then `result` rejects with the original error, which has no `status`. |
+| The connection breaks while a tool runs | Not sent again; `result` rejects. |
 | Cancel or abort during backoff, a tool, or the stream | `result` resolves `{stopReason:'cancelled'}`, and running tools see `signal.aborted`. |
 | Signal already aborted | Nothing is sent, and `result` resolves as cancelled. |
 | A tool throws, or its message contains the key | `{status:'error'}` with the key redacted, sent to the model as an error result. |

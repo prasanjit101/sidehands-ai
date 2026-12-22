@@ -21,7 +21,11 @@ const say = (id: string, delta: string): Part[] => [{ type: 'text-start', id }, 
 const callTool = (id: string, name: string, input: unknown): Part[] => [{ type: 'tool-call', toolCallId: id, toolName: name, input: JSON.stringify(input) }, finish('tool-calls')];
 const done = (text = 'Done.'): Part[] => [...say('end', text), finish('stop')];
 
-type Step = Part[] | number | { status: number; body: unknown; headers?: Record<string, string> } | ((req: Req) => Promise<Part[] | number>);
+/** `drop`: the stream sends these parts, then the connection breaks (once `when` resolves), as Chrome reports it. */
+type Step = Part[] | number | { drop: Part[]; when?: Promise<void> } | { status: number; body: unknown; headers?: Record<string, string> } | ((req: Req) => Promise<Part[] | number>);
+const offline: Step = async () => {
+  throw new TypeError('Failed to fetch');
+};
 interface Req {
   url: string;
   body: Record<string, unknown> & { prompt?: { role: string; content: unknown }[] };
@@ -42,6 +46,18 @@ function provider(script: Step[], encode: (parts: Part[]) => string = (parts) =>
     let step = script.shift() ?? done();
     if (typeof step === 'function') step = await step(req);
     if (typeof step === 'number') step = { status: step, body: { error: { message: `Model nope not found ${BODY_MARKER} ${API_KEY}`, type: 'model_not_found' } } };
+    if ('drop' in step) {
+      const { drop, when } = step;
+      const sent = [new TextEncoder().encode(encode(drop))];
+      const body = new ReadableStream<Uint8Array>({
+        async pull(c) {
+          if (sent.length) return c.enqueue(sent.shift()!);
+          await when;
+          c.error(new TypeError('network error'));
+        },
+      });
+      return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+    }
     if (!Array.isArray(step)) return Response.json(step.body, { status: step.status, headers: step.headers });
     return new Response(encode(step), { headers: { 'content-type': 'text/event-stream' } });
   });
@@ -81,6 +97,16 @@ async function drain(turn: EngineTurn, onEvent?: (e: EngineEvent) => unknown) {
   }
   return events;
 }
+
+/** Runs a turn to its end on fake timers, so the waits between retries take no time. Its outcome is the result or the error. */
+async function runOut(turn: EngineTurn) {
+  let over = false;
+  const outcome: Promise<unknown> = turn.result.then((r) => r, (e: unknown) => e).finally(() => (over = true));
+  const events = drain(turn);
+  for (let i = 0; i < 100 && !over; i++) await vi.advanceTimersByTimeAsync(1_000);
+  return { events: await events, outcome: await outcome };
+}
+const fakeTimers = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 
 type Msg = { role: string; content: unknown };
 /** Gateway request prompt (AI SDK language-model call options). */
@@ -372,14 +398,83 @@ describe('aiSdkEngine on the AI Gateway', () => {
     expect(diagnostics).toContainEqual({ kind: 'engine.compacted', data: { kind: 'observations' } });
   });
 
-  it('a stream that fails partway fails the step with the provider-named error; its text is never repeated', async () => {
-    const requests = provider([[{ type: 'text-start', id: 't' }, { type: 'text-delta', id: 't', delta: 'Partial ' }, { type: 'error', error: { code: 503, message: 'upstream overloaded' } }], done('Full answer.')]);
-    const { conversation } = await converse([], { providerLabel: 'OpenRouter' });
-    const turn = conversation.startTurn('Go', new AbortController().signal);
-    const events = await drain(turn);
-    await expect(turn.result).rejects.toMatchObject({ name: 'GatewayHttpError', status: 503, message: 'OpenRouter is unavailable; try again later (HTTP 503).' });
+  // Regression: one network blip or broken stream ended the task with "The agent engine or the network failed."
+  const partial: Part[] = [{ type: 'text-start', id: 't' }, { type: 'text-delta', id: 't', delta: 'Partial ' }];
+  it.each<[string, Step]>([
+    ['the connection drops mid-stream', { drop: partial }],
+    ['the provider reports 503 inside the stream', [...partial, { type: 'error', error: { code: 503, message: 'upstream overloaded' } }]],
+    ['the provider reports an error without a status', [...partial, { type: 'error', error: { message: 'upstream broke' } }]],
+  ])('sends the same request again when %s, and says the text so far is void', async (_what, broken) => {
+    fakeTimers();
+    const requests = provider([broken, done('Full answer.')]);
+    const { conversation } = await converse([]);
+    const { events, outcome } = await runOut(conversation.startTurn('Go', new AbortController().signal));
+    expect(outcome).toMatchObject({ stopReason: 'end_turn' });
+    expect(events).toEqual([
+      { type: 'text', delta: 'Partial ' },
+      { type: 'retry', attempt: 1, of: 3, discardText: true },
+      { type: 'text', delta: 'Full answer.' },
+    ]);
+    expect(requests).toHaveLength(2);
+    expect(requests[1]!.raw).toBe(requests[0]!.raw);
+  });
+
+  it('gives up after 3 retries, and a dropped connection is not reported as a refusal by the provider', async () => {
+    fakeTimers();
+    const requests = provider(Array.from({ length: 10 }, () => ({ drop: partial })));
+    const { conversation } = await converse([]);
+    const { events, outcome } = await runOut(conversation.startTurn('Go', new AbortController().signal));
+    expect(outcome).toBeInstanceOf(Error);
+    expect(outcome).not.toMatchObject({ name: 'GatewayHttpError' });
+    expect(requests).toHaveLength(4);
+    expect(events.filter((e) => e.type === 'retry').map((e) => e.type === 'retry' && e.attempt)).toEqual([1, 2, 3]);
+  });
+
+  it('every step gets its own 3 retries', async () => {
+    fakeTimers();
+    const drop = { drop: partial };
+    provider([drop, drop, callTool('c1', 'inspect_page', {}), drop, drop, done()]);
+    const { conversation } = await converse([tool('inspect_page', async () => ok())]);
+    const { outcome } = await runOut(conversation.startTurn('Go', new AbortController().signal));
+    expect(outcome).toMatchObject({ stopReason: 'end_turn' });
+  });
+
+  // Spec §11.2: an action that may have happened is never replayed.
+  it('a connection that breaks while the tool it asked for runs is not sent again', async () => {
+    fakeTimers();
+    let started!: () => void;
+    const when = new Promise<void>((r) => (started = r));
+    const requests = provider([{ drop: callTool('c1', 'click', {}), when }, callTool('c2', 'click', {}), done()]);
+    let clicks = 0;
+    const { conversation } = await converse([tool('click', async () => (clicks++, started(), ok('clicked')))]);
+    const { events, outcome } = await runOut(conversation.startTurn('Buy', new AbortController().signal));
+    expect(outcome).toBeInstanceOf(Error);
+    expect(clicks).toBe(1);
     expect(requests).toHaveLength(1);
-    expect(events).toEqual([{ type: 'text', delta: 'Partial ' }]);
+    expect(events.some((e) => e.type === 'retry')).toBe(false);
+  });
+
+  it('a response that breaks before it is complete is sent again, and the tool it asked for runs once', async () => {
+    fakeTimers();
+    const [call] = callTool('c1', 'click', {});
+    provider([{ drop: [call!] }, callTool('c2', 'click', {}), done()]);
+    let clicks = 0;
+    const { conversation } = await converse([tool('click', async () => (clicks++, ok('clicked')))]);
+    const { outcome } = await runOut(conversation.startTurn('Buy', new AbortController().signal));
+    expect(outcome).toMatchObject({ stopReason: 'end_turn' });
+    expect(clicks).toBe(1);
+  });
+
+  it('Stop while waiting to retry resolves cancelled and sends nothing more', async () => {
+    fakeTimers();
+    const requests = provider([{ drop: partial }, done()]);
+    const { conversation } = await converse([]);
+    const turn = conversation.startTurn('Go', new AbortController().signal);
+    const drained = drain(turn, (e) => e.type === 'retry' && turn.cancel());
+    await vi.advanceTimersByTimeAsync(100);
+    await drained;
+    expect(await turn.result).toMatchObject({ stopReason: 'cancelled' });
+    expect(requests).toHaveLength(1);
   });
 
   it.each([
@@ -677,6 +772,21 @@ describe('aiSdkEngine through other providers', () => {
     const turn = conversation.startTurn('Go', new AbortController().signal);
     await drain(turn);
     await expect(turn.result).rejects.toMatchObject({ status: 403, message: 'OpenCode Go denied this API key access (HTTP 403).' });
+  });
+
+  // Chrome's "Failed to fetch" carries no cause or code, so the SDK does not retry it for these providers.
+  it.each<ModelRoute>([
+    { provider: 'openrouter', model: 'openai/gpt-6.1' },
+    { provider: 'opencode-go', model: 'kimi-k3', api: 'chat-completions' },
+  ])('$provider: a request that could not connect is sent again', async (route) => {
+    fakeTimers();
+    const requests = provider([offline, offline, offline, done('Back online.')], chatSse);
+    const { conversation } = await converse([], { route });
+    const { events, outcome } = await runOut(conversation.startTurn('Go', new AbortController().signal));
+    expect(outcome).toMatchObject({ stopReason: 'end_turn' });
+    expect(requests).toHaveLength(4);
+    expect(events[0]).toEqual({ type: 'retry', attempt: 1, of: 3, discardText: false });
+    expect(events.at(-1)).toEqual({ type: 'text', delta: 'Back online.' });
   });
 
   it("a Go conversation's transport refuses every other origin, so its key can't reach the Gateway", async () => {
