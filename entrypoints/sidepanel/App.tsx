@@ -13,7 +13,7 @@ import { completeCommand, filterCommands, parseSlash } from './commands';
 import { ActivityLog, AttentionCard, Result } from './Conversation';
 import { ATTACHMENT_ACCEPT, readAttachments, withThumbs } from './files';
 import { KeySettings, KeySetup, LimitsNote, PrivacyNote, Unlock } from './Credentials';
-import { ConfirmButton, Datasets, Debug, ErrorText, Grants, HelperTabs, NotifySetting, PageTools } from './Panels';
+import { ConfirmButton, Datasets, Debug, ErrorText, Grants, HelperTabs, NotifySetting, PageTools, setDarkTheme, ThemeSetting } from './Panels';
 import { FileCards, Icon, IconButton } from './ui';
 
 /**
@@ -266,6 +266,10 @@ function Sidebar({ client, tabId }: { client: PanelClient; tabId: number }) {
             </p>
           </section>
         )}
+        <div className="label">Appearance</div>
+        <section className="card">
+          <ThemeSetting />
+        </section>
         <div className="label">Notifications</div>
         <section className="card">
           <NotifySetting />
@@ -635,7 +639,9 @@ function ClearHistory({ state, send }: { state: PanelState; send: Send }) {
           prompt="Delete every conversation and dataset in this browser, and reset settings? A running task is kept."
           confirmLabel="Delete everything"
           disabled={busy}
-          onConfirm={() => void run({ type: 'clear_history', tabId: state.tabId, all: true })}
+          onConfirm={() =>
+            void run({ type: 'clear_history', tabId: state.tabId, all: true }).then((done) => done.ok && setDarkTheme(false))
+          }
         />
       </div>
       <ErrorText error={error} />

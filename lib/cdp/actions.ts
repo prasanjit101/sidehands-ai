@@ -638,23 +638,34 @@ const HIT_FN = `function (x, y, forClick) {
   return { ok: false, covered: true, reason: 'it is covered by another element (' + d.slice(0, 80) + ')' };
 }`;
 
+/**
+ * Run on an iframe element: is it on top at this point of the page around it? ponytail: an iframe that itself sits in a
+ * same-origin frame counts as uncovered; its point would first need converting to that frame's coordinates.
+ */
+const FRAME_HIT_FN = `function (x, y) {
+  return this.ownerDocument.defaultView === top ? (${HIT_FN}).call(this, x, y, false) : { ok: true };
+}`;
+
 /** Offset of the element's frame viewport in top-level viewport coordinates; null when it can't be computed. */
-async function frameOffset(t: CdpTarget, el: ElementRef): Promise<{ dx: number; dy: number } | null> {
+async function frameOffset(t: CdpTarget, el: ElementRef): Promise<{ dx: number; dy: number; owner?: number } | null> {
   if (!el.sessionId && (!el.frameId || el.frameId === t.mainFrameId)) return { dx: 0, dy: 0 };
   // ponytail: one cross-process level (owner iframe in the tab's main session); nested OOPIFs report not_interactable.
   try {
     const { backendNodeId } = await ask(t, 'DOM.getFrameOwner', { frameId: el.frameId });
     if (el.sessionId) await ask(t, 'DOM.scrollIntoViewIfNeeded', { backendNodeId }).catch(noop);
     const { model } = await ask(t, 'DOM.getBoxModel', { backendNodeId });
-    return { dx: Number(model.content[0]), dy: Number(model.content[1]) };
+    return { dx: Number(model.content[0]), dy: Number(model.content[1]), owner: backendNodeId };
   } catch (e) {
     if (e instanceof PageTimeout) throw e;
     return null;
   }
 }
 
-/** `navigates`: a click here likely leaves the top-level document (link or submit), so the leave guard applies. */
-type Point = { x: number; y: number; navigates?: boolean };
+/**
+ * In top-level viewport coordinates. `navigates`: a click here likely leaves the top-level document (link or submit), so
+ * the leave guard applies. `frame`: the point is in an OOPIF, whose own session gets the input (see sendMouse).
+ */
+type Point = { x: number; y: number; navigates?: boolean; frame?: { sessionId: string; dx: number; dy: number } };
 type HitFailure = { error: string; covered?: boolean; href?: string; newTab?: boolean };
 type PointResult = Point | HitFailure;
 
@@ -679,7 +690,16 @@ async function pointerAt(t: CdpTarget, el: ElementRef, objectId: string, forClic
   if (!pt) return { error: 'it has no visible area in the viewport' };
   const hit = await call<{ ok: boolean; reason?: string; navigates?: boolean } & Omit<HitFailure, 'error'>>(t, objectId, HIT_FN, [pt.x - off.dx, pt.y - off.dy, forClick], sid);
   if (!hit?.ok) return { error: defang(String(hit?.reason ?? 'the hit test failed')), covered: hit?.covered, href: hit?.href, newTab: hit?.newTab };
-  return { ...pt, navigates: hit.navigates === true };
+  if (!sid) return { ...pt, navigates: hit.navigates === true };
+  // The frame can't see what the page around it puts on top, and input sent to the frame would go straight through it.
+  const { object } = await ask(t, 'DOM.resolveNode', { backendNodeId: off.owner });
+  try {
+    const over = await call<{ ok: boolean; reason?: string }>(t, object.objectId, FRAME_HIT_FN, [pt.x, pt.y]);
+    if (!over?.ok) return { error: `its frame cannot be clicked there: ${defang(String(over?.reason ?? 'the hit test failed'))}`, covered: true };
+  } finally {
+    t.send('Runtime.releaseObject', { objectId: object.objectId }).catch(noop);
+  }
+  return { ...pt, navigates: hit.navigates === true, frame: { sessionId: sid, dx: off.dx, dy: off.dy } };
 }
 
 function pointerFailure(el: ElementRef, r: HitFailure): ToolOutcome {
@@ -691,11 +711,18 @@ function pointerFailure(el: ElementRef, r: HitFailure): ToolOutcome {
   return notInteractable(el, r.error, r.covered ? 'Close the covering dialog/overlay or scroll, then inspect_page again.' : undefined);
 }
 
+/**
+ * A point in an OOPIF goes to that frame's own session, in its coordinates. Sent through the main session, Chrome has to
+ * work out which frame is under the point, and in a background tab it can miss: the input is acknowledged and the frame
+ * never gets it (about half the clicks on Linux, J22b).
+ */
+function sendMouse(t: CdpTarget, p: Point, event: { type: string } & Record<string, unknown>) {
+  return t.send('Input.dispatchMouseEvent', { ...event, x: p.x - (p.frame?.dx ?? 0), y: p.y - (p.frame?.dy ?? 0), pointerType: 'mouse' }, p.frame?.sessionId);
+}
+
 function mouse(t: CdpTarget, type: 'mouseMoved' | 'mousePressed' | 'mouseReleased', p: Point) {
   const press = type !== 'mouseMoved';
-  return input(
-    t.send('Input.dispatchMouseEvent', { type, x: p.x, y: p.y, button: press ? 'left' : 'none', buttons: type === 'mousePressed' ? 1 : 0, clickCount: press ? 1 : 0, pointerType: 'mouse' }),
-  );
+  return input(sendMouse(t, p, { type, button: press ? 'left' : 'none', buttons: type === 'mousePressed' ? 1 : 0, clickCount: press ? 1 : 0 }));
 }
 
 async function pointerClick(t: TabTarget, el: ElementRef, p: Point, signal: AbortSignal, d: Sent): Promise<ToolOutcome> {
@@ -723,7 +750,7 @@ async function pointerClick(t: TabTarget, el: ElementRef, p: Point, signal: Abor
       await mouse(t, 'mouseReleased', p);
     } catch (e) {
       // Queue the matching release so a renderer that catches up later doesn't keep the button down.
-      if (pressed) t.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: p.x, y: p.y, button: 'left', buttons: 0, clickCount: 1 }).catch(noop);
+      if (pressed) sendMouse(t, p, { type: 'mouseReleased', button: 'left', buttons: 0, clickCount: 1 }).catch(noop);
       // confirm()/prompt() blocks the renderer until answered, so the release isn't acknowledged.
       if (!(e instanceof InputTimeout && w.st.dialog)) throw e;
     }
@@ -1225,12 +1252,12 @@ export async function scroll(
   };
   // status.md F3: lists, grids, and canvases that scroll in their own wheel handler have no native scroll range, so
   // scrollBy does nothing there. One mouse wheel over the target instead; its effect is not measurable from here.
-  const wheel = async (r: ScrollResult, at: { x: number; y: number }, where: string): Promise<ToolOutcome> => {
+  const wheel = async (r: ScrollResult, at: Point, where: string): Promise<ToolOutcome> => {
     if (held(t, signal)) return cancelled();
     const vertical = i.direction === 'up' || i.direction === 'down';
     const px = Math.max(1, Math.round(amount ?? r.size * 0.8));
     const delta = (i.direction === 'up' || i.direction === 'left' ? -1 : 1) * px;
-    await input(t.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: at.x, y: at.y, deltaX: vertical ? 0 : delta, deltaY: vertical ? delta : 0, pointerType: 'mouse' }));
+    await input(sendMouse(t, at, { type: 'mouseWheel', deltaX: vertical ? 0 : delta, deltaY: vertical ? delta : 0 }));
     await sleep(SETTLE_MS);
     return {
       status: 'success',
