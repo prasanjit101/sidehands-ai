@@ -40,12 +40,12 @@ nobody needs to rotate anything unless that file was ever copied elsewhere.
 
 ### 1b. The landing page
 
-`site/` is a static page with no build step; GitHub Pages serves it straight from the branch:
+`site/` is a static page with no build step, so any static host can serve the folder. On GitHub Pages, use a GitHub
+Actions workflow that uploads `site` (the "Static HTML" starter with `path: site`): a branch deploy offers only `/` and
+`/docs`.
 
-- **Settings → Pages → Deploy from a branch → `main` / `/site`.**
-- It has no canonical URL yet. When a domain exists, uncomment the `<link rel="canonical">` line in `site/index.html`.
-- Its screenshots are the same files as the store's (`store/screenshots/`); regenerate both with the commands in
-  [site/README.md](../site/README.md).
+- It has no canonical URL and no analytics id yet; [site/README.md](../site/README.md) lists what to fill in.
+- Its captures come from the same run as the store's (`store/README.md`), so regenerate them together.
 
 ---
 

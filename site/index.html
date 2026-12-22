@@ -1,0 +1,239 @@
+<!doctype html>
+<!-- Sidehands AI landing page.
+     Plan 1, kind: software (page type software, site-kind software).
+     Plan 2, deal: hero split · type Reddit Sans and JetBrains Mono · nav-centre (nav-cards needs photographs) ·
+     close-word · buttons arrow · mark the client's own icon · moment word-highlight (#tab).
+     Set by the brief ("minimal, clean") in place of the deal: white ground, the product's ink and a deep green of
+     its mint accent; rhythm space, not a dark band; footer-columns; no effect, ground or card panel. The only
+     colour and the only dark thing on the page is the product itself, in real captures at 2x.
+     Screens: hero (two windows in a strip the visitor moves, asked for by the client) · #tab statement · #how three panels · #needs specs · close and footer. -->
+<html lang="en" data-type="software" data-radius="soft" data-buttons="arrow" data-motion>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Sidehands AI: an AI agent for one browser tab</title>
+<meta name="description" content="A Chrome and Edge extension with an AI agent in the sidebar. It reads one tab, clicks, types and collects rows while you work in the others. Your own API key, no server.">
+<meta name="site-kind" content="software">
+<meta name="page-type" content="software">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Sidehands AI: an AI agent for one browser tab">
+<meta property="og:description" content="Describe a task in the sidebar. The agent works in that tab while you use the others.">
+<meta property="og:image" content="share.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<!-- <link rel="canonical" href="https://DOMAIN/"> once the domain is known; og:image must then be absolute too -->
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<meta name="theme-color" content="#ffffff">
+<link rel="preload" href="assets/fonts/reddit-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/system.css">
+<link rel="stylesheet" href="assets/motion/motion.css">
+<link rel="stylesheet" href="assets/layout/layout.css">
+<link rel="stylesheet" href="assets/moments/word-highlight/moment.css">
+<style>
+/* Reddit Sans, latin, served from here: Google Fonts' stylesheet blocks the first paint and is a third-party request */
+@font-face { font-family: "Reddit Sans"; font-weight: 400 500; font-display: swap; src: url(assets/fonts/reddit-sans.woff2) format("woff2"); }
+:root {
+  --p-bg: #ffffff; --p-surface: #f4f6f5; --p-ink: #0a0d0b; --p-muted: #55605a;
+  --p-accent: #0b6b3a; --p-accent-ink: #ffffff; --p-action: #0b6b3a; --p-action-ink: #ffffff;
+  --p-inv-bg: #0a0d0b; --p-inv-surface: #171a18; --p-inv-ink: #ffffff; --p-inv-muted: #979897;
+  --p-inv-accent: #ffffff; --p-inv-accent-ink: #0a0d0b; --p-inv-action: #ffffff; --p-inv-action-ink: #0a0d0b;
+  --font-display: "Reddit Sans", system-ui, sans-serif;
+  --font-text: "Reddit Sans", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --display-weight: 500;
+  --display-tracking: -0.03em;
+  --display-tracking-xl: -0.04em;
+}
+.hero .btn-row .btn--secondary { padding-inline: 0; }
+.hero--centred .hero__lead { color: var(--ink); }
+/* the hero's windows, one at a time in a strip that swipes; its frame is the captures' own ratio, never a crop */
+.strip { display: flex; width: min(100%, 1120px); margin-inline: auto; aspect-ratio: 1280 / 800; overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x mandatory; scrollbar-width: none; border-radius: var(--r-lg); box-shadow: 0 0 0 1px var(--line), 0 32px 64px -40px rgb(10 13 11 / .35); }
+.strip img { flex: 0 0 100%; width: 100%; height: 100%; object-fit: cover; object-position: 100% 0; scroll-snap-align: start; scroll-snap-stop: always; }
+.strip picture { display: contents; }
+.strip-nav { display: flex; justify-content: center; gap: var(--s-1); margin: var(--s-4) 0 var(--s-3); }
+.strip-nav button { min-height: 44px; padding: 0 var(--s-3); border: 0; border-radius: var(--r-md); background: none; color: var(--muted); font: inherit; cursor: pointer; }
+.strip-nav button:hover { color: var(--ink); }
+.strip-nav button[aria-pressed="true"] { background: var(--surface); color: var(--ink); }
+/* the statement fills its screen: the h1's size, across the wrap */
+#tab .mo-wh__text { font-size: clamp(38px, 5vw, 72px); line-height: 1.1; letter-spacing: var(--display-tracking-xl); max-width: none; }
+/* three sidebar captures, the same size as in the browser */
+.shots { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--gutter); }
+.shots h3 { font: 500 var(--t-card)/1.4 var(--font-display); }
+.shots p { margin: var(--s-1) 0 var(--s-5); max-width: 40ch; }
+.shots img { display: block; width: 100%; aspect-ratio: 5 / 6; object-fit: cover; object-position: 50% var(--from, 100%); border: 1px solid var(--line-strong); border-radius: var(--r-md); }
+/* the specs: the page's split line carries the answers */
+.specs > div { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); column-gap: var(--gutter); padding-block: var(--s-6); border-bottom: 1px solid var(--line); }
+.specs > div:first-child { padding-top: 0; }
+.specs dt { grid-column: span 6; font-weight: 500; }
+.specs dd { grid-column: 7 / -1; margin: 0; max-width: 62ch; }
+.specs .nb { white-space: nowrap; }
+.specs img { display: inline-block; width: auto; height: 1.1em; margin-right: .3em; vertical-align: -.18em; }
+/* the name from line to line at every width; the links as one group on the right line */
+.close--word { container-type: inline-size; }
+.close--word .close__word { font-size: 18.6cqw; line-height: 1; overflow: visible; }
+.footer__links { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-5); }
+@media (min-width: 1024px) {
+  /* the window keeps its full size, so the hero runs past the first screen and its foot is a scroll away */
+  main > .hero--centred { height: auto; }
+  .hero--centred > .wrap, .hero--centred > .wrap > .hero-text { display: block; height: auto; }
+}
+@media (max-width: 1023px) {
+  /* the narrower captures fill what the text leaves of the screen */
+  .strip { flex: 1 1 0; min-height: 0; aspect-ratio: auto; }
+  .shots { grid-template-columns: minmax(0, 1fr); }
+  .shots li { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: auto 1fr; column-gap: var(--gutter); }
+  .shots img { grid-area: 1 / 2 / 3; aspect-ratio: 376 / 256; }
+}
+@media (max-width: 639px) {
+  /* the hero's own button is right under the bar, so the bar keeps the logo and the menu */
+  .nav:not(.is-open) .nav__actions { display: none; }
+  .nav:not(.is-open) .nav__actions + .nav__toggle { margin-left: auto; }
+  .strip picture:not(:last-child) img { object-position: 0 32%; } /* past the window's frame, so the whole drawing shows */
+  .strip-nav { gap: 0; justify-content: space-between; }
+  .strip-nav button { padding: 0 var(--s-2); font-size: 14px; }
+  #how { --hm: 2; }
+  .shots { gap: var(--s-6); }
+  .shots li { display: block; }
+  .shots p { margin-bottom: var(--s-4); }
+  .shots img { aspect-ratio: 376 / 256; }
+  .specs > div { padding-block: var(--s-5); }
+  .specs > div { display: block; padding-block: var(--s-4); }
+}
+</style>
+<script>document.documentElement.classList.add('m-enter');setTimeout(()=>document.documentElement.classList.add('m-enter-done'),700)</script>
+<script>document.documentElement.classList.add('mo-js');setTimeout(()=>document.documentElement.classList.add('mo-safe'),2500)</script>
+<link rel="modulepreload" href="assets/moments/moments.js">
+<link rel="modulepreload" href="assets/moments/lib.js">
+<link rel="modulepreload" href="assets/moments/word-highlight/moment.js">
+<!-- Glance, cookieless analytics (site/README.md). data-site is the id its dashboard gives this site; while it is
+     empty the snippet does nothing. It must stay a plain script tag: it reads its own attributes. -->
+<script defer src="https://glance.byjit.com/glance.js" data-site="" data-outbound></script>
+</head>
+<body>
+<header class="nav nav--centre">
+  <div class="wrap nav__bar">
+    <a class="skip-link" href="#top">Skip to content</a>
+    <a class="nav__logo" href="#top"><img src="assets/icon.svg" alt="" width="24" height="24">Sidehands AI</a>
+    <nav class="nav__links" aria-label="Main">
+      <div class="nav__item"><a class="nav__link" href="#how">Steps</a></div>
+      <div class="nav__item"><a class="nav__link" href="#needs">Requirements</a></div>
+      <div class="nav__item"><a class="nav__link" href="https://github.com/prasanjit101/sidehands-ai/blob/main/docs/usage.md">Guide</a></div>
+      <div class="nav__item"><a class="nav__link" href="https://github.com/prasanjit101/sidehands-ai/blob/main/PRIVACY.md">Privacy</a></div>
+    </nav>
+    <div class="nav__actions">
+      <a class="btn btn--primary" data-install="nav" href="https://github.com/prasanjit101/sidehands-ai/releases">Download for Chrome</a>
+    </div>
+    <button class="nav__toggle" type="button" aria-expanded="false" aria-label="Menu"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M2 5h14M2 13h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
+  </div>
+</header>
+
+<main id="top">
+  <section class="hero hero--centred" data-enter aria-labelledby="hero-h">
+    <div class="wrap"><div class="hero-text">
+      <div class="hero__c">
+        <h1 id="hero-h">An AI agent for one browser tab</h1>
+        <p class="hero__lead">Describe a task in the sidebar. The agent reads the page, clicks, types and draws there while you work in other tabs.</p>
+        <div class="btn-row">
+          <a class="btn btn--primary" data-install="hero" href="https://github.com/prasanjit101/sidehands-ai/releases">Download for Chrome</a>
+          <a class="btn btn--secondary" href="https://github.com/prasanjit101/sidehands-ai">Read the source</a>
+        </div>
+        <p class="t-small muted">Version 0.1.0, for Chrome and Edge 142 or later.</p>
+      </div>
+      <div class="strip-nav">
+        <button type="button" aria-pressed="true">Draw a flowchart</button>
+        <button type="button" aria-pressed="false">Sketch a chicken</button>
+        <button type="button" aria-pressed="false">Triage issues</button>
+      </div>
+      <div class="strip" role="group" aria-label="Example tasks" tabindex="0">
+        <picture>
+          <source media="(max-width: 1023px)" srcset="assets/shots/window-whiteboard.webp" width="1520" height="1672">
+          <img src="assets/shots/wide-whiteboard.webp" alt="A signup flowchart of five boxes joined by arrows on an Excalidraw board, and the Sidehands sidebar beside it with the task that asked for it" width="2560" height="1600" fetchpriority="high">
+        </picture>
+        <picture>
+          <source media="(max-width: 1023px)" srcset="assets/shots/window-sketch.webp" width="1520" height="1672">
+          <img src="assets/shots/wide-sketch.webp" alt="A line drawing of a chicken on an Excalidraw board, and the Sidehands sidebar beside it with the request and the agent's answer" width="2560" height="1600">
+        </picture>
+        <picture>
+          <source media="(max-width: 639px)" srcset="assets/shots/result.webp" width="752" height="904">
+          <source media="(max-width: 1023px)" srcset="assets/shots/window-issues.webp" width="1520" height="1672">
+          <img src="assets/shots/wide-issues.webp" alt="A GitHub issue list with bugs marked, and the Sidehands sidebar beside it naming the two issues to pick up first" width="2560" height="1600">
+        </picture>
+      </div>
+    </div></div>
+  </section>
+
+  <section class="section statement" id="tab" data-moment="word-highlight" aria-label="One tab">
+    <div class="wrap">
+      <p class="mo-wh__text">The sidebar belongs to <strong>the tab you opened it on</strong>. The agent works there in the background and never reads or controls your other tabs.</p>
+    </div>
+  </section>
+
+  <section class="section" id="how" aria-labelledby="how-h">
+    <div class="wrap">
+      <div class="section-head"><h2 id="how-h">Three steps in a Sidehands task</h2></div>
+      <ol class="shots">
+        <li><h3>Describe the task</h3><p>Write it the way you would to a colleague, in the sidebar of the tab it concerns.</p><img src="assets/shots/task.webp" alt="The sidebar with a task typed: triage the newest issues, collect them, mark the Windows bugs" width="752" height="904" loading="lazy"></li>
+        <li><h3>Approve the agent’s script</h3><p>A script that changes the page is shown in full, and waits for your answer.</p><img src="assets/shots/approval.webp" alt="The script source with three buttons: Allow once, Allow this tool for this task, Reject" width="752" height="904" loading="lazy"></li>
+        <li style="--from: 0%"><h3>Export the table</h3><p>You get a written answer, and the rows it collected to download as CSV or JSON.</p><img src="assets/shots/data.webp" alt="The collected issues as a table, with JSON and CSV buttons above it" width="752" height="904" loading="lazy"></li>
+      </ol>
+    </div>
+  </section>
+
+  <section class="section" id="needs" aria-labelledby="needs-h">
+    <div class="wrap">
+      <div class="section-head"><h2 id="needs-h">Extension requirements</h2></div>
+      <dl class="specs">
+        <div><dt>Browser</dt><dd><span class="nb"><img src="assets/icons/google-chrome.svg" alt="" width="20" height="20" loading="lazy">Chrome</span> or <span class="nb"><img src="assets/icons/microsoft-edge.svg" alt="" width="20" height="20" loading="lazy">Microsoft</span> Edge, version 142 or later, on a computer.</dd></div>
+        <div><dt>Model</dt><dd>Your own API key for <span class="nb"><img src="assets/icons/vercel-icon.svg" alt="" width="20" height="18" loading="lazy">Vercel</span> AI Gateway, <span class="nb"><img src="assets/icons/openrouter-icon-mono.svg" alt="" width="20" height="14" loading="lazy">OpenRouter</span> or <span class="nb"><img src="assets/icons/opencode-icon.svg" alt="" width="16" height="20" loading="lazy">OpenCode</span> Go.</dd></div>
+        <div><dt>Price</dt><dd>Free, under AGPL-3.0. You pay the model provider for what you use.</dd></div>
+        <div><dt>Data</dt><dd>No account, and nothing is sent to us. Page text goes to the provider you chose; sessions and tables stay in the browser.</dd></div>
+        <div><dt>Limits</dt><dd>One task runs at a time. While it runs, the browser shows a “started debugging this browser” bar, and Cancel on that bar stops the task.</dd></div>
+      </dl>
+    </div>
+  </section>
+</main>
+
+<footer class="footer closing" id="contact" aria-labelledby="close-h">
+  <div class="wrap">
+    <div class="closing__cta close--word">
+      <div class="section-head--split">
+        <div><h2 id="close-h">Try the agent on one tab</h2><p class="t-lead">A zip from GitHub that you load in developer mode. It is not in the Chrome Web Store yet.</p></div>
+        <a class="btn btn--primary" data-install="close" href="https://github.com/prasanjit101/sidehands-ai/releases">Download for Chrome</a>
+      </div>
+      <p class="close__word" aria-hidden="true">Sidehands AI</p>
+    </div>
+    <div class="closing__links">
+      <div class="footer__legal">
+        <span>&copy; 2026 Sidehands AI</span>
+        <span class="footer__links">
+          <a href="https://github.com/prasanjit101/sidehands-ai">Source code</a>
+          <a href="https://github.com/prasanjit101/sidehands-ai/blob/main/docs/usage.md">Guide</a>
+          <a href="https://github.com/prasanjit101/sidehands-ai/blob/main/PRIVACY.md">Privacy</a>
+          <a href="https://github.com/prasanjit101/sidehands-ai/blob/main/SECURITY.md">Security</a>
+        </span>
+        <span class="credits">Product names and logos are trademarks of their owners.</span>
+      </div>
+    </div>
+  </div>
+</footer>
+
+<script type="module" src="assets/system.js"></script>
+<script type="module" src="assets/motion/motion.js"></script>
+<script>
+// The hero's strip scrolls and swipes by itself; the buttons move it, and follow it.
+const strip = document.querySelector('.strip'), picks = [...document.querySelectorAll('.strip-nav button')];
+picks.forEach((b, i) => b.addEventListener('click', () =>
+  strip.scrollTo({ left: i * strip.clientWidth, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })));
+strip.addEventListener('scroll', () => {
+  const at = Math.round(strip.scrollLeft / strip.clientWidth);
+  picks.forEach((b, i) => b.setAttribute('aria-pressed', i === at));
+}, { passive: true });
+</script>
+<script>
+// One event for the main action, by where it was clicked. Absent when Glance is blocked or has no site id.
+addEventListener('click', (e) => {
+  const a = e.target.closest('[data-install]');
+  if (a) window.glance?.('install', { from: a.dataset.install });
+});
+</script>
+</body>
+</html>

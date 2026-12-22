@@ -197,7 +197,7 @@ Run these on branded Chrome 142 and on current stable, with the unpacked build (
    Repeat with an extension reload.
 8. **Badge** (A15). With the action pinned, the `•`/`!` badge is visible while on B and survives A's navigations.
 9. **Sidebar UI:**
-   - dark-mode contrast of the warning, chip, and pill colours;
+   - contrast of the warning, chip, and pill colours;
    - keyboard order: header, then attention card, then composer;
    - screen readers announce status changes and attention only, never streamed text;
    - a Trojan Source sample in an approval card at 360 px width shows its markers;

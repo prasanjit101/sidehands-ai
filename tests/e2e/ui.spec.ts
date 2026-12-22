@@ -32,10 +32,12 @@ test('the panel renders its own type scale, not the browser’s 75% extension de
   });
   expect(first.body).toBe('14px');
   expect(first.input).toBe('14px');
-  // The face comes from the stylesheet, not from the injected default's bare `system-ui`.
-  expect(first.family).toContain('-apple-system');
+  // The face comes from the stylesheet, not from the injected default's bare `system-ui`, and its file ships in the
+  // extension and loads under the page's CSP: a missing font would fall back without any error.
+  expect(first.family).toContain('Reddit Sans');
+  expect(await sb.evaluate(async () => (await document.fonts.load('14px "Reddit Sans"')).map((f) => f.status))).toEqual(['loaded']);
 
-  // Meta is a step down from that body text, never smaller than the caps labels above it in the hierarchy.
+  // Meta is a step down from that body text, never below 12 px.
   const meta = await sb.evaluate(() => {
     const trigger = document.querySelector('#model') as HTMLElement | null;
     return trigger ? getComputedStyle(trigger).fontSize : null;

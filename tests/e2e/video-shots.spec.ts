@@ -22,7 +22,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium, type CDPSession, type Page } from '@playwright/test';
 import { callTool, done, gate, GatewayStub, lastOutcome, refIn, toolResults, userTexts, type ModelRequest, type Step } from './gateway-stub';
-import { expect, openSidebarPage, openTab, test, type ExtensionBrowser } from './harness';
+import { emulate, expect, openSidebarPage, openTab, shot, test, type ExtensionBrowser } from './harness';
 
 /** Service-worker global inside sw.evaluate() bodies. */
 declare const chrome: typeof import('wxt/browser').browser;
@@ -622,49 +622,6 @@ test('launch video states', async ({ ext }) => {
   await story.close();
 });
 
-/**
- * Viewport and DPR through a CDP session that stays attached for the page's lifetime (detaching drops the override):
- * Playwright's connectOverCDP pages have no viewport of their own (noDefaults), and its screenshots come out at DPR 1
- * there, so screenshots go through this session too. Reduced motion stops the Running pill's pulse (the sidebar's own
- * prefers-reduced-motion rule), so a frame does not depend on when it was taken.
- */
-async function emulate(ext: ExtensionBrowser, page: Page, m: { width: number; height: number; deviceScaleFactor: number }): Promise<CDPSession> {
-  const cdp = await ext.context.newCDPSession(page);
-  await cdp.send('Emulation.setDeviceMetricsOverride', { ...m, mobile: false });
-  await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
-  return cdp;
-}
-
-/**
- * A device-pixel screenshot, with the text caret hidden for the moment of capture (as Playwright's own screenshots do).
- * Taken until two frames in a row are identical: headless compositing can hand back a frame with a tile not yet drawn.
- */
-async function shot(cdp: CDPSession): Promise<Buffer> {
-  const css = '*, *::before, *::after { caret-color: transparent !important; }';
-  await cdp.send('Runtime.evaluate', {
-    expression: `(() => { const s = document.createElement('style'); s.id = '__shot'; s.textContent = ${JSON.stringify(css)}; document.documentElement.append(s); })()`,
-  });
-  const frame = async () => {
-    // A background tab runs no animation frames: the timeout stands in.
-    await cdp.send('Runtime.evaluate', { expression: 'new Promise((r) => { requestAnimationFrame(() => requestAnimationFrame(r)); setTimeout(r, 150); })', awaitPromise: true });
-    const { cssVisualViewport: v } = await cdp.send('Page.getLayoutMetrics');
-    const { data } = await cdp.send('Page.captureScreenshot', {
-      format: 'png',
-      clip: { x: 0, y: 0, width: v.clientWidth, height: v.clientHeight, scale: 1 },
-      captureBeyondViewport: true,
-    });
-    return Buffer.from(data, 'base64');
-  };
-  let last = await frame();
-  for (let i = 0; i < 4; i++) {
-    const next = await frame();
-    if (next.equals(last)) break;
-    last = next;
-  }
-  await cdp.send('Runtime.evaluate', { expression: "document.getElementById('__shot')?.remove()" });
-  return last;
-}
-
 /** Pixel comparison in the browser (no image dependency): differing pixels and their bounding box in CSS px. */
 async function compare(page: Page, a: Buffer, b: Buffer): Promise<string> {
   const r = await page.evaluate(
@@ -778,7 +735,7 @@ ${notes.map((n) => `- ${n}`).join('\n')}
 - Snapshot scripts: each \`.html\` has one inline script that re-opens the model popover (\`data-popover-open\`), restores
   \`data-scroll-top\`/\`data-scroll-left\` and refocuses \`data-focused\` (the composer's focus ring). Without it the HTML still
   renders, but scrolled to the top and with the menu closed.
-- Computed font families in the sidebar: ${fonts.map((f) => `\`${f}\``).join(', ')}. All are system fonts; the snapshots load no font file.
+- Computed font families in the sidebar: ${fonts.map((f) => `\`${f}\``).join(', ')}. The snapshots carry the bundled Reddit Sans inline.
 
 ## Activity-log rows (tool, status, summary), session 1
 

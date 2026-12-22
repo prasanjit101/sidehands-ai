@@ -80,10 +80,10 @@ content scripts and no access to other sites' storage. Each permission and what 
 
 | | |
 | --- | --- |
-| ![A task running on a real GitHub issue list](store/screenshots/01-task-running.png) | ![The approval card before an action script runs](store/screenshots/02-approval.png) |
-| A task running on the tab it is bound to, each step in the activity log. | An action script, shown in full with its declared effects, before it is allowed to run. |
-| ![A finished result with its evidence collapsed](store/screenshots/03-result.png) | |
-| A finished answer, markdown rendered, with the evidence one click away and the page changed in place. | |
+| ![A flowchart the agent drew on an Excalidraw board](store/screenshots/01-whiteboard.png) | ![The approval card before an action script runs](store/screenshots/02-approval.png) |
+| A flowchart the agent drew on the tab it is bound to, beside the task that asked for it. | An action script, shown in full with its declared effects, before it is allowed to run. |
+| ![A finished result with its evidence collapsed](store/screenshots/03-result.png) | ![A chicken the agent sketched on an Excalidraw board](store/screenshots/04-sketch.png) |
+| A finished answer, markdown rendered, with the evidence one click away and the page changed in place. | A sketch from a four-word request, with the picture the agent took to check its work. |
 
 ## Enabling WebMCP (optional)
 

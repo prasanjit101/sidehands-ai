@@ -18,22 +18,23 @@ directly.
 | --- | --- |
 | Chrome or Edge **142 or later**, on desktop | The same build runs in both. |
 | An API key | Vercel AI Gateway, OpenRouter, or OpenCode Go. See [Choosing a provider](#choosing-a-provider-and-model). |
-| The extension loaded | `pnpm build`, then **Load unpacked** on `.output/chrome-mv3`. See [Install](#install). |
+| The extension loaded | A zip you load in developer mode, or a build from source. See [Install](#install). |
 
 ### Install
 
-```sh
-pnpm install
-pnpm build
-```
+1. Download `sidehands-ai-<version>-chrome.zip` (Edge: `-edge.zip`) from
+   [Releases](https://github.com/prasanjit101/sidehands-ai/releases) and unpack it into a folder you will keep. The browser
+   loads the extension from there each time it starts.
+2. Open `chrome://extensions` (Edge: `edge://extensions`).
+3. Turn on **Developer mode**.
+4. Click **Load unpacked** and choose the unpacked folder.
+5. Pin **Sidehands AI** from the puzzle-piece menu so its button is always visible.
 
-1. Open `chrome://extensions` (Edge: `edge://extensions`).
-2. Turn on **Developer mode**.
-3. Click **Load unpacked** and choose `.output/chrome-mv3`.
-4. Pin **Sidehands AI** from the puzzle-piece menu so its button is always visible.
+To build it yourself instead, run `pnpm install` and `pnpm build`, then choose `.output/chrome-mv3` in step 4.
 
-After you rebuild, click the reload icon on the extension's card. Reloading counts as a browser restart: unfinished
-tasks become *interrupted* and a session-only key is cleared (see [Closing things](#closing-the-sidebar-the-tab-or-the-browser)).
+After you rebuild, or replace the folder's contents with a newer version, click the reload icon on the extension's card.
+Reloading counts as a browser restart: unfinished tasks become *interrupted* and a session-only key is cleared (see
+[Closing things](#closing-the-sidebar-the-tab-or-the-browser)).
 
 ## Your first task
 

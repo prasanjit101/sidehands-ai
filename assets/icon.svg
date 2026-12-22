@@ -1,5 +1,5 @@
 <!-- Source for public/icon/*.png. A browser window whose sidebar (green, with the AI spark) drives a cursor on the
-     page: the tab-bound sidebar agent (spec §1). Colours are the sidebar's tokens (styles.css). Artwork is a 96px tile;
+     page: the tab-bound sidebar agent (spec §1). The bright green is the mark's own; the UI's green is deeper, to read on white. Artwork is a 96px tile;
      the 128px PNG adds 16px of transparent padding per Chrome Web Store icon guidance, smaller sizes fill the canvas. -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96">
   <defs>

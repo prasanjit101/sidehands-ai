@@ -8,7 +8,7 @@ _Last updated: see the repository's commit history for this file. Applies to Sid
 
 ## Summary
 
-- **There is no server we operate.** The extension has no backend, no telemetry, no analytics, no crash reporting, no
+- **The extension talks to no server we operate.** It has no backend, no telemetry, no analytics, no crash reporting, no
   ads, and no third-party scripts.
 - **Nothing is sent anywhere unless you start a task.** When you do, the data needed for that task goes to the model
   provider **you** chose with **your** API key. That provider, and the maker of the model you selected, handle it under
@@ -113,6 +113,16 @@ The store's "Privacy practices" form for this extension should be answered as fo
 - **Website content** — Yes: text, structure, and (on request) a screenshot of the tab you assigned.
 - **Certification:** the data is not sold to third parties; it is not used or transferred for purposes unrelated to the
   extension's single purpose; it is not used to determine creditworthiness or for lending.
+
+## The website
+
+This section is about the extension's landing page only. The extension itself contains none of this.
+
+The page counts visits with [Glance](https://glance.byjit.com), an analytics service we host ourselves. It sets no
+cookies. For each page view, and each click on a download or outside link, it receives the page address, the referring
+page, the screen width, the time zone, and the browser's user agent. From those it derives the browser, operating
+system, device type, and approximate country and region. Your IP address is used to compute a visitor hash with a salt
+that changes every day; the address itself is not stored, and a visitor cannot be followed from one day to the next.
 
 ## Children
 

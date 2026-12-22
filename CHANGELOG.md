@@ -9,7 +9,16 @@ Versions below 1.0 are a preview: behaviour can change between minor versions, a
 
 ## [Unreleased]
 
-Nothing yet.
+### Changed
+
+- **The sidebar has the landing page's look.** Light instead of dark, Reddit Sans (bundled, no remote font), one deep
+  green, no capitals, and tints only for a status that is live, waiting or wrong.
+- An approval card for an action script states its purpose once.
+
+### Fixed
+
+- The data preview's Previous and Next arrows were squeezed to dots.
+- Links in Settings used the browser's default colours.
 
 ## [0.1.0] — 2026-11-25
 

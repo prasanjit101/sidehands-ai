@@ -13,7 +13,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium, test as base, type Browser, type BrowserContext, type Page, type Worker } from '@playwright/test';
+import { chromium, test as base, type Browser, type BrowserContext, type Page, type Worker, type CDPSession } from '@playwright/test';
 
 /** Service-worker global inside sw.evaluate() bodies (those functions run in the extension, not Node). */
 declare const chrome: typeof import('wxt/browser').browser;
@@ -463,4 +463,47 @@ export class Cdp {
       await chrome.debugger.detach({ tabId }).catch(() => {});
     }, this.tabId);
   }
+}
+
+/**
+ * Viewport and DPR through a CDP session that stays attached for the page's lifetime (detaching drops the override):
+ * Playwright's connectOverCDP pages have no viewport of their own (noDefaults), and its screenshots come out at DPR 1
+ * there, so screenshots go through this session too. Reduced motion stops the Running pill's pulse (the sidebar's own
+ * prefers-reduced-motion rule), so a frame does not depend on when it was taken.
+ */
+export async function emulate(ext: ExtensionBrowser, page: Page, m: { width: number; height: number; deviceScaleFactor: number }): Promise<CDPSession> {
+  const cdp = await ext.context.newCDPSession(page);
+  await cdp.send('Emulation.setDeviceMetricsOverride', { ...m, mobile: false });
+  await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+  return cdp;
+}
+
+/**
+ * A device-pixel screenshot, with the text caret hidden for the moment of capture (as Playwright's own screenshots do).
+ * Taken until two frames in a row are identical: headless compositing can hand back a frame with a tile not yet drawn.
+ */
+export async function shot(cdp: CDPSession): Promise<Buffer> {
+  const css = '*, *::before, *::after { caret-color: transparent !important; }';
+  await cdp.send('Runtime.evaluate', {
+    expression: `(() => { const s = document.createElement('style'); s.id = '__shot'; s.textContent = ${JSON.stringify(css)}; document.documentElement.append(s); })()`,
+  });
+  const frame = async () => {
+    // A background tab runs no animation frames: the timeout stands in.
+    await cdp.send('Runtime.evaluate', { expression: 'new Promise((r) => { requestAnimationFrame(() => requestAnimationFrame(r)); setTimeout(r, 150); })', awaitPromise: true });
+    const { cssVisualViewport: v } = await cdp.send('Page.getLayoutMetrics');
+    const { data } = await cdp.send('Page.captureScreenshot', {
+      format: 'png',
+      clip: { x: v.pageX, y: v.pageY, width: v.clientWidth, height: v.clientHeight, scale: 1 }, // clip is in document px
+      captureBeyondViewport: true,
+    });
+    return Buffer.from(data, 'base64');
+  };
+  let last = await frame();
+  for (let i = 0; i < 4; i++) {
+    const next = await frame();
+    if (next.equals(last)) break;
+    last = next;
+  }
+  await cdp.send('Runtime.evaluate', { expression: "document.getElementById('__shot')?.remove()" });
+  return last;
 }

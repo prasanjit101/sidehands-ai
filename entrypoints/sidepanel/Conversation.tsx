@@ -322,7 +322,8 @@ export function AttentionCard({ req, sessionId, send }: { req: AttentionRequest;
           code or text look different from what actually runs. Reject it unless you expected them.
         </div>
       )}
-      {req.proposal && (
+      {/* An action script's proposal is its purpose, which its facts already give. */}
+      {req.proposal && !(a?.kind === 'action_script' && a.purpose === req.proposal) && (
         <>
           {/* A question is not a proposal: the card names what the agent is asking for. */}
           <div className="label">{req.category === 'information' ? 'Question' : 'Proposed'}</div>

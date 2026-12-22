@@ -16,7 +16,7 @@ The tab-specific sidebar renders the worker's `PanelState` for exactly one tab a
 | `entrypoints/sidepanel/Panels.tsx` | Datasets (preview, export, delete), task grants, page tools, the notifications toggle, debug view, `ConfirmButton`, `ErrorText`. |
 | `entrypoints/sidepanel/Credentials.tsx` | Key setup, passkey unlock, Lock and Forget, privacy and limits notes. |
 | `entrypoints/sidepanel/reveal.ts` | Turns hidden and bidi characters in model- or page-supplied text into visible `⟨U+XXXX⟩` markers. |
-| `entrypoints/sidepanel/styles.css` | Light and dark tokens (including the one type scale and spacing rhythm every rule uses), plus the code-block rules that the approval card's safety depends on. |
+| `entrypoints/sidepanel/styles.css` | The colour tokens and the bundled font face (including the one type scale and spacing rhythm every rule uses), plus the code-block rules that the approval card's safety depends on. |
 
 ## Spec sections implemented
 
@@ -130,12 +130,13 @@ Malformed events and events from a superseded Port are ignored.
 
 `useCommand` reports `uncertain` so callers never resend uncertain commands as-is.
 
-**Look and feel.** The panel is dark only, with one accent green: it sits beside a bright page all day, and a second
-brightness in the same window was worse than a theme toggle. `styles.css` is the whole visual language — one token set for
-ink, surface, border and the single accent, one type scale (`--fs-2xs` to `--fs-lg`, so nothing picks its own size), one
+**Look and feel.** The panel is light only and shares the landing page's look (`site/index.html`): ink on white, Reddit
+Sans, one deep green. The font ships in the extension (`public/fonts`, SIL OFL 1.1, Latin subset), because an extension
+page loads no remote font (spec §13); other scripts fall back to the system face. `styles.css` is the whole visual language — one token set for
+ink, surface, border and the single accent, one type scale (`--fs-xs` to `--fs-xl`, so nothing picks its own size), one
 space rhythm, four radii — and no rule invents a colour or a size. Accent is reserved for what is live (running, the
 result) and for the action that moves a task on; everything else is a tint or a hairline. Contrast is budgeted, not
-eyeballed: body, secondary and micro-label text are all above 4.5:1 on every surface. Your messages are soft green bubbles
+eyeballed: body, secondary and label text are all above 4.5:1 on every surface. Your messages are grey-tinted bubbles
 on the right (their speaker label stays for screen readers only; steering is named), agent text is plain, a tool call is
 one quiet row, and the result is a green-tinted card.
 
@@ -168,7 +169,7 @@ this tab at the user's request, spec §8.1; disabled while this tab's task is ac
 (two-step, `ConfirmButton`). `Open here` is disabled while this tab's task runs, with a line saying why. The menu also
 states the scope of "here": `This tab · <tab title>`.
 
-**Look and hierarchy.** One type scale (`--fs-2xs` 11 caps label and badge, `--fs-xs` 12 meta/pill/tab, `--fs-sm` 13 secondary, buttons and code, `--fs-md` 14 body, message and composer text, `--fs-lg` 15 task and card titles; markdown headings step up to 16–17 only) and one spacing rhythm (`--gap`, `--pad`). No rule picks its own size, so "somewhere too big, somewhere too small" cannot come back one rule at a time. The baseline is 14 px, not 13: a 380 px sidebar is read at arm's length beside 16 px page content, and 13 px made the conversation and the composer read as fine print. Weight and colour carry the hierarchy that size cannot: a card title is 15 px/650 in `--fg`, a field label is 12 px/600 above its input, and prose that explains the UI is `p.muted` at 12 px. Accent is reserved for the one action that moves a task on (send, Resume, Allow, Save key); `button.danger` has its own colour and border at rest, so a destructive control never hides as grey text beside a neutral one; every other control is a bordered surface button, legible on a card without hovering it. Cards and banners are flat bordered surfaces — the only shadow is the `⋮` popup — and the selected tab is the one raised segment, not another outline.
+**Look and hierarchy.** One type scale (`--fs-xs` 12 label/meta/pill, nothing smaller and nothing in capitals, `--fs-sm` 13 secondary, buttons and code, `--fs-md` 14 body, message and composer text, `--fs-lg` 15 task and card titles, `--fs-xl` 22 the empty panel's headline; markdown headings step up to 16–17 only) and one spacing rhythm (`--gap`, `--pad`). No rule picks its own size, so "somewhere too big, somewhere too small" cannot come back one rule at a time. The baseline is 14 px, not 13: a 380 px sidebar is read at arm's length beside 16 px page content, and 13 px made the conversation and the composer read as fine print. Weight and colour carry the hierarchy that size cannot: a card title is 15 px/500 in `--fg`, a field label is 12 px/600 above its input, and prose that explains the UI is `p.muted` at 12 px. Accent is reserved for the one action that moves a task on (send, Resume, Allow, Save key); `button.danger` has its own colour and border at rest, so a destructive control never hides as grey text beside a neutral one; every other control is a bordered surface button, legible on a card without hovering it. Cards are flat tinted surfaces without a border; the only shadow is a menu's. A status earns a tint only when it is live, waiting or wrong: idle, stopped and done are plain words.
 
 **Conversation.** Assistant messages and the result render as markdown (`Markdown.tsx`: `react-markdown` with `remark-gfm`), after `reveal()` so hidden characters still show as `⟨U+…⟩`. Raw HTML in model output is never parsed — there is no `rehype-raw` and no `dangerouslySetInnerHTML` — so a `<script>` in the text stays text; links keep react-markdown's default URL sanitization and open in a new tab with `rel="noopener noreferrer"`. The result card shows the model's short summary (the prompt asks for at most four lines) as markdown, and its supporting evidence inside a collapsed `details.evidence` (summary "Evidence"). Everything else stays plain text in `.text`: user messages, status, errors, evidence, tool summaries, and the attention card's fields. A user entry that carried files shows them under the message as one muted line, `Attached: a.md, b.csv`, taken from the entry's `files` names.
 
@@ -346,7 +347,7 @@ the "belongs to another tab" notice over them.
 - Screen readers announce only status changes and attention arrival, never streamed text.
 - Tab switch and return: Phase 0 showed the Port stays alive. The view keeps its local state, such as drafts and open previews.
 - Explicit close: `sidePanel.close` from Stop and close, and the native close button. The worker classifies both.
-- Dark mode contrast of the warning, chip, and pill colours.
+- Contrast of the warning, chip, and pill colours.
 
 ## Tests
 
