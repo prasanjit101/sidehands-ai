@@ -75,6 +75,11 @@ jobs:
       - name: Install Chromium
         run: pnpm exec playwright install --with-deps chromium
 
+      # Ubuntu 23.10+ blocks the user namespaces Chromium's sandbox needs, and Chromium then refuses to start. Allowing
+      # them keeps the sandbox on, as users run it; --no-sandbox would test a different browser.
+      - name: Let Chromium use its sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       # No key and no network to a provider: the model is a scripted Gateway stub inside the
       # service worker. See tests/e2e/README.md.
       - name: End-to-end tests

@@ -966,7 +966,7 @@ test('J9 a key never appears in storage, journal, or diagnostics; Remember needs
   });
   await sb.getByLabel('Remember on this device').check();
   await sb.getByRole('button', { name: 'Save key' }).click();
-  await expect(sb.getByText(/didn’t create a passkey/)).toBeVisible({ timeout: 20_000 });
+  await expect(sb.getByText(/passkey couldn’t unlock a key on this device, so the key wasn’t saved/)).toBeVisible({ timeout: 20_000 });
   const remembered = (await ext.sw.evaluate(() => chrome.storage.local.get(null))) as Record<string, unknown>;
   expect(remembered.gatewayKeyPasskey).toBeUndefined();
   expect(remembered.gatewayKeyEncrypted).toBeUndefined();
