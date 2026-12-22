@@ -3,10 +3,12 @@ version: 2
 updates:
   # The AI SDK and its provider packages are pinned exactly and upgraded deliberately (spec §18: recheck the service
   # worker on every AI SDK upgrade), so they are grouped into one PR that a human reads rather than five that get merged.
+  # 7.1.15 was held back: a quota error inside the stream ended the turn as a success, and text streamed before a dropped
+  # connection was lost (tests/unit/ai-sdk-engine.test.ts fails on both).
   - package-ecosystem: npm
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     open-pull-requests-limit: 5
     groups:
       ai-sdk:
@@ -20,3 +22,7 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    groups:
+      actions:
+        patterns:
+          - '*'

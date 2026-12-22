@@ -12,6 +12,8 @@ Versions below 1.0 are a preview: behaviour can change between minor versions, a
 ### Added
 
 - **Dark theme**, under **Settings → Appearance**. Light stays the default.
+- Three or more finished steps in a row fold into one line, which opens to show them. A failed or running step stays
+  in view.
 
 ### Changed
 
