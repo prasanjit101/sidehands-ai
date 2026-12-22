@@ -9,6 +9,10 @@ Versions below 1.0 are a preview: behaviour can change between minor versions, a
 
 ## [Unreleased]
 
+### Added
+
+- **Dark theme**, under **Settings → Appearance**. Light stays the default.
+
 ### Changed
 
 - **The sidebar has the landing page's look.** Light instead of dark, Reddit Sans (bundled, no remote font), one deep

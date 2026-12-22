@@ -268,7 +268,8 @@ sees only a short preview, never the whole dataset.
 - **Earlier sessions** (newest 20) lists sessions no open tab is showing: after a restart, from a closed tab, or replaced
   by New session. **Open here** attaches one to the current tab without resuming it; **Delete** removes it. They are
   deleted automatically after 30 days untouched.
-- **Settings** holds the key state, **Lock**, **Forget key**, the privacy note, **Clear history** (this tab's sessions)
+- **Settings** holds the key state, **Lock**, **Forget key**, the **Dark theme** switch (light is the default; it changes
+  every open sidebar and is remembered), the privacy note, **Clear history** (this tab's sessions)
   and **Clear all history and settings** (everything not running).
 - **Debug** shows the tab, session, run, engine, model, usage and WebMCP status. **Export diagnostics** saves a redacted
   JSON file with no key, field values, task text, page text or URL. Attach it to bug reports.

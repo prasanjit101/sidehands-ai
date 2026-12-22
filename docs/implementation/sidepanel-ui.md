@@ -130,8 +130,9 @@ Malformed events and events from a superseded Port are ignored.
 
 `useCommand` reports `uncertain` so callers never resend uncertain commands as-is.
 
-**Look and feel.** The panel is light only and shares the landing page's look (`site/index.html`): ink on white, Reddit
-Sans, one deep green. The font ships in the extension (`public/fonts`, SIL OFL 1.1, Latin subset), because an extension
+**Look and feel.** The panel is light by default and shares the landing page's look (`site/index.html`): ink on white,
+Reddit Sans, one deep green. **Settings → Appearance → Dark theme** swaps the colour tokens, and nothing else, for the
+same roles on near-black with the icon's mint green (`:root[data-theme='dark']`). The font ships in the extension (`public/fonts`, SIL OFL 1.1, Latin subset), because an extension
 page loads no remote font (spec §13); other scripts fall back to the system face. `styles.css` is the whole visual language — one token set for
 ink, surface, border and the single accent, one type scale (`--fs-xs` to `--fs-xl`, so nothing picks its own size), one
 space rhythm, four radii — and no rule invents a colour or a size. Accent is reserved for what is live (running, the
@@ -263,9 +264,14 @@ with a `ViewBar` (back to the conversation, "Output of this task").
 **Settings** (the header gear). One card per provider whose key is set: its state (remembered or session-only), Lock and
 Forget, and what Lock does — it clears the key from memory until the passkey unlocks it again, keeps the encrypted copy on
 this device, and happens by itself when the browser closes. Then a card naming any provider whose remembered key is only
-locked (it is unlocked on its own card in the conversation, where the task that needs it starts), the **Notifications**
-card, the privacy note, **Delete** (spec §13), and the Debug section. Deleting data is a setting: it used to sit inside
+locked (it is unlocked on its own card in the conversation, where the task that needs it starts), the **Appearance** and
+**Notifications** cards, the privacy note, **Delete** (spec §13), and the Debug section. Deleting data is a setting: it used to sit inside
 the list of earlier tasks, where a destructive action sat as one row among many.
+
+The appearance card holds one checkbox, **Dark theme** (`ThemeSetting`). The choice is the panel's own and never reaches the
+worker: it sits in the extension pages' `localStorage`, because that is the one store `public/theme.js` can read before
+the first paint; from anywhere else a dark panel would open with a white flash. The `storage` event carries a change to
+every open sidebar. Light stores nothing, and **Clear everything** goes back to it.
 
 The notifications card holds one checkbox, **Notify me when a task needs me** (`NotifySetting`). The granted optional
 `notifications` permission *is* the setting: the box reads `permissions.contains()` on mount, checking it calls

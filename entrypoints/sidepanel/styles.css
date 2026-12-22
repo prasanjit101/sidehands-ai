@@ -16,8 +16,8 @@
 }
 
 :root {
-  /* Light only, like the landing page and most pages it sits beside. `color-scheme` also keeps form controls,
-     scrollbars and the caret light on a dark system. */
+  /* Light by default, like the landing page and most pages it sits beside; the dark colours follow this block.
+     `color-scheme` also keeps form controls, scrollbars and the caret in the theme whatever the system's is. */
   color-scheme: light;
 
   --bg: #ffffff;
@@ -78,6 +78,41 @@
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   accent-color: var(--accent);
+}
+
+/* Settings > Appearance (public/theme.js sets the attribute): the same roles on the landing page's near-black. Colours
+   only, so nothing moves between the two. */
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --bg: #0a0d0b;
+  --surface: #151917;
+  --surface-2: #1c211e;
+  --surface-3: #272e2a;
+  --fg: #eef2ef;
+  --muted: #a3aea8;
+  --faint: #929d97;
+  --border: #232a26;
+  --border-strong: #3d4742;
+
+  /* The icon's mint: the light theme's deep green is too dark to read here. */
+  --accent: #3ddc84;
+  --accent-hover: #5ce899;
+  --accent-fg: #04160c;
+  --accent-soft: #10241a;
+  --accent-border: #1f4a33;
+
+  --danger: #ff8a93;
+  --danger-soft: #2a1416;
+  --danger-border: #55272c;
+
+  --warn: #f0c268;
+  --warn-bg: #1e180c;
+  --warn-border: #4a3b1b;
+
+  --scrim: rgba(10, 13, 11, 0.9);
+
+  --shadow-pop: 0 16px 40px -12px rgba(0, 0, 0, 0.7), 0 2px 8px rgba(0, 0, 0, 0.4);
 }
 
 * {
@@ -282,7 +317,7 @@ textarea {
   resize: vertical;
 }
 
-/* Buttons: quiet by default (white, hairline border), so the one accent-filled button on screen is the
+/* Buttons: quiet by default (the panel's ground, hairline border), so the one accent-filled button on screen is the
    action that matters. */
 button {
   display: inline-flex;
@@ -977,7 +1012,7 @@ pre.code.full {
   padding: 5px;
 }
 
-/* In your own message the cards sit on a tint: they take the page's white instead of stacking two surfaces. */
+/* In your own message the cards sit on a tint: they take the panel's ground instead of stacking two surfaces. */
 .entry.kind-user .file-card {
   background: var(--bg);
 }
