@@ -44,7 +44,7 @@ nobody needs to rotate anything unless that file was ever copied elsewhere.
 Actions workflow that uploads `site` (the "Static HTML" starter with `path: site`): a branch deploy offers only `/` and
 `/docs`.
 
-- It has no canonical URL and no analytics id yet; [site/README.md](../site/README.md) lists what to fill in.
+- It is written for `sidehands.wizsbuild.com`; [site/README.md](../site/README.md) lists what is left before it goes live.
 - Its captures come from the same run as the store's (`store/README.md`), so regenerate them together.
 
 ---

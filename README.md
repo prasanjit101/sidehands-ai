@@ -398,4 +398,6 @@ corresponding source. The extension's **Settings → About** links back to this 
 publish to a store must come from a public fork, or ship its source with the package.
 
 Third-party dependencies keep their own licenses; `pnpm licenses list` enumerates them. The extension icon and the store
-artwork in [store/](store/) are part of this project and carry the same license.
+artwork in [store/](store/) are part of this project and carry the same license. The landing page ships third-party files
+under their own: [taste-skill](site/assets/LICENSE-taste-skill.txt) (MIT) and [Reddit Sans](site/assets/fonts/OFL.txt)
+(OFL 1.1, also in the extension); its product icons are CC0 drawings of their owners' trademarks.

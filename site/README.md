@@ -11,15 +11,16 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory site
 - `share.jpg` is a 1200×630 layout of its own, the hero's words beside the whole flowchart window: the page's first
   screen cuts the picture short at that size. Redo it when the hero's words change.
 - `assets/system.*`, `layout/`, `motion/` and `moments/` are kit files, kept as they came: page styles go in the
-  `<style>` block of `index.html`.
+  `<style>` block of `index.html`. They are MIT licensed; `assets/LICENSE-taste-skill.txt` has to stay with them.
 - `assets/fonts/` is Reddit Sans (SIL OFL 1.1), the same file the extension ships in `public/fonts/`.
 - The page's colours and type are the sidebar's (`entrypoints/sidepanel/styles.css`). Change them together.
 
 ## Before it goes live
 
-1. **Analytics.** Add the site in Glance and put its id in `data-site` on the script tag in `<head>`. While it is empty,
-   nothing is sent. The domain set in Glance must be the page's host, or its events are dropped.
-2. **Domain.** Fill in the `<link rel="canonical">` comment and make `og:image` an absolute URL.
+1. **DNS and hosting.** The page is written for `https://sidehands.wizsbuild.com/`: point that name at the host. To use
+   another domain, change `canonical`, `og:url` and `og:image` in `<head>`.
+2. **Glance.** The domain set for this site in Glance must be `sidehands.wizsbuild.com` (or `wizsbuild.com`), or its
+   events are dropped.
 3. **Links.** The download and source links point at the GitHub repository, so it has to be public, with a release.
 
 ## Analytics
