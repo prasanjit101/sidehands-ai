@@ -139,8 +139,8 @@ on, and is bound to that tab id. There is no global panel and no injected UI.
 `storage`
 
 ```
-Used to keep the user's preferences (chosen provider and model, the notifications toggle, whether the first-run notice
-was acknowledged) and the session-only API key in chrome.storage.session, which is limited to trusted extension
+Used to keep the user's preferences (chosen provider and model, the notifications toggle, the theme, whether the
+first-run notice was acknowledged) and the session-only API key in chrome.storage.session, which is limited to trusted extension
 contexts. Nothing in storage is transmitted anywhere.
 ```
 

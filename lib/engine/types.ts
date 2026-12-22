@@ -28,7 +28,9 @@ export type EngineEvent =
   | { type: 'tool_start'; callId: string; name: string }
   | { type: 'tool_end'; callId: string; name: string; isError: boolean }
   /** Accepted steering entered the turn (spec §3.6). */
-  | { type: 'steering_applied'; text: string };
+  | { type: 'steering_applied'; text: string }
+  /** The model request failed and is sent again after a wait. `discardText`: the text it streamed is void. */
+  | { type: 'retry'; attempt: number; of: number; discardText: boolean };
 
 export interface EngineUsage {
   inputTokens?: number;

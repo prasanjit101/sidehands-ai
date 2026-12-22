@@ -18,6 +18,7 @@ jobs:
   check:
     name: Typecheck, unit tests, build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -40,25 +41,10 @@ jobs:
       - name: Build
         run: pnpm build
 
-      - name: Package
-        run: pnpm zip
-
-      # The unpacked build is what a reviewer or a user loads. Keep it around for 14 days.
-      - uses: actions/upload-artifact@v4
-        with:
-          name: chrome-mv3-unpacked
-          path: .output/chrome-mv3
-          retention-days: 14
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: store-zips
-          path: .output/*.zip
-          retention-days: 14
-
   e2e:
     name: End-to-end (real extension, scripted provider)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -74,6 +60,11 @@ jobs:
 
       - name: Install Chromium
         run: pnpm exec playwright install --with-deps chromium
+
+      # Ubuntu 23.10+ blocks the user namespaces Chromium's sandbox needs, and Chromium then refuses to start. Allowing
+      # them keeps the sandbox on, as users run it; --no-sandbox would test a different browser.
+      - name: Let Chromium use its sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       # No key and no network to a provider: the model is a scripted Gateway stub inside the
       # service worker. See tests/e2e/README.md.

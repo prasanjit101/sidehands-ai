@@ -395,7 +395,10 @@ sent (see "Wiring" above).
 2. `DOM.getContentQuads` and `Page.getLayoutMetrics`. `visibleCenter()` clips the quads to the viewport and takes the
    center of the first visible one.
 3. OOPIF quads are frame-local, so the driver adds the owner iframe's content-box origin (`DOM.getFrameOwner` and
-   `DOM.getBoxModel`).
+   `DOM.getBoxModel`) to clip them. The input itself goes to the OOPIF's own session, in the frame's coordinates: sent
+   through the main session, Chrome can miss the frame in a background tab and acknowledge input that never arrived
+   (J22b on Linux). That session does not see the page around the frame, so the owner iframe is hit-tested there first
+   (`FRAME_HIT_FN`): a frame under an overlay is `not_interactable`.
 4. The hit test (`HIT_FN`) runs in the element's own document. The element must be connected, not disabled, and
    visible, and `elementFromPoint` must land on it, a descendant (shadow DOM included), or its `<label>`.
 5. Click-only refusals, so nothing escapes the tab or opens native UI that takes focus (spec §3.2, §9.4):
@@ -664,6 +667,7 @@ check whether leaving this page would show a leave-page prompt…".
 | `userInitiated` heuristic: page-script `history.back()` reads as the user; a user navigation inside an agent's expect window reads as the agent | Use the navigation initiator if Chrome exposes it to extensions |
 | `Page.setWebLifecycleState('active')` runs once at attach | Re-assert before each action if Phase 0 shows tabs freezing mid-run |
 | Pointer actions reach one cross-process level only; nested OOPIFs are `not_interactable` | Chain `DOM.getFrameOwner` offsets through each parent session |
+| An overlay over an OOPIF whose iframe sits in a same-origin frame, not the top document, is not noticed | Convert the point to that frame's coordinates before `FRAME_HIT_FN` |
 | Page functions run in the page's main world; a hostile page can lie about hit tests or `innerText` | Run them in a dedicated isolated world like the script runner |
 | `wait_for` text and whole-page `extract` miss a cross-origin frame of the same site (same process, no session of its own, unreadable from the page) | Read it through `Page.createIsolatedWorld` on its frame id |
 | New-tab check: frames named in other documents of the tab count as new tabs; `window.open` from a click handler is only detected afterwards (`needs_attention`, and the driver's `popup` signal for one that comes later), by which time Chrome has made the new tab active. The run pauses, but the foreground is already lost (spec §3.2 residual) | Search the whole frame tree for named targets; nothing can stop a page's own `window.open` without blocking popups for the user |

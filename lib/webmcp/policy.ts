@@ -55,21 +55,39 @@ export async function sha256Hex(text: string): Promise<string> {
 
 /**
  * JSON with object keys sorted; `undefined`/functions dropped from objects and `null` in arrays, as
- * JSON.stringify does. Below MAX_SCHEMA_DEPTH a subtree is plain JSON.stringify (iterative in V8),
- * so a page's deeply nested schema can't overflow the stack. Such a schema is already unusable
- * (validateArgs rejects it); its hash is still deterministic for the same listed text.
+ * JSON.stringify does. A loop, not recursion and not JSON.stringify on the whole: the page writes the
+ * schema, and one nested deeply enough overflows either (V8's own is iterative only for some objects),
+ * which would lose the frame's other tools.
  */
-function canonicalJson(v: unknown, depth = 0): string {
-  if (depth > MAX_SCHEMA_DEPTH) return JSON.stringify(v) ?? 'null';
-  if (Array.isArray(v)) return `[${v.map((x) => canonicalJson(x, depth + 1)).join(',')}]`;
-  if (v !== null && typeof v === 'object') {
+function canonicalJson(root: unknown): string {
+  let out = '';
+  /** What is left to write, last first: finished text, or a value still to expand. */
+  const todo: ({ text: string } | { value: unknown })[] = [{ value: root }];
+  for (let next = todo.pop(); next; next = todo.pop()) {
+    if ('text' in next) {
+      out += next.text;
+      continue;
+    }
+    const v = next.value;
+    if (v === null || typeof v !== 'object') {
+      out += JSON.stringify(v) ?? 'null';
+      continue;
+    }
+    const isArray = Array.isArray(v);
     const o = v as Record<string, unknown>;
-    const keys = Object.keys(o)
-      .filter((k) => o[k] !== undefined && typeof o[k] !== 'function')
-      .sort();
-    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(o[k], depth + 1)}`).join(',')}}`;
+    const keys = isArray
+      ? [...v.keys()].map(String)
+      : Object.keys(o)
+          .filter((k) => o[k] !== undefined && typeof o[k] !== 'function')
+          .sort();
+    out += isArray ? '[' : '{';
+    todo.push({ text: isArray ? ']' : '}' });
+    for (let i = keys.length - 1; i >= 0; i--) {
+      const k = keys[i]!;
+      todo.push({ value: o[k] }, { text: `${i ? ',' : ''}${isArray ? '' : `${JSON.stringify(k)}:`}` });
+    }
   }
-  return JSON.stringify(v) ?? 'null';
+  return out;
 }
 
 // ---------------------------------------------------------------------------------------------

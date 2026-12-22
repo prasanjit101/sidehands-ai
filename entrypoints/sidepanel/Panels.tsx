@@ -1,7 +1,7 @@
 // Secondary sidebar sections: datasets (spec §9.5.5), task grants (§10.1), helper tabs (§3.7), page tools (§9.6, A39),
-// the debug view (§14: technical details live only here), and the notifications setting (§10, §12.1).
+// the debug view (§14: technical details live only here), and the theme and notifications settings (§10, §12.1).
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { PanelState } from '../../lib/shared/protocol';
 import { openSidebar } from '../../lib/shared/sidebar';
 import type { DatasetSummary, SessionRecord } from '../../lib/shared/types';
@@ -388,6 +388,33 @@ export function Debug({ state, connected, send }: { state: PanelState; connected
       <p className="muted">Diagnostics are redacted: no key, field values, or page text.</p>
       <ErrorText error={error} />
     </>
+  );
+}
+
+// --- Appearance --------------------------------------------------------------------------------------
+
+/** Kept in the extension pages' own localStorage, where public/theme.js reads it before the first paint. Light keeps nothing. */
+export function setDarkTheme(dark: boolean) {
+  if (dark) localStorage.setItem('theme', 'dark');
+  else localStorage.removeItem('theme');
+  dispatchEvent(new Event('storage')); // the browser tells the other open sidebars, not the one that wrote it
+}
+
+const onThemeChange = (changed: () => void) => {
+  addEventListener('storage', changed);
+  return () => removeEventListener('storage', changed);
+};
+
+export function ThemeSetting() {
+  const dark = useSyncExternalStore(
+    onThemeChange,
+    () => localStorage.getItem('theme') === 'dark',
+    () => false, // rendered without a page (the unit tests): the default
+  );
+  return (
+    <label className="check">
+      <input type="checkbox" checked={dark} onChange={(e) => setDarkTheme(e.target.checked)} /> Dark theme
+    </label>
   );
 }
 

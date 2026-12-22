@@ -100,7 +100,17 @@ export async function launchExtension(opts: { webmcp?: boolean; headless?: boole
       }
     }
     process.off('exit', onExit);
-    rmSync(userDataDir, { recursive: true, force: true, maxRetries: 3 });
+    // On Linux, Chromium's helper processes outlive it and write for a moment longer. rmSync's own maxRetries only retries
+    // removing the folder, never the files that appeared in it since, so the whole delete is repeated.
+    for (let left = 20; ; left--) {
+      try {
+        rmSync(userDataDir, { recursive: true, force: true });
+        break;
+      } catch (e) {
+        if (!left) throw e;
+        await new Promise((r) => setTimeout(r, 250));
+      }
+    }
   };
   try {
     const wsEndpoint = await new Promise<string>((resolve, reject) => {
