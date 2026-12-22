@@ -100,7 +100,8 @@ export async function launchExtension(opts: { webmcp?: boolean; headless?: boole
       }
     }
     process.off('exit', onExit);
-    rmSync(userDataDir, { recursive: true, force: true, maxRetries: 3 });
+    // On Linux, Chromium's helper processes outlive it and keep writing for a moment: ENOTEMPTY until they are gone.
+    rmSync(userDataDir, { recursive: true, force: true, maxRetries: 10 });
   };
   try {
     const wsEndpoint = await new Promise<string>((resolve, reject) => {
