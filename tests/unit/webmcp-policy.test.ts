@@ -8,6 +8,7 @@ import {
   grantForbidden,
   riskSignals,
   sanitizeToolName,
+  sha256Hex,
   untrustedDescription,
   validateArgs,
 } from '../../lib/webmcp/policy';
@@ -78,6 +79,21 @@ describe('definitionHash', () => {
     expect(h).toMatch(/^[0-9a-f]{64}$/);
     expect(await definitionHash('x', 'y', JSON.parse('['.repeat(5000) + ']'.repeat(5000)))).toBe(h);
     expect(await definitionHash('x', 'y', JSON.parse('['.repeat(4999) + ']'.repeat(4999)))).not.toBe(h);
+  });
+
+  it('hashes a deeply nested schema with numbered keys, which overflows even an engine whose JSON.stringify is iterative', async () => {
+    const nested = (n: number) => JSON.parse('{"0":'.repeat(n) + '1' + '}'.repeat(n));
+    const h = await definitionHash('x', 'y', nested(20_000));
+    expect(h).toMatch(/^[0-9a-f]{64}$/);
+    expect(await definitionHash('x', 'y', nested(20_000))).toBe(h);
+    expect(await definitionHash('x', 'y', nested(19_999))).not.toBe(h);
+  });
+
+  it('gives the hash of the sorted JSON text, however the page ordered its keys', async () => {
+    const text = '{"description":"y","name":"x","schema":{"a":[1,null,{"b":"\\"q\\"","c":[]}],"z":{}}}';
+    const expected = await sha256Hex(text);
+    expect(await definitionHash('x', 'y', { z: {}, a: [1, null, { c: [], b: '"q"' }] })).toBe(expected);
+    expect(await definitionHash('x', 'y', { z: {}, gone: undefined, a: [1, undefined, { c: [], b: '"q"', f() {} }] })).toBe(expected);
   });
 });
 
@@ -579,7 +595,9 @@ describe('bridge', () => {
   });
 
   it('keeps the main frame tools when a subframe tool has a pathologically deep schema', async () => {
-    const deep = { name: 'deep', description: 'Deep.', inputSchema: JSON.parse('['.repeat(5000) + ']'.repeat(5000)) };
+    // As text, which WebMCP allows: an object would first have to survive the page's own JSON.stringify, and how deep
+    // that goes is the engine's business (a tool it cannot serialise is skipped).
+    const deep = { name: 'deep', description: 'Deep.', inputSchema: '['.repeat(5000) + ']'.repeat(5000) };
     const t = fakeTarget([frame('main', ORIGIN, [searchTool]), frame('child', ORIGIN, [deep], { parent: 'main' })]);
     const { tools } = await listPageTools(t);
     expect(tools.map((x) => x.name)).toEqual(['search', 'deep']);
