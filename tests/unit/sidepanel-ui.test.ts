@@ -264,6 +264,45 @@ describe('App', () => {
   });
 
   // What a message carried is shown as what it was (spec §7.7): cards, and an image's own preview.
+  describe('steps in a row', () => {
+    const step = (n: number, status: string = 'success', extra: object = {}) => ({
+      id: `t${n}`, sessionId: 's1', runId: 'r1', at: n, kind: 'tool', callId: `c${n}`, tool: 'click', status, summary: `Clicked item ${n}`, ...extra,
+    });
+    const said = (n: number) => ({ id: `m${n}`, sessionId: 's1', runId: 'r1', at: n, kind: 'assistant', text: 'Next, the form.' });
+    /** Each line of the log, in order: a fold as its label, the last step it names and how many rows it holds. */
+    const lines = (activity: object[]) => {
+      const html = renderApp(panelState({ activity: activity as PanelState['activity'] }));
+      const log = html.slice(html.indexOf('aria-label="Conversation and activity"'), html.indexOf('<div class="log-end"'));
+      return log
+        .replace(/<details class="steps"[^>]*><summary>(.*?)<\/summary>(.*?)<\/ol><\/details>/g, (_, label: string, rows: string) => `[${label} | ${rows.match(/<details class="tool"/g)!.length} rows]`)
+        .split(/<li/)
+        .slice(1)
+        .map((li) => li.replace(/^[^>]*>/, '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim());
+    };
+
+    it('folds three or more finished ones into a line that counts them and names the last', () => {
+      expect(lines([step(1), step(2), step(3), step(4)])).toEqual(['[Ran 4 steps Clicked item 4 | 4 rows]']);
+    });
+
+    it('leaves one or two as they are', () => {
+      expect(lines([step(1), step(2)])).toEqual(['click done Clicked item 1', 'click done Clicked item 2']);
+    });
+
+    it('never folds away a step that failed, is still running, or took a screenshot', () => {
+      expect(lines([step(1), step(2), step(3), step(4, 'error'), step(5), step(6), step(7), step(8, 'running')])).toEqual([
+        '[Ran 3 steps Clicked item 3 | 3 rows]',
+        'click error Clicked item 4',
+        '[Ran 3 steps Clicked item 7 | 3 rows]',
+        'click running Clicked item 8',
+      ]);
+      expect(lines([step(1), step(2), step(3, 'success', { shot: 'data:image/jpeg;base64,BBBB' })])).toHaveLength(3);
+    });
+
+    it('starts again after the agent says something', () => {
+      expect(lines([step(1), step(2), said(3), step(4), step(5)])).toHaveLength(5);
+    });
+  });
+
   it('shows attached files as cards and a screenshot as a picture in the conversation', () => {
     const html = renderApp(
       panelState({

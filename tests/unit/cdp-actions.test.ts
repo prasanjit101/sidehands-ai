@@ -91,7 +91,7 @@ function fakeTab(handlers: Record<string, Handler> = {}, page: Record<string, an
   const pageFn = (fn: string, objectId: string, args: unknown[]) => {
     if (page.nodes && /activeElement|elementFromPoint/.test(fn)) return new Function(`return (${fn});`)().apply(page.nodes[objectId.slice(4)], args);
     if (fn.includes('return this.isConnected')) return true;
-    if (fn.includes('elementFromPoint')) return page.hit ?? { ok: true };
+    if (fn.includes('elementFromPoint')) return page.hits?.[objectId] ?? page.hit ?? { ok: true };
     if (fn.includes('not an editable field')) return { ok: true };
     if (fn.includes('deleteContentBackward')) return page.prep ?? { plan: 'type', kind: 'input', secret: false, beforeLen: 0 };
     if (fn.includes('fireChange')) return page.verify ?? { ok: true, length: 5, shown: 'hello', invalid: false, message: '' };
@@ -169,6 +169,35 @@ describe('click', () => {
     expect(mouse.map((m) => m.params.type)).toEqual(['mouseMoved', 'mousePressed', 'mouseReleased']);
     expect(mouse.every((m) => m.params.x === 150 && m.params.y === 120 && m.sessionId === undefined)).toBe(true);
     expect(f.methods()).not.toContain('Page.bringToFront');
+  });
+
+  // On Linux, clicks sent through the tab's main session often never reached a cross-origin frame in a background tab,
+  // yet were reported as delivered (J22b, J16b).
+  describe('in a cross-origin iframe', () => {
+    const inIframe = (page: Record<string, any> = {}) => {
+      const f = fakeTab(
+        {
+          'DOM.getFrameOwner': () => ({ backendNodeId: 90 }),
+          'DOM.getBoxModel': () => ({ model: { content: [300, 200, 700, 200, 700, 600, 300, 600] } }),
+        },
+        page,
+      );
+      const ref = f.refs.assign({ backendNodeId: 70, frameId: 'F1', sessionId: 'S1', epoch: 1, snapshotId: 's1', role: 'button', name: 'Pay' });
+      return { f, ref, mouse: () => f.sent.filter((s) => s.method === 'Input.dispatchMouseEvent') };
+    };
+
+    test('a click goes to the frame itself, at the point as the frame measures it', async () => {
+      const { f, ref, mouse } = inIframe();
+      expect(await click(f.t, f.refs, { ref }, live())).toMatchObject({ status: 'success', summary: 'Clicked button "Pay" (e1)' });
+      expect(mouse().map((m) => m.params.type)).toEqual(['mouseMoved', 'mousePressed', 'mouseReleased']);
+      expect(mouse().every((m) => m.sessionId === 'S1' && m.params.x === 150 && m.params.y === 120)).toBe(true);
+    });
+
+    test('a frame covered by something on the page around it is not clicked through', async () => {
+      const { f, ref, mouse } = inIframe({ hits: { 'obj-90': { ok: false, covered: true, reason: 'it is covered by another element (div#consent)' } } });
+      expect(await click(f.t, f.refs, { ref }, live())).toMatchObject({ status: 'not_interactable', summary: expect.stringContaining('div#consent') });
+      expect(mouse()).toEqual([]);
+    });
   });
 
   test('stale and invented refs dispatch nothing (A11, A12)', async () => {

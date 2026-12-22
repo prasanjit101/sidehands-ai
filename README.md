@@ -195,7 +195,7 @@ Details: [persistence-and-credentials.md](docs/implementation/persistence-and-cr
       columns is refused; use JSON. **Delete** removes the dataset.
     - Columns come out in alphabetical order, because `chrome.debugger` sorts object keys.
     - Limits: 20,000 rows and 200 batches per dataset, 20 datasets per run. The model sees only a bounded preview.
-12. **Settings.** These hold the key state, Lock, Forget, the privacy note, and two clearing options:
+12. **Settings.** These hold the key state, Lock, Forget, the **Dark theme** switch, the privacy note, and two clearing options:
     - **Clear history**: this tab's sessions.
     - **Clear all history and settings**: every session that is not running, from every browser lifetime, plus
       preferences.

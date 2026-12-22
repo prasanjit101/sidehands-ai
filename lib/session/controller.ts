@@ -1523,6 +1523,12 @@ export class SessionController {
       this.activity({ ...run.text });
       return;
     }
+    if (ev.type === 'retry') {
+      // Emptied, not ended: the retried answer replaces the half-shown one in its own entry.
+      if (ev.discardText && run.text) run.text.text = '';
+      this.note(s, run.runId, { kind: 'status', text: `The model request failed. Trying again (${ev.attempt} of ${ev.of}).` });
+      return;
+    }
     run.text = null;
     // Every steer comes from message() (shown there, tracked in run.steered) or steerInternal() (never shown, untracked).
     // The engine reports steering_applied when the steer enters the conversation, before the model call that reads it.
