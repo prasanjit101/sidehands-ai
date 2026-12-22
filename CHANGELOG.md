@@ -9,6 +9,12 @@ Versions below 1.0 are a preview: behaviour can change between minor versions, a
 
 ## [Unreleased]
 
+### Changed
+
+- The privacy policy and store text now match the extension: the agent also works in background tabs it opens itself, a
+  remembered key is locked with a passkey, the address of a task's tabs goes to your model provider, and the public model
+  lists are read before a task starts. The extension itself did not change.
+
 ## [0.1.0] — 2026-12-23
 
 The first public release. An early preview: everything below is implemented and tested, and the checks that need a real

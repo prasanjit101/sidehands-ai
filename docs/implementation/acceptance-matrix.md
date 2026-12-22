@@ -174,7 +174,7 @@ Run these on branded Chrome 142 and on current stable, with the unpacked build (
    - A's panel stays open across the agent's navigations;
    - `Page.setInterceptFileChooserDialog` holds back choosers;
    - the result of `storage.local.setAccessLevel` (record it);
-   - the PBKDF2 unlock time in the worker.
+   - a key saved with **Remember** unlocks with a real passkey after a restart (automation has no authenticator).
 4. **Headed run.** Run `HEADED=1 pnpm exec playwright test` on a desktop session. One earlier ad-hoc headed check saw a
    background tab stay `visible`. Also check `capture_page` of A in an occluded or minimized window (A13).
 5. **Real Gateway** (A21, A22). With a real key:

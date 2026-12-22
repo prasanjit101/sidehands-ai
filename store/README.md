@@ -7,7 +7,7 @@ Everything the Chrome Web Store listing needs, generated from the real UI. Copy-
 | --- | --- | --- |
 | `screenshots/01-whiteboard.png` … `04-sketch.png` | 1280×800 | Store listing → Screenshots (1–5) |
 | `promo/small-440x280.png` | 440×280 | Store listing → Small promo tile |
-| `promo/large-920x680.png` | 920×680 | Store listing → Additional promo tile |
+| `promo/large-920x680.png` | 920×680 | Not one of Google's current sizes; for posts and directories |
 | `promo/marquee-1400x560.png` | 1400×560 | Only used if the item is featured ("Marquee") |
 | `icon-128.png` | 128×128 | Store listing → Store icon (same file as `public/icon/128.png`) |
 

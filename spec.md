@@ -996,7 +996,7 @@ The sidebar should expose:
 - Assigned tab identity and task description.
 - Current status and a short activity description.
 - Conversation and a concise expandable action history.
-- Selected model (curated list, plus an advanced custom ID marked untested) and credential state (not set, locked, or key set) without showing the key; passphrase unlock, Lock, and Forget.
+- Selected model (curated list, plus an advanced custom ID marked untested) and credential state (not set, locked, or key set) without showing the key; passkey unlock, Lock, and Forget.
 - Stop while active; Resume only for resumable states.
 - A message box that stays usable during a run; messages sent while running are shown as steering.
 - Clear human-input cards and their pending state, with Allow once / Allow this tool for this task where §10.1 permits.

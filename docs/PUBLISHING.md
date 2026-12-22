@@ -82,7 +82,7 @@ Copy is ready to paste from [`store/listing.md`](../store/listing.md). Fields:
 | Field | Value |
 | --- | --- |
 | Name | `Sidehands AI` (must match the manifest name) |
-| Summary | the 132-character line in `store/listing.md` |
+| Summary | the 132-character line in `store/listing.md`, the same as the manifest's description |
 | Detailed description | the long block in `store/listing.md` |
 | Category | **Productivity** (alternative: Developer Tools) |
 | Language | English (United States) |
@@ -90,8 +90,8 @@ Copy is ready to paste from [`store/listing.md`](../store/listing.md). Fields:
 | Screenshots | 1–5 PNGs, **1280×800**, from `store/screenshots/` |
 | Small promo tile | 440×280, `store/promo/small-440x280.png` |
 | Marquee promo tile | 1400×560, `store/promo/marquee-1400x560.png` (only used if the item is featured) |
-| Additional promo tile | 920×680, `store/promo/large-920x680.png` |
-| Official URL / homepage | the repository URL |
+| Homepage URL | `https://sidehands.wizsbuild.com` |
+| Official URL | optional; it shows a verified link, once the domain is verified in Google Search Console |
 | Support URL | `https://github.com/prasanjit101/sidehands-ai/issues` |
 
 Regenerate the images any time the UI changes:
@@ -109,15 +109,21 @@ This tab is where `debugger` extensions are scrutinised. The answers, ready to p
 - **Single purpose statement** — paste from the listing file.
 - **Permission justifications** — one per permission; the text is in the listing file and matches
   [PRIVACY.md](../PRIVACY.md#permissions). Do not leave a field empty or write "not needed".
-- **Are you using remote code?** — the honest answer and the explanation are in the listing file. Read it before you
-  answer: the extension evaluates model-authored JavaScript **inside the inspected tab**, through `chrome.debugger`, at
-  the user's explicit approval, and never in its own context. Its CSP forbids `unsafe-eval`.
+- **Are you using remote code?** — `Yes`, with the justification in the listing file. The model writes JavaScript that the
+  extension runs **inside the page being worked on**, through `chrome.debugger`, never in its own context. The Manifest V3
+  policy names the Debugger API as allowed for this.
 - **Data usage** — three checkboxes must stay checked (no sale, no unrelated use, no creditworthiness). The
   data-type answers are in [PRIVACY.md](../PRIVACY.md#chrome-web-store-data-disclosure).
 - **Privacy policy URL** — must be a public page. The repository file works:
   `https://github.com/prasanjit101/sidehands-ai/blob/main/PRIVACY.md`. A GitHub Pages copy is nicer; either is accepted.
 
-### 3.4 Distribution
+### 3.4 Test instructions
+
+A reviewer can't run a task without an API key. The steps are in
+[`store/listing.md`](../store/listing.md#test-instructions-tab). Type a separate, low-limit key straight into the console,
+never into the repository, and revoke it after the review.
+
+### 3.5 Distribution
 
 For 0.1.0, publish **Unlisted** first: the listing is reachable only by direct link, so a broken install does not reach
 search results. Move it to Public once the manual checks in
@@ -126,7 +132,7 @@ search results. Move it to Public once the manual checks in
 If you want the listing to be visible but flagged, mention the preview status in the description (it already does) and
 keep the version at `0.x`.
 
-### 3.5 Review
+### 3.6 Review
 
 - **Payments:** none in the extension; the user pays their own model provider. Say so if asked.
 - **Trader status (EU DSA):** non-trader unless you take money for the extension.
@@ -135,7 +141,7 @@ keep the version at `0.x`.
 - A rejection cites a policy. Fix the copy or the code, bump the patch version, and resubmit; the review queue carries
   over.
 
-### 3.6 Bumping the listing after the first submission
+### 3.7 Bumping the listing after the first submission
 
 Upload the new zip to the same item, re-check the privacy answers, and submit. **Store listing text is versioned
 separately**: editing it does not require a new package, and a package does not require new text.

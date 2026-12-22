@@ -135,13 +135,12 @@ whether a key is set, locked, or not set (spec §13.1).
 | Mode | Where the key lives | Lifetime |
 | --- | --- | --- |
 | Default (session only) | Service-worker memory and `chrome.storage.session`, limited to trusted extension contexts | Survives the service worker restarting. Gone when the browser restarts or the extension is reloaded, updated, or disabled. |
-| **Remember on this device** | `chrome.storage.local` holds only `{v, ciphertext, salt, iv, iterations}`: AES-GCM-256 under a key derived from your passphrase with PBKDF2-SHA-256 at 600,000 iterations, with a random salt and IV | Until you click Forget. After each browser restart, the sidebar asks for the passphrase (**Unlock**). |
+| **Remember on this device** | `chrome.storage.local` holds only `{v, credentialId, ciphertext, iv}`: AES-GCM-256 under your passkey's 32-byte WebAuthn PRF output, which is never stored | Until you click Forget. After each browser restart, the sidebar asks for the passkey (**Unlock with passkey**). |
 
-- The passphrase must be 8–1024 characters. A wrong one gives a generic error. The first three wrong tries are free;
-  after that, each failure adds a growing wait (1 s, 2 s, … up to 5 minutes).
+- Remember needs a passkey that supports the WebAuthn PRF extension, such as Touch ID, Windows Hello, or a security key.
+  A lost or deleted passkey can't be recovered: Forget the key and enter it again.
 - Limits, as the sidebar also states: encryption protects a copied profile or disk, not malware running as you while
-  the key is unlocked. Anyone who can copy the profile can guess passphrases offline, because the delay only applies
-  in the sidebar. A tampered ciphertext looks like a wrong passphrase; use Forget and enter the key again.
+  the key is unlocked.
 - **Settings → Lock** clears the unlocked copy, and the remembered key stays encrypted. **Forget key** deletes both.
 
 Details: [persistence-and-credentials.md](docs/implementation/persistence-and-credentials.md).
@@ -220,7 +219,7 @@ spec §3.4, §4, §4.1):
 | click **Cancel** on the debugging bar | The task stops ("Stopped: you cancelled the browser's debugging bar."). |
 | lose the debugger connection some other way | The task is marked interrupted; use Resume. |
 | have the browser stop the extension's service worker mid-task | The task is marked interrupted and nothing runs on its own; use Resume. |
-| restart the browser, or reload or update the extension | Unfinished work is marked interrupted and never resumes on its own. Tab ids don't survive a restart, so the session appears under **Earlier sessions**: Open here, then Resume. A session-only key is gone; a remembered key stays locked until you enter the passphrase. |
+| restart the browser, or reload or update the extension | Unfinished work is marked interrupted and never resumes on its own. Tab ids don't survive a restart, so the session appears under **Earlier sessions**: Open here, then Resume. A session-only key is gone; a remembered key stays locked until you confirm your passkey. |
 
 The native close button has been exercised only through `chrome.sidePanel.close()`, because automation can't press it.
 Either outcome, stop or pause, holds back further actions. Edge never reports a sidebar close, so there closing the
@@ -258,13 +257,13 @@ version:
 
 - **No backend, no analytics.** The only network destinations are the model providers. Each task's requests go
   to its own provider only, so a key never reaches another provider. The extension's CSP (`connect-src`) and a fetch
-  wrapper enforce this; the wrapper refuses other hosts, redirects, and cookies. OpenRouter's model list is fetched
-  from openrouter.ai without a key.
+  wrapper enforce this; the wrapper refuses other hosts, redirects, and cookies. The providers' public model
+  lists are read without a key.
 - **What goes to the chosen provider** (Gateway, OpenRouter, or OpenCode), and from it to the model's maker:
   - your task and messages;
   - instructions that include tab A's URL and title;
-  - observations of tab A: the accessibility snapshot with page text and labels (password and secret-looking field
-    values are left out), extracted text, and console messages (redacted, URL queries stripped);
+  - observations of tab A, and of any helper tab the agent opens: the accessibility snapshot with page text and labels
+    (password and secret-looking field values are left out), extracted text, and console messages (redacted, URL queries stripped);
   - script source and bounded result previews (at most 8 KiB per batch);
   - WebMCP tool names, descriptions, and results;
   - screenshots of tab A (only for image-capable models, when the agent calls `capture_page`);
@@ -272,17 +271,18 @@ version:
   - recovery summaries.
 
   The key is sent only as the request's authorization.
-- **Not sent:** other tabs, full datasets (they stay local), diagnostics, and the key inside any prompt or log.
+- **Not sent:** your other tabs, full datasets (they stay local), diagnostics, and the key inside any prompt or log.
 - **Stored locally,** in the extension's own IndexedDB rather than any website's storage: sessions, the activity log,
   the action journal (fill values and secret-named arguments are not recorded), datasets, and the latest conversation
-  checkpoint per session. Preferences go in `chrome.storage.local`. Clear them with Clear history, Clear all, Delete,
-  or the 30-day retention.
+  checkpoint per session. Preferences go in `chrome.storage.local`. Clear them with Clear history, Clear everything,
+  Delete, or the 30-day retention.
 - Page text and page-tool descriptions are treated as untrusted. Tab ownership, the tool set, approvals, and network
   destinations are enforced in code, not by the prompt (spec §13).
 
 ## Known limitations
 
-- One running task at a time, bound to one tab. There are no multi-tab workflows (spec §2.1).
+- One running task at a time, on its tab plus up to 5 helper tabs it opens itself. It never uses your other tabs
+  (spec §3.7).
 - The browser can still bring tab A to the front in cases the extension can't prevent. One is a page's own `window.open`;
   the run then pauses with a popup card. The other is a leave-page (`beforeunload`) prompt the host didn't predict:
   - `select_option` or `set_checked` whose change handler navigates;

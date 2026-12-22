@@ -10,23 +10,24 @@ _Last updated: see the repository's commit history for this file. Applies to Sid
 
 - **The extension talks to no server we operate.** It has no backend, no telemetry, no analytics, no crash reporting, no
   ads, and no third-party scripts.
-- **Nothing is sent anywhere unless you start a task.** When you do, the data needed for that task goes to the model
-  provider **you** chose with **your** API key. That provider, and the maker of the model you selected, handle it under
-  their own terms.
+- **Nothing about you or your pages is sent anywhere unless you start a task.** When you do, the data needed for that
+  task goes to the model provider **you** chose with **your** API key. That provider, and the maker of the model you
+  selected, handle it under their own terms.
 - **We never see your data, and we cannot access it.** There is no account and nothing to log in to.
 - **We do not sell or share data with anyone**, and we do not use it for advertising, profiling, or creditworthiness.
 - **Everything the extension keeps is stored locally** in the extension's own storage inside your browser profile, and
-  you can delete all of it from **Settings → Delete**.
+  you can delete it from **Settings** (see [Deleting data](#what-is-stored-and-for-how-long)).
 
 ## What the extension handles, and why
 
-The extension needs the following to do the job you asked it to do.
+The extension needs the following to do the job you asked it to do. "The task's tabs" are the tab you opened the sidebar
+on, and any background tab the agent opens itself for that task (at most 5).
 
 | Data | When | Why |
 | --- | --- | --- |
 | The task you type, your follow-up messages, and any files you attach | When you send them | They are the instruction for the agent. Attachments are read in the sidebar and sent as image or text content. |
-| The URL and title of the tab you opened the sidebar on | During a task | To tell the model what page it is working on. |
-| A snapshot of that tab: its visible text, labels, links, form structure, and console messages | During a task | This is how the agent "sees" the page. Password and secret-looking field values are removed; console messages are redacted and URL query strings stripped. |
+| The URL and title of the task's tabs | During a task | To tell the model what page it is working on. |
+| A snapshot of the tab being worked on: its visible text, labels, links, form structure, and console messages | During a task | This is how the agent "sees" the page. Password and secret-looking field values are removed; console messages are redacted and URL query strings stripped. |
 | Page screenshots of that tab | Only when the agent calls `capture_page`, and only for models that accept images | To let the model read layouts, charts, and images that text extraction misses. |
 | Text extracted from that tab, and script sources and results | During a task | Extraction and scraping results. Previews sent to the model are capped at 8 KiB per batch. |
 | Names, descriptions, schemas, and results of tools the page offers through WebMCP | Only when the page offers them and the agent calls one | To call a page-provided tool. Page-provided text is treated as untrusted. |
@@ -35,9 +36,10 @@ The extension needs the following to do the job you asked it to do.
 | Your preferences (chosen provider and model, theme, notifications, onboarding) | As you change them | To remember your settings. |
 | Redacted diagnostics | Only when you click **Export diagnostics** | A local JSON file for bug reports. It contains no key, no field values, and no page text. |
 
-**Not accessed:** other tabs, your browsing history, bookmarks, downloads, cookies, clipboard, passwords, or any
-website's `localStorage`. The extension has no content scripts and requests no access to website data. It attaches to a
-single tab with `chrome.debugger`, only while a task is running, and detaches when the task is idle or ends.
+**Not accessed:** your other tabs, browsing history, bookmarks, downloads, clipboard, or saved passwords. The extension
+has no content scripts and requests no access to the browser's cookies. It attaches to the task's tabs with
+`chrome.debugger`, only while a task is running, and detaches when the task is idle or ends. A script the agent runs in a
+page has that page's own access, so it can read what the page can; one that would change the page needs your approval.
 
 ## Where data goes
 
@@ -51,9 +53,10 @@ single tab with `chrome.debugger`, only while a task is running, and detaches wh
    prompt, a log, a dataset, or a diagnostic export.
 2. **From the provider to the model's maker.** Your provider routes the request to whichever model you selected, under
    that provider's terms. OpenRouter and OpenCode Go list their data policies; the extension offers only OpenCode Go
-   models whose catalog entry says the model keeps **no data** and does **not train** on inputs. OpenRouter's model list
-   is read without a key.
-3. **Nowhere else.** There is no other outbound connection.
+   models whose catalog entry says the model keeps **no data** and does **not train** on inputs.
+3. **Model lists.** To show which models you can pick, the extension reads a provider's public model list from that
+   provider. The request carries no key and nothing about you or your pages.
+4. **Nowhere else.** There is no other outbound connection.
 
 If you would rather not send a page to a model provider, do not start a task on that page. The extension does not read
 a tab until you ask it to work on one.
@@ -67,16 +70,17 @@ All of it is local, in the extension's own IndexedDB, `chrome.storage` and `loca
 | API key, default | Service-worker memory and `chrome.storage.session` (trusted extension contexts only) | Until the browser restarts or the extension is reloaded, updated, or disabled. Survives the service worker being stopped. |
 | API key, with **Remember on this device** | `chrome.storage.local`, as AES-GCM-256 ciphertext | Until you click **Forget**. After each browser restart it reads as *locked* and is unlocked with your passkey (Touch ID, Windows Hello, or an equivalent authenticator). Only the passkey's 32-byte PRF output is used, and it is never stored. |
 | Sessions, activity log, action journal, datasets, checkpoints | Extension IndexedDB | Until you delete them, or 30 days of no use (at startup). A session removed from every open tab appears under **Earlier sessions** first. |
-| Preferences | `chrome.storage.local`; the theme in the extension's own `localStorage` | Until **Clear all history and settings**, or you change them. |
-| Diagnostics | `chrome.storage.session`, redacted, bounded ring | Cleared when the browser closes, or by **Clear all**. |
+| Preferences | `chrome.storage.local`; the theme in the extension's own `localStorage` | Until **Clear everything**, or you change them. |
+| Diagnostics | `chrome.storage.session`, redacted, bounded ring | Cleared when the browser closes. |
 
-**Deleting data:** **Clear history** removes this tab's sessions. **Clear all history and settings** removes every
-session and all preferences. **Delete** on a session or dataset removes that item. **Forget** deletes the remembered
-key. Uninstalling the extension removes everything with the profile's extension storage.
+**Deleting data:** **Clear history** removes this tab's sessions. **Clear everything** removes every session except a
+running one, and resets your model, theme and first-run notice; it keeps your keys. **Delete** on a session or dataset
+removes that item. **Forget key** deletes a key and its remembered copy. Uninstalling the extension removes everything
+with the profile's extension storage. A passkey you made for it stays in your device's passkey manager until you delete it
+there; it holds no data.
 
 Note one limit, stated in the sidebar too: encryption protects a copied profile or a stolen disk, not malware running
-as you while the key is unlocked. Someone who copies your profile can guess passphrases offline, because the
-rate-limiting only applies inside the sidebar.
+as you while the key is unlocked. Use a dedicated key you can revoke.
 
 ## Permissions
 
@@ -84,10 +88,10 @@ Each permission is requested for one stated purpose. The extension requests noth
 
 | Permission | Why it is needed |
 | --- | --- |
-| `debugger` | The only supported way to read and operate a page in a background tab: it drives the assigned tab over the Chrome DevTools Protocol (snapshot, click, type, scroll, screenshots). It attaches to one tab, only during a task. |
+| `debugger` | The only supported way to read and operate a page in a background tab: it drives the task's tabs over the Chrome DevTools Protocol (snapshot, click, type, scroll, scripts, screenshots). It attaches to those tabs only, and only during a task. |
 | `sidePanel` | To show the agent in the browser's sidebar, per tab. |
-| `storage` | To keep your settings and the session-only key. |
-| `tabs` | To know the assigned tab's URL and title, to detect when it is closed or navigated by you, and to show the toolbar badge. |
+| `storage` | To keep your settings and your API key. |
+| `tabs` | To know the URL and title of the task's tabs, to open the agent's own background tabs, to detect when you close or navigate one, and to show the toolbar badge. |
 | `tabGroups` | When the agent opens a helper tab for a multi-page task, it is placed in a collapsed **Agent · task** tab group so it stays out of your way. |
 | `notifications` (optional, off by default) | To tell you that a task is waiting for an answer while you are in another tab or app. Requested only if you enable the setting. |
 | Host access to the three provider origins | To reach the model provider you chose. No other host is reachable. |
@@ -107,10 +111,11 @@ The store's "Privacy practices" form for this extension should be answered as fo
 - **Personal communications** — Yes, in the sense that the messages you type are sent to the model provider. No email,
   chat, or contacts access.
 - **Location** — No.
-- **Web history** — No. Only the tab you opened the sidebar on is read, and only during a task.
+- **Web history** — Yes: the address and title of the task's tabs are sent to the model provider during a task. The
+  browser's history and your other tabs are never read.
 - **User activity** — No. No keystroke, mouse, or clickstream monitoring outside the actions the agent performs on the
-  assigned tab.
-- **Website content** — Yes: text, structure, and (on request) a screenshot of the tab you assigned.
+  task's tabs.
+- **Website content** — Yes: text, structure, and (when the agent takes one) a screenshot of the task's tabs.
 - **Certification:** the data is not sold to third parties; it is not used or transferred for purposes unrelated to the
   extension's single purpose; it is not used to determine creditworthiness or for lending.
 

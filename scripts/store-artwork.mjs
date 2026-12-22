@@ -5,8 +5,8 @@
 //
 // Writes store/promo/{small-440x280,large-920x680,marquee-1400x560}.png and store/icon-128.png.
 // The look is the landing page's and the sidebar's: ink on white, Reddit Sans, one green.
-// Inputs: assets/icon.svg (the mark), public/fonts/reddit-sans.woff2 and store/screenshots/03-result.png (a real
-// sidebar, cropped).
+// Inputs: assets/icon.svg (the mark), public/fonts/reddit-sans.woff2 and store/screenshots/{03-result,01-whiteboard}.png
+// (a real sidebar, cropped, and a whole window for the marquee).
 // docs/PUBLISHING.md §3.2 explains where each file goes.
 
 import { mkdir, readFile } from 'node:fs/promises';
@@ -19,6 +19,7 @@ const OUT = join(ROOT, 'store/promo');
 const mark = await readFile(join(ROOT, 'assets/icon.svg'), 'utf8');
 const font = (await readFile(join(ROOT, 'public/fonts/reddit-sans.woff2'))).toString('base64');
 const shot = (await readFile(join(ROOT, 'store/screenshots/03-result.png'))).toString('base64');
+const board = (await readFile(join(ROOT, 'store/screenshots/01-whiteboard.png'))).toString('base64');
 
 // The sidebar occupies the right 400 of a 1280×800 composite, below the 76 px Chrome frame (tab strip + toolbar).
 const SIDEBAR = { x: 880, y: 76, w: 400, h: 724 };
@@ -96,7 +97,7 @@ const pages = [
     width: 1400,
     height: 560,
     html: `<div style="position:absolute;inset:0;display:flex;align-items:center">
-        <div style="width:740px;padding:0 0 0 72px">
+        <div style="width:640px;padding:0 0 0 72px">
           <div style="display:flex;align-items:center;gap:15px">
             <div style="width:58px;height:58px">${mark}</div>
             <div style="font-size:27px;font-weight:500;letter-spacing:-.025em">Sidehands AI</div>
@@ -104,14 +105,12 @@ const pages = [
           <div style="margin-top:34px;font-size:46px;line-height:1.14;font-weight:500;letter-spacing:-.032em">
             An AI agent in the sidebar<br>of <span class="tab">one tab</span>.
           </div>
-          <div class="dim" style="margin-top:20px;font-size:17px;line-height:1.55;max-width:560px">
+          <div class="dim" style="margin-top:20px;font-size:17px;line-height:1.55;max-width:480px">
             It works the tab over the Chrome DevTools Protocol — click, type, scroll, scrape — while you keep working
             in other tabs. Your key, your provider, no backend.
           </div>
         </div>
-        <div style="flex:1;display:flex;justify-content:flex-start;padding-left:20px">
-          ${panel(470)}
-        </div>
+        <img class="clip" style="width:688px" src="data:image/png;base64,${board}">
       </div>`,
   },
 ];
