@@ -141,6 +141,10 @@ eyeballed: body, secondary and label text are all above 4.5:1 on every surface. 
 on the right (their speaker label stays for screen readers only; steering is named), agent text is plain, a tool call is
 one quiet row, and the result is a green-tinted card.
 
+**Steps in a row.** Three or more finished tool calls with nothing between them fold into one line, "Ran 6 steps" and what
+the last one did (`foldSteps`), which opens to the same rows. A failed, running or waiting step and a screenshot are never
+inside a fold, and agent text ends one. The log itself is unchanged: folding is only how the sidebar draws it.
+
 **Files as cards.** What a message carried is shown as what it was (spec §7.7): `FileCards` renders a pending or sent file
 as a small card — an image shows its own preview, anything else its kind, with the name under it and a remove button
 while it is still in the composer. The preview is drawn in the sidebar at attach time (`files.ts` → `imagePreview`) and

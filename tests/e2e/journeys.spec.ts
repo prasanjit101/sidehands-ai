@@ -117,6 +117,12 @@ async function exported(sb: Page, button: string | Locator): Promise<{ name: str
 }
 const activityLog = (sb: Page) => sb.getByRole('list', { name: 'Conversation and activity' });
 
+/** Open every fold of finished steps ("Ran 6 steps"): their rows are not shown until then. */
+async function openSteps(sb: Page): Promise<void> {
+  const folded = activityLog(sb).locator('details.steps:not([open]) > summary');
+  while (await folded.count()) await folded.first().click();
+}
+
 /** Open a collapsible sidebar section (Settings, Debug) if it is closed; a second click would close it. */
 async function openSection(sb: Page, name: string): Promise<void> {
   const summary = sb.locator('details > summary', { hasText: new RegExp(`^${name}$`) });
@@ -304,6 +310,10 @@ test('J1 fill the contact form on background A while the user works in B (A01 A0
   await sb.locator('details.evidence > summary').click();
   await expect(sb.getByText('The page shows "Thanks Ada Lovelace!"')).toBeVisible();
   const log = activityLog(sb);
+  // Finished steps in a row are one line until it is opened.
+  await expect(log.getByText('inspect_page', { exact: true }).first()).toBeHidden();
+  await expect(log.getByText(/^Ran \d+ steps$/)).toHaveCount(1);
+  await openSteps(sb);
   for (const t of ['inspect_page', 'fill', 'scroll', 'press_key', 'click', 'wait_for', 'finish']) {
     await expect(log.getByText(t, { exact: true }).first()).toBeVisible();
   }
@@ -405,6 +415,7 @@ test('J2 scrape two pages into one dataset, report bad scripts honestly, preview
   await goTo(sb);
   await showView(sb, 'conversation');
   // Spec §14: extraction runs without a card, but its script details are one click away in the activity log.
+  await openSteps(sb);
   const row = activityLog(sb).locator('details.tool', { hasText: 'Collect the product rows' }).first();
   await row.locator('summary').click();
   await expect(row).toContainText('Extract (read-only)');
