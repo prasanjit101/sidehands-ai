@@ -9,29 +9,7 @@ Versions below 1.0 are a preview: behaviour can change between minor versions, a
 
 ## [Unreleased]
 
-### Added
-
-- **Dark theme**, under **Settings → Appearance**. Light stays the default.
-- Three or more finished steps in a row fold into one line, which opens to show them. A failed or running step stays
-  in view.
-
-### Changed
-
-- **The sidebar has the landing page's look.** Light instead of dark, Reddit Sans (bundled, no remote font), one deep
-  green, no capitals, and tints only for a status that is live, waiting or wrong.
-- An approval card for an action script states its purpose once.
-
-### Fixed
-
-- A lost connection, a timeout, or a response that broke off ended the task with "The agent engine or the network
-  failed." The request is now sent again up to 3 times first, unless an action was already under way.
-- A connection that dropped mid-response was reported as the provider refusing the request (HTTP 200).
-- A click inside a cross-origin frame, such as an embedded payment form, could be reported as done without reaching it.
-- One page tool with an extremely nested schema could hide that page's other WebMCP tools from the agent.
-- The data preview's Previous and Next arrows were squeezed to dots.
-- Links in Settings used the browser's default colours.
-
-## [0.1.0] — 2026-11-25
+## [0.1.0] — 2026-12-23
 
 The first public release. An early preview: everything below is implemented and tested, and the checks that need a real
 branded Chrome, a real Edge, or a live provider key are still outstanding
@@ -65,6 +43,25 @@ branded Chrome, a real Edge, or a live provider key are still outstanding
 - **Markdown answers**, image and text-file attachments, a bounded activity log, and a redacted diagnostics export.
 - Unit tests (Vitest), a Playwright e2e harness that drives the real extension with a scripted model provider, and an
   opt-in live provider check.
+- **Dark theme**, under **Settings → Appearance**. Light stays the default.
+- Three or more finished steps in a row fold into one line, which opens to show them. A failed or running step stays
+  in view.
+
+### Changed
+
+- **The sidebar has the landing page's look.** Light instead of dark, Reddit Sans (bundled, no remote font), one deep
+  green, no capitals, and tints only for a status that is live, waiting or wrong.
+- An approval card for an action script states its purpose once.
+
+### Fixed
+
+- A lost connection, a timeout, or a response that broke off ended the task with "The agent engine or the network
+  failed." The request is now sent again up to 3 times first, unless an action was already under way.
+- A connection that dropped mid-response was reported as the provider refusing the request (HTTP 200).
+- A click inside a cross-origin frame, such as an embedded payment form, could be reported as done without reaching it.
+- One page tool with an extremely nested schema could hide that page's other WebMCP tools from the agent.
+- The data preview's Previous and Next arrows were squeezed to dots.
+- Links in Settings used the browser's default colours.
 
 ### Known limitations
 

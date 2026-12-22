@@ -70,13 +70,14 @@ jobs:
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          tag="${{ inputs.tag || github.ref }}"
-          gh release create "$tag" dist/*.zip \
-            --title "Sidehands AI ${tag#v}" \
-            --generate-notes \
+          repo="https://github.com/$GITHUB_REPOSITORY/blob/$TAG"
+          gh release create "$TAG" dist/*.zip \
+            --title "Sidehands AI ${TAG#v}" \
+            --notes "Chrome: download \`sidehands-ai-${TAG#v}-chrome.zip\`. Edge: \`sidehands-ai-${TAG#v}-edge.zip\`. Then follow the [install steps]($repo/docs/usage.md#install). What is in this version: [changelog]($repo/CHANGELOG.md)." \
             --verify-tag || \
-          gh release upload "$tag" dist/*.zip --clobber
+          gh release upload "$TAG" dist/*.zip --clobber
 
       - uses: actions/upload-artifact@v7
         with:
