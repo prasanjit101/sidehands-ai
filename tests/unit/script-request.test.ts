@@ -1,5 +1,5 @@
 import vm from 'node:vm';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { runScript, validateScriptRequest, type ScriptRequest } from '../../lib/cdp/script';
 import type { CdpListener, CdpTarget } from '../../lib/cdp/target';
 import { LIMITS } from '../../lib/shared/limits';
@@ -441,6 +441,12 @@ describe('runScript', () => {
         target.documentEpoch++;
       }
       return r;
+    });
+    // The first request's code takes longer to hash: it still goes first.
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
+    vi.spyOn(crypto.subtle, 'digest').mockImplementationOnce(async (...args) => {
+      await new Promise((r) => setTimeout(r, 20));
+      return digest(...args);
     });
     const [, read] = await Promise.all([
       runScript(t, req(action({ effects: ['navigate'] })), live()),

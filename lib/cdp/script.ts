@@ -354,20 +354,26 @@ export async function runScript(t: CdpTarget, req: ScriptRequest, signal: AbortS
   // Re-validate: callers may hand over a request that skipped validateScriptRequest.
   const checked = validateScriptRequest(req);
   const code = typeof (req as Partial<ScriptRequest> | null)?.code === 'string' ? req.code : '';
+  const codeHash = sha256Hex(code);
   const run: ScriptRun = {
     outcome: { status: 'error', summary: '' },
     truncated: false,
     frameId: (checked.ok && checked.req.frameId) || t.mainFrameId || '',
     url: t.url,
-    codeHash: await sha256Hex(code),
+    codeHash: '',
     durationMs: 0,
     observed: { navigated: false, network: false, dialog: false },
   };
   if (!checked.ok) {
+    run.codeHash = await codeHash;
     run.outcome = { status: 'invalid_input', summary: checked.error };
     return run;
   }
-  return serial(t.tabId, () => execute(t, checked.req, signal, run));
+  // In the queue before anything is awaited: hashes finish in any order, and a later request must not overtake this one.
+  return serial(t.tabId, async () => {
+    run.codeHash = await codeHash;
+    return execute(t, checked.req, signal, run);
+  });
 }
 
 async function execute(t: CdpTarget, req: ScriptRequest, signal: AbortSignal, run: ScriptRun): Promise<ScriptRun> {
