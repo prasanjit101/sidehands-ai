@@ -40,7 +40,7 @@
   "dependencies": {
     "@ai-sdk/anthropic": "4.0.107",
     "@ai-sdk/openai-compatible": "3.0.94",
-    "@cfworker/json-schema": "4.1.6",
+    "@cfworker/json-schema": "4.1.9",
     "@openrouter/ai-sdk-provider": "3.1.0",
     "ai": "7.0.180",
     "react": "19.3.1",
