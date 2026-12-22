@@ -17,6 +17,9 @@ Versions below 1.0 are a preview: behaviour can change between minor versions, a
 
 ### Fixed
 
+- A lost connection, a timeout, or a response that broke off ended the task with "The agent engine or the network
+  failed." The request is now sent again up to 3 times first, unless an action was already under way.
+- A connection that dropped mid-response was reported as the provider refusing the request (HTTP 200).
 - The data preview's Previous and Next arrows were squeezed to dots.
 - Links in Settings used the browser's default colours.
 
