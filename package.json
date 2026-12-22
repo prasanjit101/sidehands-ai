@@ -38,11 +38,11 @@
     "test:e2e": "wxt build --mode e2e && playwright test"
   },
   "dependencies": {
-    "@ai-sdk/anthropic": "4.0.107",
-    "@ai-sdk/openai-compatible": "3.0.94",
+    "@ai-sdk/anthropic": "4.0.125",
+    "@ai-sdk/openai-compatible": "3.0.109",
     "@cfworker/json-schema": "4.1.6",
     "@openrouter/ai-sdk-provider": "3.1.0",
-    "ai": "7.0.180",
+    "ai": "7.1.15",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "react-markdown": "10.1.0",
