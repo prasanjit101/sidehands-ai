@@ -156,7 +156,8 @@ session keeps its model, so its provider is locked while a session has a task; s
 
 - **Header:** the tab's title, the status, and **Stop**, **Resume**, **New session**, and **Stop and close** (**Close**
   when idle).
-- **Activity log:** every step. Script rows expand to show their mode, purpose and full source.
+- **Activity log:** every step. Three or more finished steps in a row fold into one line, such as *Ran 6 steps*; click it to
+  see them. Script rows expand to show their mode, purpose and full source.
 - **Composer:** while the agent works it reads **Steer**, and what you type adjusts the current turn. After the task
   finishes it reads **Send** and starts a follow-up in the same session.
 - **Toolbar badge:** `•` while a task runs, `!` when it needs you.

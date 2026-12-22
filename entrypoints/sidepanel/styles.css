@@ -1343,8 +1343,9 @@ pre.code.full {
 }
 
 /* A tool call, folded: one quiet line per action, openable for its own detail. Its padding is what makes the line a
-   28 px click target instead of a 21 px one. */
-details.tool > summary {
+   28 px click target instead of a 21 px one. A long run of them folds once more, into a line of the same kind. */
+details.tool > summary,
+details.steps > summary {
   cursor: pointer;
   font-size: var(--fs-sm);
   color: var(--muted);
@@ -1356,26 +1357,41 @@ details.tool > summary {
 }
 
 details.tool > summary:hover,
+details.steps > summary:hover,
 details.evidence > summary:hover,
 details.section > summary:hover,
 details.page-tools > summary:hover {
   color: var(--fg);
 }
 
-details.tool > summary .mono {
+details.tool > summary .mono,
+details.steps > summary .count {
   color: var(--fg);
 }
 
 /* Consecutive actions read as one list, not as separate messages. */
-.entry.kind-tool + .entry.kind-tool {
+:is(.kind-tool, .kind-steps) + :is(.kind-tool, .kind-steps) {
   margin-top: -10px;
+}
+
+/* Open, the last step is there to read in its own row. */
+details.steps[open] > summary .text {
+  display: none;
+}
+
+/* The steps inside a fold hang off a hairline, so an open one shows where it ends. */
+details.steps > .log {
+  margin: 4px 0 0 4px;
+  padding-left: 12px;
+  border-left: 1px solid var(--border);
 }
 
 details.tool[open] > summary {
   white-space: normal;
 }
 
-details.tool > summary .text {
+details.tool > summary .text,
+details.steps > summary .text {
   white-space: inherit;
 }
 

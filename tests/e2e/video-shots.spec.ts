@@ -518,6 +518,8 @@ test('launch video states', async ({ ext }) => {
   stub.rethrow();
   await expect(sb.locator('.artifact-chip')).toHaveText(/1 table/);
   const lastExtract = sb.locator('li.kind-tool').filter({ hasText: 'Read the Team plan' }).last();
+  const folded = sb.locator('details.steps:not([open]) > summary'); // finished steps in a row are one line until opened
+  if (await folded.count()) await click(folded.last());
   await click(lastExtract.locator('summary'));
   await expect(lastExtract.locator('dd', { hasText: 'vendors (3 rows)' })).toBeVisible();
   await toBottom();
