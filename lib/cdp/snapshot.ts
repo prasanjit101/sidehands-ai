@@ -133,7 +133,7 @@ export interface RenderOptions {
   maxLines: number;
 }
 
-const INTERACTIVE = new Set([
+export const INTERACTIVE = new Set([
   'button', 'link', 'textbox', 'searchbox', 'checkbox', 'radio', 'combobox', 'listbox', 'option', 'menuitem',
   'menuitemcheckbox', 'menuitemradio', 'slider', 'spinbutton', 'switch', 'tab', 'treeitem', 'DisclosureTriangle',
   'ColorWell', 'Date', 'DateTime', 'InputTime',

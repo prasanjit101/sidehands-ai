@@ -5,7 +5,7 @@
 import { LIMITS } from '../shared/limits';
 import type { ToolOutcome } from '../shared/types';
 import { frameSessionIds } from './driver';
-import { Aborted, defang, DOCUMENT_TEXT_FN, PAGE_CALL_TIMEOUT_MS, PAGE_IS_SECRET, PageTimeout, resolveRef, timed, type ElementRef, type RefRegistry } from './snapshot';
+import { Aborted, defang, DOCUMENT_TEXT_FN, INTERACTIVE, PAGE_CALL_TIMEOUT_MS, PAGE_IS_SECRET, PageTimeout, resolveRef, timed, type ElementRef, type RefRegistry } from './snapshot';
 import { held, stickyActivation, type CdpTarget, type TabTarget } from './target';
 
 type Modifier = 'Alt' | 'Control' | 'Meta' | 'Shift';
@@ -667,11 +667,16 @@ const HIT_FN = `function (x, y, forClick) {
   if (!hit) return { ok: false, reason: 'nothing is rendered at its position' };
   var reached = false;
   for (var n = hit; n && !reached; n = up(n)) reached = n === el;
+  // Is the point in a control strictly inside the target? Through slots too: a shadow root may put its button around one.
+  var control = false, roles = ${JSON.stringify([...INTERACTIVE])};
+  for (var c = hit; reached && c && c !== el; c = prop(c, 'assignedSlot') || up(c))
+    if (prop(c, 'nodeType') === 1 && (is(c, 'a[href], area[href], button, input, select, textarea, label, summary') || roles.indexOf(attr(c, 'role')) !== -1)) control = true;
   var near = !reached && prop(hit, 'closest'), label = near ? near.call(hit, 'label') : null;
   if (reached || (label && label.control === el)) {
     if (!forClick) return own;
     var under = check(hit);
-    if (under.ok) return { ok: true, navigates: own.navigates || under.navigates };
+    if (under.ok) return { ok: true, navigates: own.navigates || under.navigates, control: control };
+    under.control = control;
     under.reason = 'what is at its centre cannot be clicked: ' + under.reason;
     return under;
   }
@@ -708,7 +713,8 @@ async function frameOffset(t: CdpTarget, el: ElementRef): Promise<{ dx: number; 
  * In top-level viewport coordinates. `navigates`: a click here likely leaves the top-level document (link or submit), so
  * the leave guard applies. `frame`: the point is in an OOPIF, whose own session gets the input (see sendMouse).
  */
-type Point = { x: number; y: number; navigates?: boolean; frame?: { sessionId: string; dx: number; dy: number }; local?: [number, number] };
+/** `control`: the point is in a control inside the element. */
+type Point = { x: number; y: number; navigates?: boolean; control?: boolean; frame?: { sessionId: string; dx: number; dy: number }; local?: [number, number] };
 type HitFailure = { error: string; covered?: boolean; href?: string; newTab?: boolean };
 type PointResult = Point | HitFailure;
 
@@ -732,9 +738,10 @@ async function pointerAt(t: CdpTarget, el: ElementRef, objectId: string, forClic
   const pt = visibleCenter(quads, sid ? off.dx : 0, sid ? off.dy : 0, Number(vp.clientWidth ?? 0), Number(vp.clientHeight ?? 0));
   if (!pt) return { error: 'it has no visible area in the viewport' };
   const local: [number, number] = [pt.x - off.dx, pt.y - off.dy];
-  const hit = await call<{ ok: boolean; reason?: string; navigates?: boolean } & Omit<HitFailure, 'error'>>(t, objectId, HIT_FN, [...local, forClick], sid);
+  const hit = await call<{ ok: boolean; reason?: string; navigates?: boolean; control?: boolean } & Omit<HitFailure, 'error'>>(t, objectId, HIT_FN, [...local, forClick], sid);
   if (!hit?.ok) return { error: defang(String(hit?.reason ?? 'the hit test failed')), covered: hit?.covered, href: hit?.href, newTab: hit?.newTab };
-  if (!sid) return { ...pt, local, navigates: hit.navigates === true };
+  const found = { ...pt, local, navigates: hit.navigates === true, control: hit.control === true };
+  if (!sid) return found;
   // The frame can't see what the page around it puts on top, and input sent to the frame would go straight through it.
   const { object } = await ask(t, 'DOM.resolveNode', { backendNodeId: off.owner });
   try {
@@ -743,7 +750,7 @@ async function pointerAt(t: CdpTarget, el: ElementRef, objectId: string, forClic
   } finally {
     t.send('Runtime.releaseObject', { objectId: object.objectId }).catch(noop);
   }
-  return { ...pt, local, navigates: hit.navigates === true, frame: { sessionId: sid, dx: off.dx, dy: off.dy } };
+  return { ...found, frame: { sessionId: sid, dx: off.dx, dy: off.dy } };
 }
 
 function pointerFailure(el: ElementRef, r: HitFailure): ToolOutcome {
@@ -848,9 +855,12 @@ const BY_TEXT_FN = `function (want, max) {
 // Run on the element found, just before the press: a list that reuses its rows while scrolling may have put another
 // entry in it, or moved it. :hover applies by now, so added text is accepted: CSS that reveals some leaves textContent
 // as it was when the element was found, and what a script adds keeps the wanted words whole and in order. The same
-// checks must also still pass at the point that will be pressed.
+// checks must also still pass at the point that will be pressed, and hover must not have put a control or a link that
+// leaves the page there. Returns '' to press, 'control' or 'changed'.
 // ponytail: text that a script replaces on hover, or adds run together with a wanted word, reads as a changed entry.
-const STILL_THERE_FN = `function (want, before, x, y) {
+// Accepted wrongly: a reused element with the same whole words in the same order ("Ann Lee", then "Ann Marie Lee"), or
+// one that only shows another part of unchanged content.
+const STILL_THERE_FN = `function (want, before, x, y, control, navigates) {
   var prop = ${PROP};
   var words = function (s) { return String(s || '').replace(/\\s+/g, ' ').trim().split(' '); };
   var same = prop(this, 'textContent') === before;
@@ -858,10 +868,18 @@ const STILL_THERE_FN = `function (want, before, x, y) {
     var now = words(prop(this, 'innerText')), at = 0;
     same = words(want).every(function (w) { return (at = now.indexOf(w, at) + 1) > 0; });
   }
-  return prop(this, 'isConnected') && same && (${HIT_FN}).call(this, x, y, true).ok;
+  if (!prop(this, 'isConnected') || !same) return 'changed';
+  var hit = (${HIT_FN}).call(this, x, y, true);
+  if ((hit.control && !control) || (hit.navigates && !navigates)) return 'control';
+  return hit.ok ? '' : 'changed';
 }`;
 
-const TEXT_CONTENT_FN = `function () { return (${PROP})(this, 'textContent'); }`;
+// The textContent to compare with later, only if the element still has the wanted text in this same call.
+const TEXT_CONTENT_FN = `function (want) {
+  var prop = ${PROP};
+  var norm = function (s) { return String(s || '').replace(/\\s+/g, ' ').trim(); };
+  return norm(prop(this, 'innerText')) === norm(want) ? prop(this, 'textContent') : null;
+}`;
 
 /** The one element inside the region with that text, or why nothing is clicked. No page text in either (spec §9.2). */
 async function findByText(t: CdpTarget, region: ElementRef, objectId: string, text: string): Promise<{ found: string } | ToolOutcome> {
@@ -905,11 +923,23 @@ export function click(t: TabTarget, refs: RefRegistry, i: { ref: string; text?: 
     const match = await findByText(t, el, objectId, text);
     if (!('found' in match)) return match;
     try {
-      const before = await call<string>(t, match.found, TEXT_CONTENT_FN, [], el.sessionId);
+      const changed: ToolOutcome = {
+        status: 'stale_reference',
+        summary: `Click: the element with that text in ${el.role} (${el.ref}) changed or was covered before the press; nothing was clicked`,
+        hint: 'Try again.',
+      };
+      const before = await call<string | null>(t, match.found, TEXT_CONTENT_FN, [text], el.sessionId);
+      if (typeof before !== 'string') return changed;
       // The element found is in the region's frame; outcomes name the region, never the page's text.
       return await press({ ...el, role: `the text match in ${el.role}` }, match.found, async (p) => {
-        if (await call<boolean>(t, match.found, STILL_THERE_FN, [text, before, ...p.local!], el.sessionId)) return undefined;
-        return { status: 'stale_reference', summary: `Click: the element with that text in ${el.role} (${el.ref}) changed or was covered before the press; nothing was clicked`, hint: 'Try again.' };
+        const now = await call<string>(t, match.found, STILL_THERE_FN, [text, before, ...p.local!, p.control, p.navigates], el.sessionId);
+        if (now === '') return undefined;
+        if (now !== 'control') return changed;
+        return {
+          status: 'not_interactable',
+          summary: `Click: a control appeared under the pointer on the text match in ${el.role} (${el.ref}); nothing was clicked`,
+          hint: 'Use the text of a smaller part of the entry, such as its name.',
+        };
       });
     } finally {
       t.send('Runtime.releaseObject', { objectId: match.found }, el.sessionId).catch(noop);

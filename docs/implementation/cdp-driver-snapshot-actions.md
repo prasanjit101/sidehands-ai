@@ -402,7 +402,11 @@ journaled with the ref. Scrolling to the element can make a list reuse its rows,
 the press the element must still hold the text and pass the hit test at that point; otherwise nothing is pressed and
 the outcome is `stale_reference`. Hover rules apply by then, so added text is accepted: the element's `textContent` is
 as it was when found (CSS revealed something), or the wanted words still appear in its `innerText`, whole and in order (a
-script added something). Text a script replaces on hover, or adds run together with a wanted word, is refused.
+script added something). Text a script replaces on hover, or adds run together with a wanted word, is refused; a
+reused element with the same words in the same order, or showing another part of unchanged content, is accepted. The
+text is checked again in the call that reads that baseline. Hover must not have put under the point a control inside the
+element (button, link, form field, label, summary or interactive role) or a link or submit that leaves the page: that is
+`not_interactable`, "a control appeared". A control already there before the hover is pressed as before.
 
 A form's fields hide its DOM properties of the same name (`<input name="children">`), so `HIT_FN` and `BY_TEXT_FN` read
 element properties through the prototypes (`PROP`). Not compared or searched: CSS `::before`/`::after` text, text in a nested shadow root,

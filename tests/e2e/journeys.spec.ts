@@ -2654,7 +2654,8 @@ test('J34 a summary that fails with HTTP 500 does not end the task (A55)', async
 
 // J35 — record and repeat §5: table rows have no ref, so the row is clicked by the text of a cell; a text that several
 // cells have is refused and nothing is clicked. Nor is a card whose centre is a link into a new tab. A row that shows a
-// button under the pointer is still clicked by its whole text, and so is text in a form with fields named `children`.
+// button under the pointer is still clicked by its whole text, and so is text in a form with fields named `children`. A card
+// whose button shows over its centre is refused, and the button is not pressed.
 test('J35 a table row is clicked by the text of a cell; an ambiguous text is refused without a click', async ({ ext }) => {
   const a = await tab(ext, 'entries.html');
   const sb = track(await sidebarFor(ext, a.tabId));
@@ -2662,6 +2663,7 @@ test('J35 a table row is clicked by the text of a cell; an ambiguous text is ref
   let table = '';
   let offers = '';
   let filters = '';
+  let saved = '';
   const tabs = () => ext.sw.evaluate(async () => (await chrome.tabs.query({})).length);
   const before = await tabs();
   stub!.script(
@@ -2669,6 +2671,7 @@ test('J35 a table row is clicked by the text of a cell; an ambiguous text is ref
     (req) => {
       offers = ref(req, /region "Offers"/);
       filters = ref(req, /form "Filters"/);
+      saved = ref(req, /region "Saved"/);
       return callTool('click', { ref: (table = ref(req, /table "Orders"/)), text: 'Pending' });
     },
     (req) => {
@@ -2689,6 +2692,10 @@ test('J35 a table row is clicked by the text of a cell; an ambiguous text is ref
     },
     (req) => {
       expect(lastOutcome(req)?.status).toBe('success');
+      return callTool('click', { ref: saved, text: 'Saved search 3 results' });
+    },
+    (req) => {
+      expect(lastOutcome(req)).toMatchObject({ status: 'not_interactable', summary: expect.stringContaining('control appeared') });
       return callTool('finish', { status: 'success', summary: 'Opened the orders.', evidence: 'The page shows "Opened ORD-104".' });
     },
     done(),
@@ -2698,6 +2705,7 @@ test('J35 a table row is clicked by the text of a cell; an ambiguous text is ref
   stub!.rethrow();
   await expect(a.page.locator('#detail')).toHaveText('Opened ORD-104');
   await expect(a.page.locator('body')).toHaveAttribute('data-opens', '2');
+  await expect(a.page.locator('body')).not.toHaveAttribute('data-deleted');
   // Not a locator: Playwright's own selector engine trips over this form's field named `matches`.
   expect(await a.page.evaluate(() => document.querySelector('#filters p')!.textContent)).toBe('Archived shown');
   expect(await tabs()).toBe(before);

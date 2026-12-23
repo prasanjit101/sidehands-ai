@@ -182,7 +182,7 @@ function pageTab(doc: FakeDoc, nodes: Record<number, El>) {
   /** The elements whose position was read, in order: what a pointer action aimed at. */
   const aimed: unknown[] = [];
   /** `onMouse` runs as each mouse event arrives; `guarded` gives the page a beforeunload listener. */
-  const page: { onMouse?: (type: string) => void; guarded?: boolean } = {};
+  const page: { onMouse?: (type: string) => void; onFound?: () => void; guarded?: boolean } = {};
   const wheels: { x: number; y: number; deltaX: number; deltaY: number }[] = [];
   let focused: El | null = null;
   const handle = (v: unknown) => {
@@ -205,6 +205,8 @@ function pageTab(doc: FakeDoc, nodes: Record<number, El>) {
         case 'Runtime.callFunctionOn':
           try {
             const v = compile(p.functionDeclaration, doc).apply(objects.get(p.objectId), (p.arguments ?? []).map((a: { value: unknown }) => a.value));
+            // An element was handed back: what the page does before the next call.
+            if (p.returnByValue === false) page.onFound?.();
             // Without returnByValue an object comes back as a handle and a number as itself, as over the real protocol.
             return { result: p.returnByValue === false ? (typeof v === 'object' ? (v ? { objectId: handle(v) } : {}) : { value: v }) : { value: byValue(v) } };
           } catch (e) {
@@ -544,6 +546,74 @@ describe('click by text (record and repeat §5)', () => {
     expect(out).toMatchObject({ status: 'stale_reference' });
     expect(out.summary).not.toContain('scrolling');
     expect(tab.mouse).toEqual(['mouseMoved']);
+  });
+
+  // Hovering can put a control under the point that was about to be pressed.
+  /** Clicks the row "Acme Ltd", which holds `control`, hidden; on hover it shows, and `under` says where the point is. */
+  async function hovering(control: El, o: { before?: boolean; under?: boolean } = {}) {
+    control.attrs.hidden = '';
+    const row = tr(td('Acme'), td('Ltd'), new El('TD', {}, control));
+    const doc = new FakeDoc(new El('TABLE', {}, row));
+    doc.hit = o.before ? control : row;
+    if (o.before) delete control.attrs.hidden;
+    const tab = pageTab(doc, { 9: doc.body.children[0]! });
+    tab.page.guarded = true;
+    tab.page.onMouse = () => {
+      delete control.attrs.hidden;
+      if (o.under !== false) doc.hit = control;
+    };
+    const out = await click(tab.t, tab.refs, { ref: tab.ref(9, 'table', 'Orders'), text: o.before ? 'Acme Ltd Delete' : 'Acme Ltd' }, live());
+    return { out, mouse: tab.mouse };
+  }
+
+  test.each([
+    ['a button', () => new El('BUTTON', { text: 'Delete', type: 'button' })],
+    ['an element with a button role', () => new El('DIV', { text: 'Delete', role: 'button' })],
+    ['a same-tab link', () => new El('A', { text: 'Delete', href: '/delete' })],
+    ['a new-tab link', () => new El('A', { text: 'Delete', href: '/delete', target: '_blank' })],
+  ])('%s that hover puts under the pointer is not pressed', async (_, make) => {
+    const { out, mouse } = await hovering(make());
+    expect(out).toMatchObject({ status: 'not_interactable', summary: expect.stringContaining('a control appeared under the pointer'), hint: expect.stringContaining('name') });
+    expect(mouse).toEqual(['mouseMoved']);
+  });
+
+  test('a slotted text that hover puts under the pointer, inside a button of a shadow root, is not pressed', async () => {
+    const span = new El('SPAN', { text: 'Delete', hidden: '' });
+    const slot = new El('SLOT');
+    const button = new El('BUTTON', { type: 'button' }, slot);
+    const host = new El('DIV', {}, span).attach(button);
+    const row = tr(td('Acme'), td('Ltd'), new El('TD', {}, host));
+    const doc = new FakeDoc(new El('TABLE', {}, row));
+    button.ownerDocument = slot.ownerDocument = doc;
+    span.assignedSlot = slot;
+    doc.hit = row;
+    const tab = pageTab(doc, { 9: doc.body.children[0]! });
+    tab.page.onMouse = () => {
+      delete span.attrs.hidden;
+      doc.hit = span;
+    };
+    const out = await click(tab.t, tab.refs, { ref: tab.ref(9, 'table', 'Orders'), text: 'Acme Ltd' }, live());
+    expect(out).toMatchObject({ status: 'not_interactable', summary: expect.stringContaining('a control appeared') });
+    expect(tab.mouse).toEqual(['mouseMoved']);
+  });
+
+  test('a control that was under the point before the hover, or appears away from it, does not stop the click', async () => {
+    const button = () => new El('BUTTON', { text: 'Delete', type: 'button' });
+    for (const r of [await hovering(button(), { before: true }), await hovering(button(), { under: false })]) {
+      expect(r.out.status).toBe('success');
+      expect(r.mouse).toEqual(clicked);
+    }
+  });
+
+  test('an entry swapped right after it was found is not clicked', async () => {
+    const cell = td('Acme');
+    const doc = new FakeDoc(new El('TABLE', {}, tr(cell)));
+    doc.hit = cell;
+    const tab = pageTab(doc, { 9: doc.body.children[0]! });
+    tab.page.onFound = () => void (cell.attrs.text = 'Bolt');
+    const out = await click(tab.t, tab.refs, { ref: tab.ref(9, 'table', 'Orders'), text: 'Acme' }, live());
+    expect(out).toMatchObject({ status: 'stale_reference', hint: 'Try again.' });
+    expect(tab.mouse).toEqual([]);
   });
 
   // A virtualised list reuses its rows as it scrolls: the matched element may hold another entry by the time of the press.

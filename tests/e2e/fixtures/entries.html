@@ -6,6 +6,8 @@
 <style>
   tbody tr { cursor: pointer; } td { padding: 4px 12px; }
   tbody button { visibility: hidden; } tbody tr:hover button { visibility: visible; }
+  .saved { position: relative; width: 300px; }
+  .saved button { position: absolute; inset: 20px 100px; visibility: hidden; } .saved:hover button { visibility: visible; }
 </style>
 </head>
 <body>
@@ -27,6 +29,14 @@
   <input type="hidden" name="ownerDocument"><input type="hidden" name="getRootNode">
   <p onclick="this.textContent = 'Archived shown'">Show archived orders</p>
 </form>
+<!-- A card that shows a button over its centre under the pointer: clicking the card would press it. -->
+<section aria-label="Saved">
+  <div class="saved">
+    <p>Saved search</p>
+    <p>3 results</p>
+    <button type="button" onclick="document.body.dataset.deleted = '1'">Delete</button>
+  </div>
+</section>
 <!-- The open order; an edit form can go in here. -->
 <section id="detail" aria-live="polite"></section>
 <!-- A card that is mostly a link into a new tab: clicking the card would click the link. -->
