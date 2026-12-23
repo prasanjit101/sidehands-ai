@@ -80,6 +80,21 @@ afterEach(() => {
 });
 
 describe('PanelClient', () => {
+  it('delivers recording events to whoever listens, and drops malformed ones', () => {
+    const seen: unknown[] = [];
+    const off = client.onRecording((ev) => seen.push(ev));
+    last().emit({ type: 'recording', steps: 'Recorded steps', ended: false });
+    last().emit({ type: 'recording', steps: 7, ended: false });
+    last().emit({ type: 'recording', steps: 'x' });
+    last().emit({ type: 'recording', steps: '', ended: true });
+    off();
+    last().emit({ type: 'recording', steps: 'late', ended: false });
+    expect(seen).toEqual([
+      { steps: 'Recorded steps', ended: false },
+      { steps: '', ended: true },
+    ]);
+  });
+
   it("connects on its own tab's port and renders that tab's snapshot", () => {
     expect(last().name).toBe('panel:7');
     expect(client.getSnapshot()).toEqual({ state: null, connected: false });

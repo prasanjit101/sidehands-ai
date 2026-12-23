@@ -1734,6 +1734,43 @@ button.resume {
   white-space: nowrap;
 }
 
+/* Cancel and Done, in Resume's shape. */
+.compose-actions .cancel,
+.compose-actions .done {
+  height: 28px;
+  min-height: 28px;
+  border-radius: var(--radius-pill);
+}
+
+/* A line about the recording sits above the text: the box grows upward, so the buttons stay under the pointer. */
+.compose > p.note {
+  order: -1;
+}
+
+/* Recording reads without its colour too: a dot before the notice, and Cancel and Done where the buttons were. */
+.compose.recording,
+.compose.recording:focus-within {
+  border-color: var(--danger);
+  box-shadow: inset 0 0 0 1px var(--danger);
+}
+
+.compose.recording > p[role='status']::before {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--danger);
+  animation: pulse 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .compose.recording > p[role='status']::before {
+    animation: none;
+  }
+}
+
 /* Nothing to send yet: a quiet well, not a faded accent. */
 button.send:disabled {
   opacity: 1;

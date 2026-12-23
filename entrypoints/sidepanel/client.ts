@@ -24,6 +24,12 @@ export interface PanelView {
 
 export type Send = (body: PanelCommandBody) => Promise<unknown>;
 
+/** The steps recorded so far; `ended` when the recording stopped by itself. */
+export interface RecordingSteps {
+  steps: string;
+  ended: boolean;
+}
+
 export const REPLY_TIMEOUT_MS = 30_000;
 
 /**
@@ -43,6 +49,7 @@ export class PanelClient {
   private port: PortLike | null = null;
   private readonly pending = new Map<string, Pending>();
   private readonly listeners = new Set<() => void>();
+  private readonly recordingListeners = new Set<(ev: RecordingSteps) => void>();
   private view: PanelView = { state: null, connected: false };
   private attempts = 0;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -76,6 +83,11 @@ export class PanelClient {
   subscribe = (fn: () => void): (() => void) => {
     this.listeners.add(fn);
     return () => this.listeners.delete(fn);
+  };
+
+  onRecording = (fn: (ev: RecordingSteps) => void): (() => void) => {
+    this.recordingListeners.add(fn);
+    return () => void this.recordingListeners.delete(fn);
   };
 
   getSnapshot = (): PanelView => this.view;
@@ -147,6 +159,8 @@ export class PanelClient {
       if (!state || !Array.isArray(ev.entries)) return;
       const activity = upsertActivity(state.activity, ev.entries as ActivityEntry[], state.session?.sessionId);
       if (activity !== state.activity) this.update({ ...this.view, state: { ...state, activity } });
+    } else if (ev.type === 'recording' && typeof ev.steps === 'string' && typeof ev.ended === 'boolean') {
+      for (const fn of this.recordingListeners) fn({ steps: ev.steps, ended: ev.ended });
     } else if (ev.type === 'reply' && typeof ev.id === 'string') {
       const p = this.pending.get(ev.id);
       if (!p) return;

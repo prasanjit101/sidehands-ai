@@ -63,7 +63,6 @@ const engine: AgentEngine = aiSdkEngine;
 // Trust boundary: panel ports and commands (spec §13 "validate extension messages, sender, session, schema")
 
 const ID_MAX = 128;
-const TEXT_MAX = 20_000;
 const SECRET_MAX = 8_192;
 /** A WebAuthn credential ID and a 32-byte PRF output, base64: short, and refused in any other shape (spec §13.1). */
 const CREDENTIAL_ID_MAX = 2_048;
@@ -74,7 +73,7 @@ const RESPONSES = new Set<unknown>([
 ] satisfies AttentionResponseKind[]);
 
 const isStr = (v: unknown, max: number): v is string => typeof v === 'string' && v.length > 0 && v.length <= max;
-const isText = (v: unknown): v is string => isStr(v, TEXT_MAX) && v.trim() !== '';
+const isText = (v: unknown): v is string => isStr(v, LIMITS.messageMax) && v.trim() !== '';
 const isInt = (v: unknown, min = 0): v is number => Number.isSafeInteger(v) && (v as number) >= min;
 const PROVIDER_IDS: readonly ProviderId[] = ['gateway', 'openrouter', 'opencode-go'];
 const isProvider = (v: unknown): v is ProviderId => PROVIDER_IDS.includes(v as ProviderId);
@@ -219,7 +218,7 @@ function buildCommand(m: Record<string, unknown>, id: string): PanelCommand | nu
       return sessionId && isInt(m.generation) ? { id, type: m.type, sessionId, generation: m.generation } : null;
     case 'resume': {
       // Optional guidance the user typed before pressing Resume. Empty is the same as none.
-      const text = m.text == null ? undefined : typeof m.text === 'string' && m.text.length <= TEXT_MAX ? m.text.trim() : null;
+      const text = m.text == null ? undefined : typeof m.text === 'string' && m.text.length <= LIMITS.messageMax ? m.text.trim() : null;
       const attachments = attachmentsInput(m.attachments);
       return sessionId && isInt(m.generation) && text !== null && attachments
         ? { id, type: 'resume', sessionId, generation: m.generation, ...(text && { text }), ...(attachments.length > 0 && { attachments }) }
@@ -244,7 +243,7 @@ function buildCommand(m: Record<string, unknown>, id: string): PanelCommand | nu
     case 'delete_session':
       return sessionId ? { id, type: 'delete_session', sessionId } : null;
     case 'respond': {
-      const text = m.text == null ? undefined : typeof m.text === 'string' && m.text.length <= TEXT_MAX ? m.text : null;
+      const text = m.text == null ? undefined : typeof m.text === 'string' && m.text.length <= LIMITS.messageMax ? m.text : null;
       if (!sessionId || !isStr(m.requestId, ID_MAX) || !isInt(m.generation) || !RESPONSES.has(m.response) || text === null) return null;
       const response = m.response as AttentionResponseKind;
       return { id, type: 'respond', sessionId, requestId: m.requestId, generation: m.generation, response, ...(text !== undefined && { text }) };

@@ -1,7 +1,7 @@
 // Tab-specific sidebar (spec §3, §6.1, §14). Renders the worker's PanelState and sends commands; it
 // never owns the agent loop. The tab comes only from ?tabId= (main.tsx), never the active tab.
 
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { CURATED_MODELS, isValidModelId, modelOption, PROVIDERS, providerOf } from '../../lib/agent/models';
 import { acceptsMessage, canResume, isActive } from '../../lib/session/state';
 import { LIMITS } from '../../lib/shared/limits';
@@ -13,6 +13,7 @@ import { completeCommand, filterCommands, parseSlash } from './commands';
 import { ActivityLog, AttentionCard, Result } from './Conversation';
 import { ATTACHMENT_ACCEPT, readAttachments, withThumbs } from './files';
 import { KeySettings, KeySetup, LimitsNote, PrivacyNote, Unlock } from './Credentials';
+import { useRecording, type Line } from './use-recording';
 import { ConfirmButton, Datasets, Debug, ErrorText, Grants, HelperTabs, NotifySetting, PageTools, setDarkTheme, ThemeSetting } from './Panels';
 import { FileCards, Icon, IconButton } from './ui';
 
@@ -104,7 +105,7 @@ export function App({ client, tabId, shownOn = null }: { client: PanelClient; ta
       {over && <ShownOver over={over} tabId={tabId} />}
       {/* Stays mounted (hidden, inert) under the notice, so a draft, a typed key or a card's state survives it. */}
       <div hidden={!!over} inert={!!over} style={over ? undefined : { display: 'contents' }}>
-        <Sidebar client={client} tabId={tabId} />
+        <Sidebar client={client} tabId={tabId} offscreen={!!over} helperView={shownOn !== null} />
       </div>
     </>
   );
@@ -137,7 +138,7 @@ function ShownOver({ over, tabId }: { over: { id: number; title?: string; ownTab
   );
 }
 
-function Sidebar({ client, tabId }: { client: PanelClient; tabId: number }) {
+function Sidebar({ client, tabId, offscreen, helperView }: { client: PanelClient; tabId: number; offscreen: boolean; helperView: boolean }) {
   const { state, connected } = usePanel(client);
   const tab = useTabInfo(tabId);
   const send = client.send;
@@ -315,7 +316,16 @@ function Sidebar({ client, tabId }: { client: PanelClient; tabId: number }) {
           half-typed message survives a look at the output or the settings. */}
       {(keyReady || (s && isActive(s.status)) || resumable) && (
         <footer className="composer" hidden={view !== 'chat'}>
-          <Composer state={state} send={send} modelId={modelId} imageCapable={modelOption(sessionModel ?? modelId, state.models).image}>
+          <Composer
+            client={client}
+            state={state}
+            connected={connected}
+            left={view !== 'chat'}
+            offscreen={offscreen}
+            helperView={helperView}
+            modelId={modelId}
+            imageCapable={modelOption(sessionModel ?? modelId, state.models).image}
+          >
             {/* Where requests go is part of choosing a model, so it is one menu: the provider, then its models. */}
             <ModelPicker models={models} provider={provider} value={modelId} onChange={setChoice} session={s} tabId={tabId} send={send} />
           </Composer>
@@ -590,11 +600,11 @@ function InfobarNotice({ send }: { send: Send }) {
     <section className="card notice" aria-labelledby="infobar-h">
       <h2 id="infobar-h">Before your first task</h2>
       <p>
-        When the agent starts, the browser shows a bar saying “Sidehands AI started debugging this browser”. That is how
-        the agent works on this tab while you use other tabs.
+        When the agent starts, or you record, the browser shows a bar saying “Sidehands AI started debugging this browser”.
+        That is how the agent works on this tab while you use other tabs.
       </p>
       <p>
-        Clicking <strong>Cancel</strong> on that bar stops the task.
+        Clicking <strong>Cancel</strong> on that bar stops the task, or ends a recording and keeps its steps.
       </p>
       <p>
         The agent never brings the task tab to the front. A page it works on can still open a new tab or window itself,
@@ -846,14 +856,25 @@ const REJECT_HINT: Partial<Record<SessionStatus, string>> = {
 };
 
 function Composer({
+  client,
   state,
-  send,
+  connected,
+  left,
+  offscreen,
+  helperView,
   modelId,
   imageCapable,
   children,
 }: {
+  client: PanelClient;
   state: PanelState;
-  send: Send;
+  connected: boolean;
+  /** Another view is shown, so the box is out of sight. */
+  left: boolean;
+  /** The sidebar is shown over another tab. */
+  offscreen: boolean;
+  /** Opened on one of the task's helper tabs (spec §3.7). */
+  helperView: boolean;
   modelId: string;
   /** Whether the model in this box reads images (spec §7.2): an image cannot be attached to a text-only model. */
   imageCapable: boolean;
@@ -871,9 +892,26 @@ function Composer({
   const [fileError, setFileError] = useState<string | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const send = client.send;
   const { run, busy, error, setError } = useCommand(send);
   const s = state.session;
   const fresh = !s?.task;
+  const actions = useRef<HTMLDivElement>(null);
+  const tidyModel = s?.task ? s.modelId : modelId;
+  const recording = useRecording({
+    client,
+    tabId: state.tabId,
+    modelId: tidyModel,
+    sessionId: s?.sessionId ?? null,
+    recording: state.recording,
+    connected,
+    left,
+    offscreen,
+    input,
+    actions,
+    setText,
+    setError,
+  });
   const mode = !s?.task ? 'start' : acceptsMessage(s.status);
   const running = !!s && isActive(s.status);
   // Stopped, failed or interrupted: Resume is the only way on, so this box drives it (spec §3.4). Not the paused states —
@@ -896,7 +934,29 @@ function Composer({
             ? 'Choose a model or enter a valid model ID (provider/model).'
             : state.environmentError
               ? 'The agent can’t run in this browser right now.'
-              : null;
+              : text.trim().length > LIMITS.messageMax
+                ? 'This message is too long to send. Shorten it.'
+                : null;
+
+  // Why Record can't be used, in the order the user can act on it (record and repeat design, section 4). A missing key
+  // needs no line here: the box is not there without one.
+  const noRecording = helperView
+    ? 'Open the sidebar on this task’s own tab to record.'
+    : state.environmentError
+      ? 'The agent can’t run in this browser right now.'
+      : running
+        ? 'Stop the task before recording.'
+        : state.otherRunning && state.otherRunning.tabId !== state.tabId
+          ? 'Another task is running. Stop it before recording.'
+          : resumeMode
+            ? 'Recording needs a fresh task, and this one can still be continued.'
+            : !state.infobarNoticeSeen
+              ? 'Read the note about the browser’s debugging bar first.'
+              : !isValidModelId(tidyModel)
+                ? 'Choose a model or enter a valid model ID (provider/model).'
+                : state.recording && !recording.stopping
+                  ? 'This tab is already being recorded.'
+                  : null;
 
   // The new selection is added to the files already attached: what could be read is kept, what could not is said
   // per file. The input is emptied so choosing the same file again still fires a change.
@@ -918,11 +978,13 @@ function Composer({
 
   // Pasted and dropped files go the way picked ones do; while steering they are refused with the reason.
   const takeFiles = (picked: File[]) => {
+    if (recording.active) return;
     if (carryFiles) void pickFiles(picked);
     else setFileError(STEER_NO_FILES);
   };
 
   const submit = async () => {
+    if (recording.active) return;
     // A slash command is handled before `blocked`: /help and /stop must work in a box that would refuse a message.
     const slash = parseSlash(text, {
       tabId: state.tabId,
@@ -932,6 +994,7 @@ function Composer({
     if (slash) {
       if (busy) return;
       setError(null);
+      recording.sent(); // the box is emptied, and what it recorded with it
       if (slash.kind === 'help') setText('/'); // the menu is the help; it has no state of its own
       else if (slash.kind === 'error') {
         setText('');
@@ -946,13 +1009,15 @@ function Composer({
     // Resume needs no message; the others do.
     if (blocked || busy || (!t && !resumeMode)) return;
     setText('');
+    const held = recording.sent();
+    const mark = held.recorded && { recorded: true };
     const attached = carryFiles && files.length > 0 ? files : undefined;
     const r = await run(
       resumeMode
         ? { type: 'resume', sessionId: s!.sessionId, generation: s!.generation, ...(t && { text: t }), ...(attached && { attachments: attached }) }
         : fresh || !s
-          ? { type: 'start', tabId: state.tabId, task: t, modelId, ...(attached && { attachments: attached }) }
-          : { type: 'message', sessionId: s.sessionId, generation: s.generation, text: t, ...(attached && { attachments: attached }) },
+          ? { type: 'start', tabId: state.tabId, task: t, modelId, ...(attached && { attachments: attached }), ...mark }
+          : { type: 'message', sessionId: s.sessionId, generation: s.generation, text: t, ...(attached && { attachments: attached }), ...mark },
     );
     // Keep the user's words and files only when the worker certainly didn't act on them. After a lost reply the
     // snapshot shows what happened; restoring would make Enter replay the task as steering (A03), and kept files would
@@ -960,7 +1025,10 @@ function Composer({
     if (r.ok || r.uncertain) {
       setAttached([]);
       setFileError(null);
-    } else setText((cur) => cur || t);
+    } else {
+      if (!input.current?.value) held.putBack();
+      setText((cur) => cur || t);
+    }
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -974,6 +1042,8 @@ function Composer({
     }
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
+      // A held Enter that pressed Done arrives here next, and must not send.
+      if (e.repeat || recording.active) return;
       const completion = completeCommand(text, menu);
       if (completion) setText(completion);
       else void submit();
@@ -991,11 +1061,27 @@ function Composer({
   // What is worth saying about this message box, if anything: why it is blocked, what it will do (spec §3.4, §3.6).
   const hint = blocked ?? (resumeMode ? 'Resume continues from a fresh look at the page.' : null);
   // The menu shows while the box holds one word starting with "/"; never in Resume mode, whose box is a guidance line.
-  const menu = resumeMode ? [] : filterCommands(text);
+  const menu = resumeMode || recording.active ? [] : filterCommands(text);
+  // The second click of a double click lands on the button that took the first one's place: Done on Send, above all.
+  const second = (e: MouseEvent) => {
+    if (e.detail < 2) return;
+    e.preventDefault(); // on the press, this also leaves the focus where the first click put it
+    e.stopPropagation();
+  };
+  const single = {
+    onMouseDownCapture: second,
+    onClickCapture: second,
+    onKeyDown: (e: KeyboardEvent) => {
+      if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault();
+    },
+  };
+  // One live region: it is mounted before there is anything to say, or a screen reader misses it.
+  const fileNote: Line | null = !recording.active && fileError ? { text: fileError } : null;
+  const status = fileNote ?? recording.line;
 
   return (
     <form
-      className="compose"
+      className={recording.active ? 'compose recording' : 'compose'}
       onSubmit={(e) => {
         e.preventDefault();
         void submit();
@@ -1011,7 +1097,7 @@ function Composer({
       }}
     >
       <label htmlFor="msg" className="sr-only">
-        {resumeMode ? 'Guidance for the resumed task (optional)' : mode === 'steer' ? 'Steering message' : fresh ? 'Task' : 'Follow-up message'}
+        {recording.active ? 'Recorded steps' : resumeMode ? 'Guidance for the resumed task (optional)' : mode === 'steer' ? 'Steering message' : fresh ? 'Task' : 'Follow-up message'}
       </label>
       <input
         ref={fileInput}
@@ -1061,16 +1147,19 @@ function Composer({
         // keeps the element mounted, so this happens once).
         autoFocus
         value={text}
-        placeholder={placeholder}
-        aria-describedby={hint ? 'msg-hint' : undefined}
+        readOnly={recording.active}
+        placeholder={recording.active ? 'Use the page. Each step appears here.' : placeholder}
+        aria-describedby={recording.active ? 'msg-status' : hint ? 'msg-hint' : undefined}
         onChange={(e) => {
           setText(e.target.value);
           setError(null);
+          recording.edited(e.target.value);
         }}
         onKeyDown={onKeyDown}
         // A screenshot pastes as a file, and so does a file copied in Finder or Explorer (its text is only its name).
         // Copied spreadsheet cells carry an image of themselves too, so when the clipboard has other text, that pastes.
         onPaste={(e) => {
+          if (recording.active) return e.preventDefault();
           const pasted = [...e.clipboardData.files];
           const text = e.clipboardData.getData('text/plain').trim();
           if (!pasted.length || (text && !pasted.every((f) => text.includes(f.name)))) return;
@@ -1080,48 +1169,72 @@ function Composer({
       />
       <div className="compose-meta">
         {children}
-        <div className="compose-actions">
-          <IconButton
-            icon="attach"
-            label={carryFiles ? 'Attach files' : STEER_NO_FILES}
-            disabled={!carryFiles || files.length >= LIMITS.attachmentFilesMax}
-            onClick={() => fileInput.current?.click()}
-          />
-          {running && s && (
-            <IconButton
-              icon="stop"
-              label="Stop"
-              className="stop"
-              disabled={busy || s.status === 'stopping'}
-              onClick={() => void run({ type: 'stop', sessionId: s.sessionId, generation: s.generation })}
-            />
-          )}
-          {/* Resume is a word, not an arrow: after Stop it is the only way on, and it may carry a line of guidance. */}
-          {resumeMode ? (
-            <button type="submit" className="primary resume" disabled={busy || !!blocked}>
-              Resume
-            </button>
+        <div className="compose-actions" ref={actions} {...single}>
+          {/* Cancel and Done take the buttons' place; the keys keep React from reusing one button as another. */}
+          {recording.active ? (
+            <>
+              <button key="cancel" type="button" className="cancel" onClick={recording.cancel}>
+                Cancel
+              </button>
+              <button key="done" ref={recording.done} type="button" className="primary done" onClick={recording.finish}>
+                Done
+              </button>
+            </>
           ) : (
-            <button
-              type="submit"
-              className="primary send"
-              aria-label={label}
-              title={label}
-              disabled={busy || !!blocked || !text.trim()}
-            >
-              <Icon name="arrow-up" />
-            </button>
+            <>
+              <IconButton
+                icon="attach"
+                label={carryFiles ? 'Attach files' : STEER_NO_FILES}
+                disabled={!carryFiles || files.length >= LIMITS.attachmentFilesMax}
+                onClick={() => fileInput.current?.click()}
+              />
+              <IconButton
+                icon="record"
+                label={noRecording ?? 'Record steps'}
+                className="record"
+                disabled={busy || !!noRecording}
+                onClick={() => {
+                  setFileError(null);
+                  recording.start();
+                }}
+              />
+              {running && s && (
+                <IconButton
+                  icon="stop"
+                  label="Stop"
+                  className="stop"
+                  disabled={busy || s.status === 'stopping'}
+                  onClick={() => void run({ type: 'stop', sessionId: s.sessionId, generation: s.generation })}
+                />
+              )}
+              {/* Resume is a word, not an arrow: after Stop it is the only way on, and it may carry a line of guidance. */}
+              {resumeMode ? (
+                <button type="submit" className="primary resume" disabled={busy || !!blocked}>
+                  Resume
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  className="primary send"
+                  aria-label={label}
+                  title={label}
+                  disabled={busy || !!blocked || !text.trim()}
+                >
+                  <Icon name="arrow-up" />
+                </button>
+              )}
+            </>
           )}
         </div>
       </div>
-      {hint && (
+      {hint && !recording.active && (
         <p id="msg-hint" className="muted">
           {hint}
         </p>
       )}
       {/* Always mounted: a live region filled in the same commit it appears is often missed by screen readers. */}
-      <p className="muted" role="status">
-        {fileError}
+      <p id="msg-status" className={status?.quiet ? 'sr-only' : status && status !== fileNote ? 'muted note' : 'muted'} role="status">
+        {status?.text}
       </p>
       <ErrorText error={error} />
     </form>

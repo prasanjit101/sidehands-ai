@@ -183,7 +183,7 @@ function panelState(patch: Partial<PanelState> = {}): PanelState {
 }
 
 /** Renders App against a real PanelClient fed one 'state' snapshot over a fake port. */
-function renderApp(state: PanelState): string {
+function renderApp(state: PanelState, shownOn: number | null = null): string {
   let onMsg: (m: unknown) => void = () => {};
   const port: PortLike = {
     postMessage() {},
@@ -194,7 +194,7 @@ function renderApp(state: PanelState): string {
   const client = new PanelClient(TAB, () => port);
   client.start();
   onMsg({ type: 'state', state });
-  const html = renderToStaticMarkup(createElement(App, { client, tabId: TAB }));
+  const html = renderToStaticMarkup(createElement(App, { client, tabId: TAB, shownOn }));
   client.stop();
   return html;
 }
@@ -415,6 +415,53 @@ describe('App', () => {
     const box = settings.match(/<label class="check"><input type="checkbox"([^>]*)> Notify me when a task needs me<\/label>/);
     expect(box).not.toBeNull();
     expect(box?.[1]).not.toContain('checked');
+  });
+});
+
+describe('Record (record and repeat §1, §4)', () => {
+  const record = (html: string) => html.match(/<button[^>]*class="icon record"[^>]*>/)?.[0] ?? '';
+  const label = (html: string) => record(html).match(/aria-label="([^"]*)"/)?.[1];
+  const fresh = (patch: Partial<PanelState> = {}) => panelState({ session: null, ...patch });
+
+  it('is offered beside the paperclip on a tab that can be recorded, before a task and after one', () => {
+    for (const state of [fresh(), panelState({ session: session({ status: 'completed' }) })]) {
+      const html = renderApp(state);
+      expect(label(html)).toBe('Record steps');
+      expect(record(html)).not.toContain('disabled');
+      expect(record(html)).toContain('title="Record steps"');
+      expect(html.indexOf('aria-label="Attach files"')).toBeLessThan(html.indexOf('class="icon record"'));
+    }
+  });
+
+  const pending = (status: SessionRecord['status']) => panelState({ session: session({ status }) });
+  it.each([
+    ['a running task', pending('running'), null, 'Stop the task before recording.'],
+    ['a task that waits for an answer', pending('needs_attention'), null, 'Stop the task before recording.'],
+    ['a stopping task', pending('stopping'), null, 'Stop the task before recording.'],
+    ['a task on another tab', fresh({ otherRunning: { sessionId: 's2', generation: 1, tabId: 9, title: 'Mail' } }), null, 'Another task is running. Stop it before recording.'],
+    ['Resume mode', pending('stopped'), null, 'Recording needs a fresh task, and this one can still be continued.'],
+    ['the unread debugging-bar note', fresh({ infobarNoticeSeen: false }), null, 'Read the note about the browser’s debugging bar first.'],
+    ['a helper tab', fresh(), 9, 'Open the sidebar on this task’s own tab to record.'],
+    ['no model', fresh({ lastModelId: '' }), null, 'Choose a model or enter a valid model ID (provider/model).'],
+    ['a broken environment', fresh({ environmentError: 'No debugger here.' }), null, 'The agent can’t run in this browser right now.'],
+    ['a recording made in another view', fresh({ recording: true }), null, 'This tab is already being recorded.'],
+  ])('is disabled with the reason as its name for %s', (_, state, shownOn, reason) => {
+    const html = renderApp(state, shownOn);
+    expect(record(html)).toContain('disabled=""');
+    expect(label(html)).toBe(reason);
+    expect(record(html)).toContain(`title="${reason}"`);
+  });
+
+  it('is not there without a usable key, like the rest of the box', () => {
+    const credentials = { ...panelState().credentials, gateway: { state: 'not_set' as const, remembered: false, passkey: null } };
+    expect(record(renderApp(fresh({ credentials })))).toBe('');
+  });
+
+  it('says in the debugging-bar note that recording shows the bar too', () => {
+    const html = renderApp(fresh({ infobarNoticeSeen: false }));
+    const note = html.slice(html.indexOf('Before your first task'), html.indexOf('Got it'));
+    expect(note).toContain('When the agent starts, or you record,');
+    expect(note).toMatch(/ends a recording/);
   });
 });
 

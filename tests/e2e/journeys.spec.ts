@@ -2816,3 +2816,345 @@ test('J36 recording a tab streams its steps, the tidy-up sends only them, and no
   expect(await attached()).toBe(false);
   await sb.evaluate(() => (window as any).__rec.port.disconnect());
 });
+
+// --- Recording in the sidebar (record and repeat §1, §2, §4) --------------------------------------------------------
+
+/** A's sidebar in a window of its own, so that the sidebar and the tab are both on screen, as with the real panel. */
+async function sidebarWindow(ext: ExtensionBrowser, tabId: number): Promise<Page> {
+  const opened = ext.context.waitForEvent('page');
+  await ext.sw.evaluate((url) => chrome.windows.create({ url, focused: false }), `chrome-extension://${ext.extensionId}/sidepanel.html?tabId=${tabId}`);
+  const sb = track(await opened);
+  await expect(sb.getByText('Connecting to the extension…')).toHaveCount(0, { timeout: 10_000 });
+  await ensureReady(sb);
+  return sb;
+}
+
+const RECORDING = 'Recording this tab. Done sends these steps to your model provider to tidy them up.';
+const TIDYING = 'Tidying up steps…';
+const TIDIED = 'Goal: add a note.\n1. Click "Add note"';
+
+const box = (sb: Page) => sb.locator('#msg');
+const press = (sb: Page, name: 'Record steps' | 'Done' | 'Cancel') => sb.getByRole('button', { name, exact: true }).click();
+const caretOf = (sb: Page) => box(sb).evaluate((el: HTMLTextAreaElement) => [el.selectionStart, el.selectionEnd]);
+const focused = (sb: Page) => sb.evaluate(() => document.activeElement?.id || document.activeElement?.textContent || document.activeElement?.tagName);
+
+/** Press Record and wait until the tab is listened to. */
+async function record(sb: Page): Promise<void> {
+  await press(sb, 'Record steps');
+  await expect(sb.getByText(RECORDING)).toBeVisible({ timeout: 10_000 });
+}
+
+/** A click the recorder takes, waited for in the box. */
+async function addNote(a: Tab, sb: Page, n: number): Promise<void> {
+  await a.page.locator('#add').click();
+  await expect(box(sb)).toHaveValue(new RegExp(`\\n${n}\\. Click button "Add note"`));
+}
+
+/** The next model request is answered only when `release` is called. */
+function hold(reply: string | number) {
+  const held = gate();
+  let request: ModelRequest | undefined;
+  stub!.script(async (req) => {
+    request = req;
+    await held.wait;
+    return typeof reply === 'number' ? reply : done(reply);
+  });
+  return { release: () => held.release(), request: () => request };
+}
+
+test('J37 record in the sidebar: the steps appear, Done tidies them below the cursor, and Cmd/Ctrl+Z brings them back', async ({ ext }) => {
+  const a = await tab(ext, 'routine.html');
+  const sb = await sidebarWindow(ext, a.tabId);
+  await box(sb).fill('  Do this for all.');
+  const tidy = hold(TIDIED);
+
+  // A double click is one Record: its second half lands on Cancel or Done and does nothing.
+  await sb.getByRole('button', { name: 'Record steps' }).dblclick();
+  await expect(sb.getByText(RECORDING)).toBeVisible({ timeout: 10_000 });
+  await expect(sb.getByRole('button', { name: 'Done' })).toBeFocused();
+  await expect(box(sb)).toHaveAttribute('readonly', '');
+  await expect(box(sb)).toHaveValue('  Do this for all.');
+  for (const gone of ['Attach files', 'Start', 'Record steps']) await expect(sb.getByRole('button', { name: gone, exact: true })).toHaveCount(0);
+
+  await addNote(a, sb, 1);
+  await a.page.locator('#company').click();
+  await a.page.keyboard.type('Acme');
+  await expect(box(sb)).toHaveValue(/2\. Type "Acme" in "Company"/);
+  const recorded = `Recorded steps, starting at ${fixtureUrl('routine.html')}:\n1. Click button "Add note"\n2. Type "Acme" in "Company"`;
+  await expect(box(sb)).toHaveValue(`  Do this for all.\n\n${recorded}`);
+  // Enter sends nothing, pasted text does not land, and no slash menu opens.
+  await box(sb).press('Enter');
+  await expect(box(sb)).toHaveValue(`  Do this for all.\n\n${recorded}`);
+
+  // A double click on Done is one Done: its second half lands where Start now is, and sends nothing.
+  await sb.getByRole('button', { name: 'Done' }).dblclick();
+  await expect(sb.getByText(TIDYING)).toBeVisible();
+  await expect(box(sb)).not.toHaveAttribute('readonly');
+  await expect(box(sb)).toBeFocused();
+  await expect(box(sb)).toHaveValue(`  Do this for all.\n\n${recorded}`);
+  expect(await caretOf(sb)).toEqual([19, 19]);
+  // Typed above the steps while they are tidied: kept, and the cursor stays in it.
+  await sb.keyboard.type('Please ');
+  await expect.poll(() => tidy.request()).toBeDefined();
+  expect(userTexts(tidy.request()!)).toEqual([recorded]);
+  expect(tidy.request()!.raw).not.toContain('Do this for all');
+
+  // With the focus on another control, the text is replaced all the same and the focus stays there.
+  await sb.locator('#model').focus();
+  tidy.release();
+  await expect(box(sb)).toHaveValue(`  Do this for all.\nPlease \n${TIDIED}`);
+  await expect(sb.locator('#model')).toBeFocused();
+  await expect(sb.getByText(TIDYING)).toHaveCount(0);
+  await expect(sb.getByRole('status').filter({ hasText: 'Steps tidied up.' })).toHaveCount(1);
+  expect(await caretOf(sb)).toEqual([26, 26]);
+  expect(stub!.requests).toHaveLength(1); // nothing ran
+
+  await box(sb).focus();
+  await sb.keyboard.press('ControlOrMeta+z');
+  await expect(box(sb)).toHaveValue(`  Do this for all.\nPlease \n${recorded}`);
+});
+
+test('J37b what was typed after the tidy-up is undone before it, and a second recording keeps the first', async ({ ext }) => {
+  const a = await tab(ext, 'routine.html');
+  const sb = await sidebarWindow(ext, a.tabId);
+  await record(sb);
+  await addNote(a, sb, 1);
+  const recorded = `Recorded steps, starting at ${fixtureUrl('routine.html')}:\n1. Click button "Add note"`;
+  stub!.script(done(TIDIED));
+  await press(sb, 'Done');
+  await expect(box(sb)).toHaveValue(`\n${TIDIED}`);
+  expect(await caretOf(sb)).toEqual([0, 0]);
+  await sb.keyboard.type('Twice');
+  // The browser decides how much typing one undo takes; all of it goes before the replacement does.
+  for (let i = 0; i < 5 && (await box(sb).inputValue()) !== `\n${TIDIED}`; i++) await sb.keyboard.press('ControlOrMeta+z');
+  await expect(box(sb)).toHaveValue(`\n${TIDIED}`);
+  await sb.keyboard.press('ControlOrMeta+z');
+  await expect(box(sb)).toHaveValue(`\n${recorded}`);
+
+  // The second recording starts below what is there; its failed tidy-up leaves the steps, with a quiet line.
+  await record(sb);
+  await addNote(a, sb, 1);
+  stub!.script(400);
+  await press(sb, 'Done');
+  await expect(sb.getByText('The steps couldn’t be tidied up, so they’re kept as recorded.')).toBeVisible({ timeout: 15_000 });
+  await expect(box(sb)).toHaveValue(`\n${recorded}\n\n${recorded}`);
+  await expect(sb.getByRole('alert')).toHaveCount(0);
+
+  // With nothing recorded the box is what it was, and nothing is asked of the model.
+  const asked = stub!.requests.length;
+  await record(sb);
+  await press(sb, 'Done');
+  await expect(sb.getByText('Nothing was recorded.')).toBeVisible();
+  await expect(box(sb)).toHaveValue(`\n${recorded}\n\n${recorded}`);
+  await expect(box(sb)).toBeFocused();
+
+  // Cancel takes its own steps away and leaves the rest; no request is made.
+  await record(sb);
+  await addNote(a, sb, 1);
+  await press(sb, 'Cancel');
+  await expect(box(sb)).toHaveValue(`\n${recorded}\n\n${recorded}`);
+  await expect(box(sb)).toBeFocused();
+  await expect(box(sb)).not.toHaveAttribute('readonly');
+  await a.page.locator('#add').click();
+  await record(sb); // the worker let go of the tab, and records it again
+  await press(sb, 'Cancel');
+  expect(stub!.requests).toHaveLength(asked);
+});
+
+test('J37c an edited step and an input method in use are not overwritten by the tidy text', async ({ ext }) => {
+  const a = await tab(ext, 'routine.html');
+  const sb = await sidebarWindow(ext, a.tabId);
+  await record(sb);
+  await addNote(a, sb, 1);
+  let tidy = hold(TIDIED);
+  await press(sb, 'Done');
+  await expect.poll(() => tidy.request()).toBeDefined();
+  await box(sb).press('ControlOrMeta+a');
+  await sb.keyboard.press('ArrowRight');
+  await sb.keyboard.type(' twice');
+  const edited = await box(sb).inputValue();
+  tidy.release();
+  await expect(sb.getByText('You changed the steps, so they were not tidied up.')).toBeVisible();
+  await expect(box(sb)).toHaveValue(edited);
+
+  await box(sb).fill('');
+  await record(sb);
+  await addNote(a, sb, 1);
+  tidy = hold(TIDIED);
+  await press(sb, 'Done');
+  await expect.poll(() => tidy.request()).toBeDefined();
+  const cdp = await ext.context.newCDPSession(sb);
+  await cdp.send('Input.imeSetComposition', { text: 'に', selectionStart: 1, selectionEnd: 1 });
+  tidy.release();
+  await sleep(1_000);
+  await expect(box(sb)).toHaveValue(/^に\nRecorded steps/);
+  await cdp.send('Input.insertText', { text: '日' });
+  await expect(box(sb)).toHaveValue(`日\n${TIDIED}`);
+  expect(await caretOf(sb)).toEqual([1, 1]);
+  await cdp.detach();
+});
+
+test('J38 a hidden sidebar takes no steps, leaving the chat view keeps them, and the sent message says it holds a recording', async ({ ext }) => {
+  const a = await tab(ext, 'routine.html');
+  const sb = await sidebarWindow(ext, a.tabId);
+  await record(sb);
+  await addNote(a, sb, 1);
+  // The sidebar goes out of view: what is done meanwhile is not recorded. (Headless Chromium keeps every page visible,
+  // so the page is told it is hidden; the event and the report to the worker are the real ones.)
+  const show = (state: 'hidden' | 'visible') =>
+    sb.evaluate((state) => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, state);
+  await show('hidden');
+  await sleep(500);
+  await a.page.locator('#add').click();
+  await sleep(500);
+  await show('visible');
+  await sleep(500);
+  await addNote(a, sb, 2);
+  await expect(box(sb)).not.toHaveValue(/\n3\. /);
+
+  // Settings ends the recording: the steps stay as recorded, and nothing is asked of the model.
+  await sb.getByRole('button', { name: 'Settings', exact: true }).click();
+  await sb.getByRole('button', { name: 'Back to conversation' }).click();
+  await expect(sb.getByRole('button', { name: 'Record steps' })).toBeEnabled();
+  await expect(sb.getByText('Recording stopped. The steps are as recorded.')).toBeVisible();
+  await expect(box(sb)).not.toHaveAttribute('readonly');
+  await a.page.locator('#add').click();
+  await sleep(300);
+  await expect(box(sb)).not.toHaveValue(/\n3\. /);
+  expect(stub!.requests).toHaveLength(0);
+
+  // Too long for the worker: said here, and nothing can be sent.
+  const kept = await box(sb).inputValue();
+  await box(sb).fill(`${'x'.repeat(20_001)}${kept}`);
+  await expect(sb.getByText('This message is too long to send. Shorten it.')).toBeVisible();
+  await expect(sb.getByRole('button', { name: 'Start', exact: true })).toBeDisabled();
+  await box(sb).fill(`Do it for all.${kept}`);
+
+  // The message carries the recording: the first report of many left pauses for the user (section 5).
+  stub!.script(callTool('update_progress', { done: 1, total: 10, note: 'first' }));
+  await sb.getByRole('button', { name: 'Start', exact: true }).click();
+  await expect(sb.getByRole('heading', { name: 'Check the first one' })).toBeVisible({ timeout: 20_000 });
+  await expect(sb.getByRole('button', { name: /^(Stop the task before recording\.)$/ })).toBeDisabled();
+});
+
+test('J38b sending while the steps are tidied sends them as recorded, and a task on another tab does not stop the tidy-up', async ({ ext }) => {
+  const a = await tab(ext, 'routine.html');
+  const sb = await sidebarWindow(ext, a.tabId);
+  await record(sb);
+  await addNote(a, sb, 1);
+  const recorded = `Recorded steps, starting at ${fixtureUrl('routine.html')}:\n1. Click button "Add note"`;
+  const b = await tab(ext, 'user-tab.html');
+  const other = await sidebarWindow(ext, b.tabId);
+  const tidy = hold(TIDIED);
+  await press(sb, 'Done');
+  await expect.poll(() => tidy.request()).toBeDefined();
+  const running = hold('Done.');
+  await startTask(other, 'Look at this page.');
+  await expect(sb.getByRole('button', { name: 'Another task is running. Stop it before recording.' })).toBeDisabled();
+  tidy.release();
+  await expect(box(sb)).toHaveValue(`\n${TIDIED}`);
+  running.release();
+  await expect(statusOf(other)).toHaveText(/Idle/, { timeout: 30_000 });
+
+  await box(sb).fill('');
+  await record(sb);
+  await addNote(a, sb, 1);
+  const late = hold(TIDIED);
+  await press(sb, 'Done');
+  await expect.poll(() => late.request()).toBeDefined();
+  const task = hold('Done.');
+  await sb.getByRole('button', { name: 'Start', exact: true }).click();
+  await expect.poll(() => task.request()).toBeDefined();
+  expect(userTexts(task.request()!)[0]).toContain(recorded);
+  late.release();
+  task.release();
+  await expect(statusOf(sb)).toHaveText(/Idle/, { timeout: 30_000 });
+  await expect(box(sb)).toHaveValue('');
+  await expect(sb.getByText(TIDYING)).toHaveCount(0);
+});
+
+test('J39 a page that does not answer: Cancel and Done work at once, and a failed start leaves the text', async ({ ext }) => {
+  const a = await tab(ext, 'routine.html');
+  const sb = await sidebarWindow(ext, a.tabId);
+  await box(sb).fill('Keep me.');
+  const dialog = a.page.waitForEvent('dialog');
+  await a.page.evaluate(() => void setTimeout(() => alert('in the way')));
+  const shown = await dialog;
+
+  await press(sb, 'Record steps');
+  await expect(sb.getByText('Starting to record…')).toBeVisible();
+  await press(sb, 'Cancel');
+  await expect(box(sb)).toHaveValue('Keep me.');
+  await expect(box(sb)).not.toHaveAttribute('readonly');
+
+  // Record is there again at once, though the worker is still waiting for the page to let go.
+  await expect(sb.getByRole('button', { name: 'Record steps' })).toBeEnabled({ timeout: 1_000 });
+
+  // The start fails: the reason is shown, the text is untouched, and the focus moves off the button that went.
+  await press(sb, 'Record steps');
+  await expect(sb.getByRole('alert')).toContainText('The page did not answer.', { timeout: 20_000 });
+  await expect(box(sb)).toHaveValue('Keep me.');
+  await expect(box(sb)).toBeFocused();
+
+  await press(sb, 'Record steps');
+  await press(sb, 'Done');
+  await expect(box(sb)).toHaveValue('Keep me.');
+  await expect(box(sb)).toBeFocused();
+  await shown.accept();
+  await expect(sb.getByRole('button', { name: 'Record steps' })).toBeEnabled();
+  expect(stub!.requests).toHaveLength(0);
+});
+
+test('J39b a recording that ends by itself keeps its steps, and so does a restarted worker', async ({ ext }) => {
+  const a = await tab(ext, 'routine.html');
+  const sb = await sidebarWindow(ext, a.tabId);
+  await record(sb);
+  await addNote(a, sb, 1);
+  // The browser ends the debugger session when the tab goes where no extension may follow.
+  await a.page.goto('chrome://version');
+  await expect(box(sb)).not.toHaveAttribute('readonly', { timeout: 10_000 });
+  await expect(box(sb)).toHaveValue(/1\. Click button "Add note"/);
+  await expect(sb.getByText('Recording stopped. The steps are as recorded.')).toBeVisible();
+  const first = await box(sb).inputValue();
+
+  await a.page.goto(fixtureUrl('routine.html'));
+  await record(sb);
+  await addNote(a, sb, 1);
+  const both = await box(sb).inputValue();
+  expect(both.startsWith(first)).toBe(true);
+  // The sidebar reconnects to a worker that knows nothing of the recording.
+  await restartWorker(ext);
+  await expect(box(sb)).not.toHaveAttribute('readonly', { timeout: 20_000 });
+  await expect(box(sb)).toHaveValue(both);
+  await expect(sb.getByText('Recording stopped. The steps are as recorded.')).toBeVisible();
+  expect(stub!.requests).toHaveLength(0);
+  await record(sb); // and the tab can be recorded again
+  await press(sb, 'Cancel');
+  await expect(box(sb)).toHaveValue(both);
+});
+
+test('J39c a long recording of 4,500 characters is shown whole, scrolled to its newest step, and tidied', async ({ ext }) => {
+  const a = await tab(ext, 'routine.html');
+  const sb = await sidebarWindow(ext, a.tabId);
+  await a.page.evaluate(() => {
+    for (let i = 0; i < 60; i++) {
+      const b = document.createElement('button');
+      b.id = `long-${i}`;
+      b.textContent = `Long ${i} ${'n'.repeat(70)}`;
+      document.body.append(b);
+    }
+  });
+  await record(sb);
+  for (let i = 0; i < 52; i++) await a.page.locator(`#long-${i}`).click();
+  await expect(box(sb)).toHaveValue(/\(Later steps were left out: the recording is too long\.\)$/, { timeout: 15_000 });
+  expect(await box(sb).evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
+  const recorded = await box(sb).inputValue();
+  expect(recorded.length).toBeGreaterThan(4_300);
+  expect(recorded.length).toBeLessThanOrEqual(4_500);
+  stub!.script(done('Goal: press the buttons.\n1. Click the buttons'));
+  await press(sb, 'Done');
+  await expect(box(sb)).toHaveValue('\nGoal: press the buttons.\n1. Click the buttons\n(Later steps were left out: the recording is too long.)');
+});
