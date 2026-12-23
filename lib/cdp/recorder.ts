@@ -13,6 +13,7 @@ const STOP_WAIT_MS = 1_000;
 const START_WAIT_MS = 5_000;
 /** A new address this soon after something done in the page is what that did. */
 const RESULT_WAIT_MS = 2_000;
+export const NO_ANSWER = 'The page did not answer. Close any dialog it is showing and try again.';
 
 export interface Recorder {
   stop(): Promise<void>;
@@ -123,7 +124,7 @@ export async function startRecorder(
   const tooLong = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       gaveUp = true;
-      reject(new Error('The page did not answer. Close any dialog it is showing and try again.'));
+      reject(new Error(NO_ANSWER));
     }, START_WAIT_MS);
   });
   try {

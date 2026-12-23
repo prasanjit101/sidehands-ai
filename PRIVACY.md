@@ -10,9 +10,9 @@ _Last updated: see the repository's commit history for this file. Applies to Sid
 
 - **The extension talks to no server we operate.** It has no backend, no telemetry, no analytics, no crash reporting, no
   ads, and no third-party scripts.
-- **Nothing about you or your pages is sent anywhere unless you start a task.** When you do, the data needed for that
-  task goes to the model provider **you** chose with **your** API key. That provider, and the maker of the model you
-  selected, handle it under their own terms.
+- **Nothing about you or your pages is sent anywhere unless you start a task or finish a recording.** When you do, the
+  data needed for it goes to the model provider **you** chose with **your** API key. That provider, and the maker of the
+  model you selected, handle it under their own terms.
 - **We never see your data, and we cannot access it.** There is no account and nothing to log in to.
 - **We do not sell or share data with anyone**, and we do not use it for advertising, profiling, or creditworthiness.
 - **Everything the extension keeps is stored locally** in the extension's own storage inside your browser profile, and
@@ -26,6 +26,7 @@ on, and any background tab the agent opens itself for that task (at most 5).
 | Data | When | Why |
 | --- | --- | --- |
 | The task you type, your follow-up messages, and any files you attach | When you send them | They are the instruction for the agent. Attachments are read in the sidebar and sent as image or text content. |
+| A recording of what you do in one tab (see [Recording](#recording-what-you-do)) | Only between pressing **Record** and pressing **Done** or **Cancel** | To turn what you show once into steps the agent can repeat. |
 | The URL and title of the task's tabs | During a task | To tell the model what page it is working on. |
 | A snapshot of the tab being worked on: its visible text, labels, links, form structure, and console messages | During a task | This is how the agent "sees" the page. Password and secret-looking field values are removed; console messages are redacted and URL query strings stripped. |
 | Page screenshots of that tab | Only when the agent calls `capture_page`, and only for models that accept images | To let the model read layouts, charts, and images that text extraction misses. |
@@ -37,9 +38,32 @@ on, and any background tab the agent opens itself for that task (at most 5).
 | Redacted diagnostics | Only when you click **Export diagnostics** | A local JSON file for bug reports. It contains no key, no field values, and no page text. |
 
 **Not accessed:** your other tabs, browsing history, bookmarks, downloads, clipboard, or saved passwords. The extension
-has no content scripts and requests no access to the browser's cookies. It attaches to the task's tabs with
-`chrome.debugger`, only while a task is running, and detaches when the task is idle or ends. A script the agent runs in a
-page has that page's own access, so it can read what the page can; one that would change the page needs your approval.
+has no content scripts and requests no access to the browser's cookies. It attaches with `chrome.debugger` to the task's
+tabs while a task is running, and to a tab you record while you record it, and detaches when the task is idle or ends, or
+the recording ends. A script the agent runs in a page has that page's own access, so it can read what the page can; one
+that would change the page needs your approval.
+
+## Recording what you do
+
+Recording happens only when you start it, on the one tab whose sidebar you started it from, and never while a task runs.
+
+- **What is recorded:** your clicks, what you type, what you choose in lists, checkboxes and radio buttons, the Enter,
+  Escape and arrow keys, and the addresses you go to, in that tab and the frames inside it. Each step also holds text from
+  the page: the name of what you used and, in a table, list or card, its position and first text. That text can include
+  information about other people, such as a contact's name.
+- **What is left out:** the value of a password, one-time code or card field, and of a field whose label looks secret.
+  The step says a hidden value was typed. A secret is recognised by its field and its label only, so one typed into a
+  field that does not look secret is recorded like any other text: read the steps before you send them. Parts of an
+  address that look secret are removed. Long names and values are cut short.
+- **When it runs:** only while the sidebar with its recording notice is on screen. It ends when you press **Done** or
+  **Cancel**, when the debugger is detached (for example with **Cancel** on the browser's debugging bar), and when you
+  close the sidebar or the tab. No recording code keeps running in the page afterwards.
+- **When it is sent:** pressing **Done** sends the recorded steps, and nothing else from the page, to your model provider
+  once, to tidy them up. Sending the message that holds them sends them again, as part of your task. **Cancel** sends
+  nothing.
+- **What is stored:** the recording itself is kept in memory only. If you send it in a message, it is stored with the
+  session like any message, and the latest such message (up to 6,000 characters) is also kept with the session, so a
+  resumed task still has all of it. Diagnostics hold only that a recording started and ended and how many steps it had.
 
 ## Where data goes
 
@@ -58,8 +82,8 @@ page has that page's own access, so it can read what the page can; one that woul
    provider. The request carries no key and nothing about you or your pages.
 4. **Nowhere else.** There is no other outbound connection.
 
-If you would rather not send a page to a model provider, do not start a task on that page. The extension does not read
-a tab until you ask it to work on one.
+If you would rather not send a page to a model provider, do not start a task or a recording on that page. The extension
+does not read a tab until you ask it to work on one or to record it.
 
 ## What is stored, and for how long
 
@@ -69,7 +93,7 @@ All of it is local, in the extension's own IndexedDB, `chrome.storage` and `loca
 | --- | --- | --- |
 | API key, default | Service-worker memory and `chrome.storage.session` (trusted extension contexts only) | Until the browser restarts or the extension is reloaded, updated, or disabled. Survives the service worker being stopped. |
 | API key, with **Remember on this device** | `chrome.storage.local`, as AES-GCM-256 ciphertext | Until you click **Forget**. After each browser restart it reads as *locked* and is unlocked with your passkey (Touch ID, Windows Hello, or an equivalent authenticator). Only the passkey's 32-byte PRF output is used, and it is never stored. |
-| Sessions, activity log, action journal, datasets, checkpoints | Extension IndexedDB | Until you delete them, or 30 days of no use (at startup). A session removed from every open tab appears under **Earlier sessions** first. |
+| Sessions (with the latest recorded message you sent), activity log, action journal, datasets, checkpoints | Extension IndexedDB | Until you delete them, or 30 days of no use (at startup). A session removed from every open tab appears under **Earlier sessions** first. |
 | Preferences | `chrome.storage.local`; the theme in the extension's own `localStorage` | Until **Clear everything**, or you change them. |
 | Diagnostics | `chrome.storage.session`, redacted, bounded ring | Cleared when the browser closes. |
 
@@ -88,7 +112,7 @@ Each permission is requested for one stated purpose. The extension requests noth
 
 | Permission | Why it is needed |
 | --- | --- |
-| `debugger` | The only supported way to read and operate a page in a background tab: it drives the task's tabs over the Chrome DevTools Protocol (snapshot, click, type, scroll, scripts, screenshots). It attaches to those tabs only, and only during a task. |
+| `debugger` | The only supported way to read and operate a page in a background tab: it drives the task's tabs over the Chrome DevTools Protocol (snapshot, click, type, scroll, scripts, screenshots). It attaches to those tabs during a task, and to a tab you record while you record it. |
 | `sidePanel` | To show the agent in the browser's sidebar, per tab. |
 | `storage` | To keep your settings and your API key. |
 | `tabs` | To know the URL and title of the task's tabs, to open the agent's own background tabs, to detect when you close or navigate one, and to show the toolbar badge. |
@@ -113,8 +137,8 @@ The store's "Privacy practices" form for this extension should be answered as fo
 - **Location** — No.
 - **Web history** — Yes: the address and title of the task's tabs are sent to the model provider during a task. The
   browser's history and your other tabs are never read.
-- **User activity** — No. No keystroke, mouse, or clickstream monitoring outside the actions the agent performs on the
-  task's tabs.
+- **User activity** — Yes: the clicks and typed values on one tab, only while you record it. They are sent to your own
+  model provider when you press **Done** or send the message that holds them. Nothing is monitored at any other time.
 - **Website content** — Yes: text, structure, and (when the agent takes one) a screenshot of the task's tabs.
 - **Certification:** the data is not sold to third parties; it is not used or transferred for purposes unrelated to the
   extension's single purpose; it is not used to determine creditworthiness or for lending.

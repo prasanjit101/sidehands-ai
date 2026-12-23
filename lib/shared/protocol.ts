@@ -21,9 +21,17 @@ export const PANEL_PORT_PREFIX = 'panel:';
 // from a view that lags behind a newer run of the session is refused, never applied to that run.
 export type PanelCommandBody =
   /** Start a new task (or a follow-up when the tab's session is idle/completed). */
-  | { type: 'start'; tabId: number; task: string; modelId: string; attachments?: Attachment[] }
+  | { type: 'start'; tabId: number; task: string; modelId: string; attachments?: Attachment[]; recorded?: boolean }
   /** Follow-up or, while a turn runs, steering (spec §3.6). */
-  | { type: 'message'; sessionId: string; generation: number; text: string; attachments?: Attachment[] }
+  | { type: 'message'; sessionId: string; generation: number; text: string; attachments?: Attachment[]; recorded?: boolean }
+  /** Record what the user does in this tab, as numbered steps (record and repeat design). Not while a task runs. */
+  | { type: 'record_start'; tabId: number }
+  /** Whether this view is on screen: steps are taken only while one is, so recording never runs unseen (section 4). */
+  | { type: 'record_visible'; tabId: number; visible: boolean }
+  /** Done or Cancel. The reply's data is `{ steps }`, '' when there are none. */
+  | { type: 'record_stop'; tabId: number }
+  /** One request that tidies recorded steps (section 2). The reply's data is `{ steps }`; an error keeps the recorded ones. */
+  | { type: 'tidy_steps'; tabId: number; steps: string; modelId: string }
   | { type: 'stop'; sessionId: string; generation: number }
   /** Drop older screenshots and page observations from this session's live conversation (spec §7.2). */
   | { type: 'compact'; sessionId: string; generation: number }
@@ -99,11 +107,15 @@ export interface PanelState {
   infobarNoticeSeen: boolean;
   /** Fatal environment problem (e.g. the extension failed to start). */
   environmentError: string | null;
+  /** This tab is being recorded. */
+  recording: boolean;
 }
 
 export type PanelEvent =
   | { type: 'state'; state: PanelState }
   /** New or updated activity entries, batched (spec §7.4). Upsert by `id`. */
   | { type: 'activity'; entries: ActivityEntry[] }
+  /** All the steps recorded so far. `ended`: the recording stopped without record_stop (the debugger went away). */
+  | { type: 'recording'; steps: string; ended: boolean }
   | { type: 'reply'; id: string; ok: true; data?: unknown }
   | { type: 'reply'; id: string; ok: false; error: string };

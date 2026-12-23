@@ -147,7 +147,7 @@ export class RecordedSteps {
 
   constructor(startUrl: string) {
     const a = address(startUrl);
-    this.header = `Recorded steps, starting at ${a?.text ?? 'this page'}${a?.removed ? ' (part of the address was left out)' : ''}:`;
+    this.header = `${HEADER}${a?.text ?? 'this page'}${a?.removed ? ' (part of the address was left out)' : ''}:`;
   }
 
   get count(): number {
@@ -244,6 +244,12 @@ export class RecordedSteps {
 }
 
 const STEP = /^\s*\d+\. \S/;
+const HEADER = 'Recorded steps, starting at ';
+
+/** Whether this is a recording as RecordedSteps writes one, with at least one step. */
+export function isRecording(text: string): boolean {
+  return text.startsWith(HEADER) && text.split('\n').some((l) => STEP.test(l));
+}
 const ALLOWED = [/^\s*$/, STEP, /^Goal: /, /^For each .*:\s*$/, /^(Changes each time|Might change): /];
 /** Each heading is for the whole routine, so there is at most one of it. */
 const ONCE = [/\bGoal:/g, /^For each /gm, /\bChanges each time:/g, /\bMight change:/g];

@@ -63,6 +63,10 @@ export const LIMITS = {
   recordedValueMax: 200,
   /** One message from the page listener; a longer one is dropped. */
   recordedMessageMax: 10_000,
+  /** How long the model has to tidy the steps before the recorded ones stay (section 2). */
+  tidyTimeoutMs: 20_000,
+  /** A recorded message as each new conversation of its session gets it in full (section 5, Resume). */
+  routineMax: 6_000,
 
   // Attachments: bounded so a prompt's images stay under providers' per-image and request size limits, with room for the
   // prompt text itself.

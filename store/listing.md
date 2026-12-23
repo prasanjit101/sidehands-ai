@@ -36,6 +36,7 @@ WHAT IT IS GOOD AT
 - Scraping into a reusable table. Results collect into named datasets with a preview and JSON or CSV export.
 - Reading a page and summarising it with its evidence one click away.
 - Multi-step flows where the path is not obvious, because the agent looks at the page after every action.
+- Repeating something you show it: record a few actions in the tab, get them as numbered steps you can edit, and send them with what to do.
 
 HOW IT STAYS IN ITS LANE
 
@@ -47,6 +48,7 @@ HOW IT STAYS IN ITS LANE
 NO BACKEND, NO ACCOUNT, NO TELEMETRY
 
 - There is no server behind this extension and no sign-in. Nothing is collected by the developer.
+- A recording is made only when you press Record, of that one tab. Pressing Done, or sending the steps, sends them to your model provider. Password and secret-looking fields are recognised by their field and label and their values left out.
 - You bring your own API key for one of three model providers: Vercel AI Gateway, OpenRouter, or OpenCode Go. Requests go to that provider only; a request wrapper refuses any other host, cross-origin redirects and cookies, so a key can never reach a different provider. The Content Security Policy lists exactly three network origins.
 - Keys live in the browser only: session-only by default, or remembered on this device encrypted under a passkey you enrol (Touch ID / Windows Hello). You can forget a key at any time.
 - Sessions, logs, datasets and settings stay in the extension's own storage. Clear them from Settings. There is no analytics, no ad, no third-party script, no remote code in the extension's own context.
@@ -59,7 +61,7 @@ REQUIREMENTS AND HONEST LIMITS
 
 - Desktop Chrome 142 or later (or Microsoft Edge 142 or later). Not available on mobile.
 - An API key for at least one provider: Vercel AI Gateway, OpenRouter, or OpenCode Go. You pay that provider directly; this extension has no paid tier, no trial, and no monetisation of any kind.
-- Chrome and Edge show a "started debugging this browser" bar while a task runs. That is the permission that makes background control possible. Clicking Cancel stops the task.
+- Chrome and Edge show a "started debugging this browser" bar while a task runs or you record. That is the permission that makes background control possible. Clicking Cancel stops the task or the recording.
 - One task at a time, in its tab and the background tabs the agent opens itself. No parallel tasks.
 - The agent never opens a page's own popup silently: if a page opens a new tab, the task pauses and asks.
 - WebMCP page tools are experimental and behind a browser flag. Without it, the agent uses the page's regular controls.
@@ -68,7 +70,7 @@ REQUIREMENTS AND HONEST LIMITS
 
 PERMISSIONS, AND WHY EACH ONE IS NEEDED
 
-- debugger: the only supported way to read and control a page in a background tab. It attaches to the tab you opened the sidebar on, and to background tabs the agent opened for that task, only while a task is running. It detaches when the task is idle or ends.
+- debugger: the only supported way to read and control a page in a background tab. It attaches to the tab you opened the sidebar on, and to background tabs the agent opened for that task, while a task is running; and to that tab while you record it. It detaches when the task is idle or ends, or the recording ends.
 - sidePanel: to show the agent in the browser sidebar, per tab.
 - storage: to keep your settings and your API key.
 - tabs: to know the address and title of the task's tabs, to notice when you close or navigate one, and to show the badge.
@@ -94,7 +96,7 @@ Each answer below is under 1,000 characters.
 ### Single purpose
 
 ```
-Sidehands AI gives one browser tab an AI agent, in a sidebar bound to that tab. Its single purpose is to carry out the task the user describes there: read the page, click, type, scroll, run scripts the user can review, and call tools the page offers, over the Chrome DevTools Protocol, using a model provider the user set up with their own API key.
+Sidehands AI gives one browser tab an AI agent, in a sidebar bound to that tab. Its single purpose is to carry out the task the user describes there: read the page, click, type, scroll, run scripts the user can review, and call tools the page offers, over the Chrome DevTools Protocol, using a model provider the user set up with their own API key. The user can show the task by recording their own actions in that tab; the recording becomes the steps the agent follows.
 ```
 
 ### Permission justifications
@@ -102,7 +104,7 @@ Sidehands AI gives one browser tab an AI agent, in a sidebar bound to that tab. 
 `debugger`
 
 ```
-chrome.debugger is the only supported way to read and operate a page in a tab that is not in front, which is the whole product: the agent works while the user does something else. It attaches to the tab the user opened the sidebar on, and to background tabs the agent itself opened for that task (at most 5). It never attaches to any other tab of the user's. It is attached only while a task is running and detaches when the task is idle or ends. It is used to read a text snapshot of the page (text, labels, links, form structure), to perform the actions the task needs (click, type, select, scroll, navigate, wait), to run scripts in the page, to take a screenshot when the selected model reads images, and to observe the page after each action so the agent can check its own result. The extension has no content scripts.
+chrome.debugger is the only supported way to read and operate a page in a tab that is not in front, which is the whole product: the agent works while the user does something else. It attaches only to the tab the user opened the sidebar on and to background tabs the agent opened for that task (at most 5), while a task is running, or to that tab while the user records it, and detaches when the task or recording ends. In a task it reads a text snapshot of the page (text, labels, links, form structure), performs the actions the task needs (click, type, select, scroll, navigate, wait), runs scripts in the page, takes a screenshot when the model reads images, and looks at the page after each action. While recording, a listener in the page and its frames reports the user's clicks, typing and navigation, without the values of password and secret-looking fields. The extension has no content scripts.
 ```
 
 `sidePanel`
@@ -175,7 +177,7 @@ Data types (full reasoning in [PRIVACY.md](../PRIVACY.md#chrome-web-store-data-d
 | Personal communications | **Yes** | The messages the user types are sent to the provider they chose |
 | Location | No | — |
 | Web history | **Yes** | The address and title of the tabs a task works on go to the provider. Google counts [any address the user visits](https://developer.chrome.com/docs/webstore/program-policies/user-data-faq). No other tab, and no browsing history |
-| User activity | No | — |
+| User activity | **Yes** | Clicks and typed values on one tab, only while the user records it; sent to the provider they chose when they press Done or send the message |
 | Website content | **Yes** | Text and structure of the tabs a task works on, and a screenshot when the agent takes one |
 
 ### Privacy policy URL
@@ -197,7 +199,8 @@ No account needed. Tasks need an API key: KEY
 2. Paste the key into "Gateway API key", click Save key, then Got it.
 3. Send: List the section headings on this page.
 4. Send: Use an action script to outline every heading in red. Review the approval card and click Allow once.
-Chrome shows a "started debugging" bar while a task runs. This is expected.
+5. Recording: press Record, click a link or two on the page, then Done. The box shows the numbered steps, tidied up. Nothing runs until you press Send.
+Chrome shows a "started debugging" bar while a task runs or a recording is on. This is expected.
 ```
 
 ---

@@ -108,9 +108,17 @@ export interface CreateConversationConfig {
   onDiagnostic?(d: EngineDiagnostic): void;
 }
 
+/** One request without tools or history. */
+export type CompletionConfig = Pick<CreateConversationConfig, 'route' | 'apiKey' | 'instructions' | 'fetch' | 'providerLabel'> & {
+  input: string;
+  signal: AbortSignal;
+};
+
 export interface AgentEngine {
   readonly id: 'ai-sdk';
   readonly version: string;
   readonly capabilities: EngineCapabilities;
   createConversation(config: CreateConversationConfig): Promise<EngineConversation>;
+  /** The reply's text. Rejects on a failed request, and on a reply that is empty or not finished cleanly. */
+  complete(config: CompletionConfig): Promise<string>;
 }

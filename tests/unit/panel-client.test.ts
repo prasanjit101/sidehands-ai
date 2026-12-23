@@ -40,6 +40,7 @@ function state(patch: Partial<PanelState> = {}): PanelState {
     activity: [],
     datasets: [],
     earlier: [],
+    recording: false,
     credentials: {
       gateway: { state: 'set', remembered: false, passkey: null },
       openrouter: { state: 'not_set', remembered: false, passkey: null },

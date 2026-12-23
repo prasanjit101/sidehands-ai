@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Routine fixture</title>
+<style>iframe { width: 420px; height: 120px; display: block; }</style>
+</head>
+<body>
+<h1>Routine</h1>
+<button id="add">Add note</button>
+<p><label for="company">Company</label> <input id="company"></p>
+<iframe id="cross" title="Cross-origin frame"></iframe>
+<p><button id="alert">Show alert</button> <label>Attachment <input type="file" id="file"></label></p>
+<p><a href="form.html">Contact form</a></p>
+<script>
+  document.getElementById('alert').addEventListener('click', () => alert('Hello from the fixture'));
+  const other = location.hostname === 'localhost' ? '127.0.0.1' : 'localhost';
+  document.getElementById('cross').src = `${location.protocol}//${other}:${location.port}/frame-child.html`;
+</script>
+</body>
+</html>

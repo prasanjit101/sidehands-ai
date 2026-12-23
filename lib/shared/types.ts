@@ -261,6 +261,8 @@ export interface SessionRecord {
   tabTitle: string;
   tabUrl: string;
   task: string | null;
+  /** The latest message that carried a recording (record and repeat design, section 5). */
+  routine?: string;
   modelId: string;
   /** 'fx': a session saved before the AI SDK engine replaced libfx. */
   engineId: 'fx' | 'ai-sdk';

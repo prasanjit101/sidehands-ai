@@ -11,6 +11,7 @@ import type { ToolOutcome, ToolStatus } from '../shared/types';
 import { languageModel } from './providers';
 import type {
   AgentEngine,
+  CompletionConfig,
   CreateConversationConfig,
   EngineConversation,
   EngineDiagnostic,
@@ -74,7 +75,49 @@ export const aiSdkEngine: AgentEngine = {
   async createConversation(config) {
     return conversation(config);
   },
+  complete,
 };
+
+async function complete(config: CompletionConfig): Promise<string> {
+  const run = streamText({
+    model: languageModel(config.route, config.apiKey, withProviderStatus(config.fetch), sessionId()),
+    instructions: config.instructions,
+    messages: [{ role: 'user', content: config.input }],
+    maxOutputTokens: config.route.maxOutputTokens,
+    maxRetries: MAX_RETRIES,
+    abortSignal: config.signal,
+    // Reported once, redacted, below; the default handler would log raw provider bodies.
+    onError: () => {},
+  });
+  try {
+    const { text, finishReason } = await readText(run.fullStream, config.signal);
+    if (finishReason !== 'stop' || !text.trim()) throw new Error('The model returned no reply, or only part of one.');
+    return text;
+  } catch (error) {
+    config.signal.throwIfAborted();
+    throw engineError(error, config.providerLabel ?? 'AI Gateway', (e) => redactError(e, config.apiKey));
+  }
+}
+
+/** OpenCode Go routes and caches a conversation by this id (spec §7.2.1). */
+const sessionId = () => `ses_${crypto.randomUUID().replaceAll('-', '')}`;
+
+/** A reply read to its end. Throws the stream's error, and the abort. */
+async function readText(stream: ReturnType<typeof streamText>['fullStream'], signal: AbortSignal, usage: EngineUsage = {}) {
+  let text = '';
+  let finishReason = 'other';
+  let failure: { error: unknown } | null = null;
+  for await (const part of stream) {
+    if (part.type === 'text-delta') text += part.text;
+    else if (part.type === 'finish-step') {
+      finishReason = part.finishReason;
+      addUsage(usage, part.usage);
+    } else if (part.type === 'error') failure = { error: part.error };
+  }
+  signal.throwIfAborted();
+  if (failure) throw failure.error;
+  return { text, finishReason };
+}
 
 function conversation(config: CreateConversationConfig): EngineConversation {
   const redact: Redact = (error) => redactError(error, config.apiKey);
@@ -86,8 +129,7 @@ function conversation(config: CreateConversationConfig): EngineConversation {
       // diagnostics are best-effort
     }
   };
-  // OpenCode Go routes and caches a conversation by this id (spec §7.2.1).
-  const model = languageModel(config.route, config.apiKey, withProviderStatus(config.fetch), `ses_${crypto.randomUUID().replaceAll('-', '')}`);
+  const model = languageModel(config.route, config.apiKey, withProviderStatus(config.fetch), sessionId());
   const history: ModelMessage[] = [];
   /** Host-written screenshot messages (never the user's attachments): the only images compaction removes. */
   const hostImages = new WeakSet<ModelMessage>();
@@ -140,18 +182,7 @@ function conversation(config: CreateConversationConfig): EngineConversation {
       // Reported once, redacted, by the caller; the default handler would log raw provider bodies.
       onError: () => {},
     });
-    let text = '';
-    let finishReason = 'other';
-    let failure: { error: unknown } | null = null;
-    for await (const part of run.fullStream) {
-      if (part.type === 'text-delta') text += part.text;
-      else if (part.type === 'finish-step') {
-        finishReason = part.finishReason;
-        addUsage(usage, part.usage);
-      } else if (part.type === 'error') failure = { error: part.error };
-    }
-    signal.throwIfAborted();
-    if (failure) throw failure.error;
+    const { text, finishReason } = await readText(run.fullStream, signal, usage);
     // Anything but a clean stop (cut off, filtered, a tool call) would lose history to half a summary.
     if (finishReason !== 'stop' || !text.trim()) throw new Error('The model returned no summary, so the conversation was left as it was.');
 

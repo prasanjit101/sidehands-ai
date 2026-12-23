@@ -12,7 +12,7 @@
 
 import type { Browser } from 'wxt/browser';
 import { appendText, promptInput } from '../agent/attachments';
-import { buildInstructions } from '../agent/instructions';
+import { buildInstructions, TIDY_INSTRUCTIONS } from '../agent/instructions';
 import { CURATED_MODELS, GATEWAY_MODELS_URL, gatewayModelIds, isValidModelId, modelOption, OPENCODE_GO_MODELS_URL, opencodeGoModels, OPENROUTER_MODELS_URL, openRouterModels, PROVIDERS, providerModelId, providerOf } from '../agent/models';
 import { attachTabTarget } from '../cdp/driver';
 import { defang, inspectPage, RefRegistry } from '../cdp/snapshot';
@@ -21,7 +21,7 @@ import { keyVault } from '../credentials/vault';
 import { FIELDS_MAX, inferFields, mergeRows, toCsv, toJson } from '../data/export';
 import { aiSdkEngine } from '../engine/ai-sdk';
 import { createGatewayFetch } from '../engine/gateway-fetch';
-import type { AgentEngine, EngineConversation, EngineEvent, EnginePrompt, EngineTurn, EngineUsage, EngineTurnResult } from '../engine/types';
+import type { AgentEngine, CreateConversationConfig, EngineConversation, EngineEvent, EnginePrompt, EngineTurn, EngineUsage, EngineTurnResult } from '../engine/types';
 import { clearAttentionNotice, showAttentionNotice } from '../shared/attention-notice';
 import { diag, diagRestore, diagSnapshot } from '../shared/diag';
 import { imageTypeOf } from '../shared/image-type';
@@ -51,6 +51,8 @@ import { buildHostTools } from '../tools/index';
 import { detectWebMcp, listPageTools, type ListedPageTool } from '../webmcp/bridge';
 import { grantsAfterOriginChange } from './grants';
 import { classifyDisconnect, closeAction, DISCONNECT_SKEW_MS, type LifecycleInput } from './lifecycle';
+import { isRecording } from './recorded-steps';
+import { Recording, tidySteps } from './recording';
 import { actionLine, buildRecoverySummary, oneLine, unfinishedActions } from './recovery';
 import { acceptsMessage, canResume, isActive, transition, type SessionEvent } from './state';
 import { getBrowserSessionId, prefs, store } from './store';
@@ -76,6 +78,11 @@ const isText = (v: unknown): v is string => isStr(v, TEXT_MAX) && v.trim() !== '
 const isInt = (v: unknown, min = 0): v is number => Number.isSafeInteger(v) && (v as number) >= min;
 const PROVIDER_IDS: readonly ProviderId[] = ['gateway', 'openrouter', 'opencode-go'];
 const isProvider = (v: unknown): v is ProviderId => PROVIDER_IDS.includes(v as ProviderId);
+
+/** The mark on a message that carries a recording, or null when it is not a boolean. */
+function recordedInput(v: unknown): { recorded?: true } | null {
+  return v === true ? { recorded: true } : v === undefined || v === false ? {} : null;
+}
 
 /** A passkey enrollment from the sidebar: a public handle and the one PRF output it produced. */
 function passkeyInput(x: unknown): PasskeyInput | null {
@@ -194,14 +201,16 @@ function buildCommand(m: Record<string, unknown>, id: string): PanelCommand | nu
   switch (m.type) {
     case 'start': {
       const attachments = attachmentsInput(m.attachments);
-      return isInt(m.tabId) && isText(m.task) && isStr(m.modelId, ID_MAX) && attachments
-        ? { id, type: 'start', tabId: m.tabId, task: m.task, modelId: m.modelId, ...(attachments.length > 0 && { attachments }) }
+      const recorded = recordedInput(m.recorded);
+      return isInt(m.tabId) && isText(m.task) && isStr(m.modelId, ID_MAX) && attachments && recorded
+        ? { id, type: 'start', tabId: m.tabId, task: m.task, modelId: m.modelId, ...(attachments.length > 0 && { attachments }), ...recorded }
         : null;
     }
     case 'message': {
       const attachments = attachmentsInput(m.attachments);
-      return sessionId && isInt(m.generation) && isText(m.text) && attachments
-        ? { id, type: 'message', sessionId, generation: m.generation, text: m.text, ...(attachments.length > 0 && { attachments }) }
+      const recorded = recordedInput(m.recorded);
+      return sessionId && isInt(m.generation) && isText(m.text) && attachments && recorded
+        ? { id, type: 'message', sessionId, generation: m.generation, text: m.text, ...(attachments.length > 0 && { attachments }), ...recorded }
         : null;
     }
     case 'stop':
@@ -217,7 +226,15 @@ function buildCommand(m: Record<string, unknown>, id: string): PanelCommand | nu
         : null;
     }
     case 'new_session':
+    case 'record_start':
+    case 'record_stop':
       return isInt(m.tabId) ? { id, type: m.type, tabId: m.tabId } : null;
+    case 'record_visible':
+      return isInt(m.tabId) && typeof m.visible === 'boolean' ? { id, type: 'record_visible', tabId: m.tabId, visible: m.visible } : null;
+    case 'tidy_steps':
+      return isInt(m.tabId) && isStr(m.steps, LIMITS.recordedStepsMax) && isStr(m.modelId, ID_MAX)
+        ? { id, type: 'tidy_steps', tabId: m.tabId, steps: m.steps, modelId: m.modelId }
+        : null;
     case 'clear_history':
       return isInt(m.tabId) && (m.all === undefined || typeof m.all === 'boolean')
         ? { id, type: 'clear_history', tabId: m.tabId, ...(m.all === true && { all: true }) }
@@ -532,6 +549,12 @@ export class SessionController {
   private noticeTab: number | null = null;
   private activityTimer: ReturnType<typeof setTimeout> | undefined;
   private stateTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly recording = new Recording({
+    steps: (tabId, ev) => {
+      for (const p of this.ports.get(tabId) ?? []) if (!this.helperViews.has(p)) this.post(p, { type: 'recording', ...ev });
+    },
+    changed: () => this.markAll(),
+  });
 
   constructor() {
     this.ready = this.init().catch((e) => {
@@ -574,6 +597,7 @@ export class SessionController {
 
   onTabRemoved(tabId: number, windowClosing: boolean): void {
     this.record({ kind: 'tab_removed', tabId, windowClosing, at: Date.now() });
+    this.recording.drop(tabId, 'tab_closed');
     this.later(async () => {
       for (const s of this.sessions.values()) {
         if (s.helperTabs?.some((x) => x.tabId === tabId)) this.dropHelper(s, tabId);
@@ -628,6 +652,7 @@ export class SessionController {
 
   onTabReplaced(addedTabId: number, removedTabId: number): void {
     this.record({ kind: 'tab_replaced', addedTabId, removedTabId, at: Date.now() });
+    this.recording.drop(removedTabId, 'tab_closed');
     this.later(() => {
       for (const s of this.sessions.values()) {
         if (s.ownerTabId !== removedTabId || s.browserSessionId !== this.bsid) continue;
@@ -695,10 +720,8 @@ export class SessionController {
       // Best-effort: nothing reads them any more.
     }
     this.bsid = await getBrowserSessionId();
-    const ours = new Set<number>();
     for (const s of await store.allSessions()) {
       this.sessions.set(s.sessionId, s);
-      if (s.browserSessionId === this.bsid) ours.add(s.ownerTabId);
       // Nothing from the lost worker survives, and nothing resumes on its own (spec §4, A19).
       if (!isActive(s.status) || !this.move(s, 'interrupt')) continue;
       // Spec §15: the export shows the run ended because the worker was replaced, not because anything failed.
@@ -719,12 +742,13 @@ export class SessionController {
     const stale = (await this.unreachable()).filter((s) => s.updatedAt < cutoff);
     for (const s of stale) await this.forget(s);
     if (stale.length) diag('history.pruned', { count: stale.length });
-    // A debugger session left by the lost worker blocks the next attach and keeps the infobar up. detach()
-    // only ever ends our own client's session; another client's attachment just makes it fail.
+    // A debugger session left by the lost worker (a task's, or a recording's, which is stored nowhere) blocks the next
+    // attach and keeps the infobar up. detach() only ever ends our own client's session; another client's attachment just
+    // makes it fail.
     const targets = await browser.debugger.getTargets().catch(() => []);
     await Promise.all(
       targets
-        .filter((t) => t.attached && t.tabId !== undefined && ours.has(t.tabId))
+        .filter((t) => t.attached && t.tabId !== undefined)
         .map((t) => browser.debugger.detach({ tabId: t.tabId }).then(() => diag('cdp.stale_detached', {}), () => {})),
     );
   }
@@ -741,7 +765,7 @@ export class SessionController {
     const { cmd } = parsed;
     try {
       await this.ready;
-      const data = await this.execute(tabId, cmd, panelViewTab(port) ?? tabId);
+      const data = await this.execute(port, tabId, cmd, panelViewTab(port) ?? tabId);
       this.post(port, { type: 'reply', id: cmd.id, ok: true, data });
     } catch (e) {
       diag('panel.command_failed', { type: cmd.type, error: errName(e) });
@@ -750,13 +774,27 @@ export class SessionController {
   }
 
   /** `viewTabId`: the tab the sidebar that sent it is shown on, `tabId` or one of its task's helper tabs (spec §3.7). */
-  private async execute(tabId: number, cmd: PanelCommand, viewTabId = tabId): Promise<unknown> {
+  private async execute(port: Browser.runtime.Port, tabId: number, cmd: PanelCommand, viewTabId: number): Promise<unknown> {
     switch (cmd.type) {
       case 'start':
         this.sameTab(tabId, cmd.tabId);
-        return this.start(tabId, cmd.task, cmd.modelId, cmd.attachments ?? []);
+        return this.start(tabId, cmd.task, cmd.modelId, cmd.attachments ?? [], cmd.recorded);
       case 'message':
-        return this.message(this.fenced(this.own(tabId, cmd.sessionId), cmd.generation), cmd.text, cmd.attachments ?? []);
+        return this.message(this.fenced(this.own(tabId, cmd.sessionId), cmd.generation), cmd.text, cmd.attachments ?? [], cmd.recorded);
+      case 'record_start':
+        this.sameTab(tabId, cmd.tabId);
+        return this.recordStart(port, tabId, viewTabId);
+      case 'record_visible':
+        this.sameTab(tabId, cmd.tabId);
+        // A view on a helper tab shows the task, not the recorded tab.
+        if (viewTabId === tabId) this.recording.setVisible(tabId, port, cmd.visible);
+        return;
+      case 'record_stop':
+        this.sameTab(tabId, cmd.tabId);
+        return { steps: await this.recording.stop(tabId) };
+      case 'tidy_steps':
+        this.sameTab(tabId, cmd.tabId);
+        return { steps: await this.tidy(cmd.steps, cmd.modelId) };
       case 'stop': {
         // Also allowed for the task running on another tab: the sidebar offers that instead of a transfer (spec §3.1).
         const s = this.sessions.get(cmd.sessionId);
@@ -934,9 +972,51 @@ export class SessionController {
   /** One running task across the extension (spec §2.1); callers check and claim without an await between. */
   private assertNoActiveTask(): void {
     if (this.activeSession()) throw new Error('A task is already running. Stop it before starting another.');
+    // Its attach would take the recorder's debugger session over without a word.
+    if (this.recording.busy) throw new Error('A recording is running. Stop recording first.');
   }
 
-  private async start(tabId: number, task: string, modelId: string, files: readonly Attachment[]): Promise<{ sessionId: string }> {
+  private recordStart(port: Browser.runtime.Port, tabId: number, viewTabId: number): Promise<void> {
+    if (viewTabId !== tabId) throw new Error('Recording works only in the sidebar of the tab itself.');
+    // Gone while this waited for the worker to start: nothing would ever end the recording.
+    if (!this.ports.get(tabId)?.has(port)) throw new Error('The sidebar was closed.');
+    if (this.activeSession()) throw new Error('A task is running. Stop it before recording.');
+    return this.recording.start(tabId, port, async () => {
+      await Promise.all([...this.runs.values()].filter((r) => r.target?.tabId === tabId).map((r) => r.idle));
+      const tab = await browser.tabs.get(tabId).catch(() => null);
+      if (!tab) throw new Error('This tab is no longer open.');
+      return tab.url ?? '';
+    });
+  }
+
+  /** One request that tidies recorded steps. It belongs to no session: nothing is stored or counted (section 2). */
+  private async tidy(steps: string, modelId: string): Promise<string> {
+    if (!isRecording(steps)) throw new Error('There are no recorded steps to tidy up.');
+    await this.preflight(modelId);
+    const provider = providerOf(modelId);
+    const apiKey = await keyVault(provider).getKey();
+    if (!apiKey) throw new Error(`Set or unlock your ${PROVIDERS[provider].label} key first.`);
+    const fetch = createGatewayFetch({ origin: PROVIDERS[provider].origin, onRequest: (info) => diag('gateway.request', { ...info }) });
+    return tidySteps(steps, (signal) =>
+      engine.complete({ ...this.route(modelId), apiKey, instructions: TIDY_INSTRUCTIONS, input: steps, signal, fetch }),
+    );
+  }
+
+  private route(modelId: string): Pick<CreateConversationConfig, 'route' | 'providerLabel'> {
+    const provider = providerOf(modelId);
+    const m = this.model(modelId);
+    return {
+      route: { provider, model: providerModelId(modelId), api: m.api, maxOutputTokens: m.maxOutput },
+      providerLabel: provider === 'gateway' ? 'AI Gateway' : PROVIDERS[provider].label,
+    };
+  }
+
+  /** Kept whole for every new conversation of the session (section 5, Resume). */
+  private keepRoutine(s: SessionRecord, text: string): void {
+    s.routine = text.slice(0, LIMITS.routineMax).replace(/[\uD800-\uDBFF]$/, '');
+  }
+
+  private async start(tabId: number, task: string, modelId: string, files: readonly Attachment[], recorded?: boolean): Promise<{ sessionId: string }> {
     await this.preflight(modelId);
     this.imagesAllowed(modelId, files);
     const tab = await browser.tabs.get(tabId).catch(() => null);
@@ -945,13 +1025,14 @@ export class SessionController {
     if (s && s.task !== null && acceptsMessage(s.status) === 'follow_up') {
       // The model is fixed per session in v1 (spec §7.2).
       if (s.modelId !== modelId) throw new Error('The model is fixed for this session. Start a new session to use another model.');
-      await this.followUp(s, task, true, files);
+      await this.followUp(s, task, true, files, recorded);
       return { sessionId: s.sessionId };
     }
     this.assertNoActiveTask();
     if (!s || s.task !== null || s.status !== 'idle') s = this.createSession(tabId, tab);
     s.task = task;
     s.modelId = modelId;
+    if (recorded) this.keepRoutine(s, task);
     prefs.set({ lastModelId: modelId }).catch(() => {});
     const run = this.claim(s, 'start');
     this.note(s, run.runId, { kind: 'user', text: task, ...(files.length > 0 && { files: fileRefs(files) }) });
@@ -959,7 +1040,7 @@ export class SessionController {
     return { sessionId: s.sessionId };
   }
 
-  private async followUp(s: SessionRecord, text: string, record: boolean, files: readonly Attachment[] = []): Promise<void> {
+  private async followUp(s: SessionRecord, text: string, record: boolean, files: readonly Attachment[] = [], recorded?: boolean): Promise<void> {
     if (s.task === null) throw new Error('Start a task first.');
     await this.preflight(s.modelId);
     this.imagesAllowed(s.modelId, files);
@@ -969,6 +1050,7 @@ export class SessionController {
     const recovery = reusable(this.runs.get(s.sessionId)) ? '' : (await this.recoverySummary(s)).summary;
     if (acceptsMessage(s.status) !== 'follow_up') throw new Error('This task is not waiting for a follow-up.');
     this.assertNoActiveTask();
+    if (recorded) this.keepRoutine(s, text); // saved by the changed() of either path below
     const run = this.runs.get(s.sessionId);
     if (reusable(run)) {
       // Same conversation, same run and fence: a new turn (spec §3.6).
@@ -987,15 +1069,19 @@ export class SessionController {
     void this.setupRun(s, fresh, text, files, recovery ? { summary: recovery, kind: 'follow_up' } : undefined);
   }
 
-  private async message(s: SessionRecord, text: string, files: readonly Attachment[] = []): Promise<void> {
+  private async message(s: SessionRecord, text: string, files: readonly Attachment[] = [], recorded?: boolean): Promise<void> {
     const mode = acceptsMessage(s.status);
-    if (mode === 'follow_up') return this.followUp(s, text, true, files);
+    if (mode === 'follow_up') return this.followUp(s, text, true, files, recorded);
     const run = this.runs.get(s.sessionId);
     if (mode === 'reject' || !run) {
       throw new Error(s.status === 'needs_attention' ? 'Answer the pending request first.' : 'This task is not running. Resume it or start a new task.');
     }
     // Steering is text only: it joins the running turn's next request (spec §3.6).
     if (files.length) throw new Error('Files can be added to a new message, not while the task is running.');
+    if (recorded) {
+      this.keepRoutine(s, text);
+      this.changed(s);
+    }
     this.restartContinues(run);
     // Steering (spec §3.6, A47): shown once the turn accepts it, and undelivered until the engine moves it into the
     // conversation (steering_applied, onEngineEvent). Tracked from before the call, so that event always finds it.
@@ -1384,16 +1470,17 @@ export class SessionController {
       // reachable through the meta-tools.
       const startTools = listed.filter((t) => !t.oversized).slice(0, LIMITS.pageToolsFirstClass);
       const { tools, pageToolNames } = buildHostTools(this.context(s, run), startTools);
-      const m = this.model(s.modelId);
       run.conversation = await engine.createConversation({
-        route: { provider, model: providerModelId(s.modelId), api: m.api, maxOutputTokens: m.maxOutput },
+        ...this.route(s.modelId),
         apiKey,
-        imageInput: m.image,
+        imageInput: this.model(s.modelId).image,
         instructions: buildInstructions({
           tabId: s.ownerTabId,
           url: target.url,
           title: s.tabTitle,
           task: s.task ?? input,
+          // Not twice: a task that is the recording, or holds it, has it in full already.
+          routine: s.routine && !(s.task ?? input).startsWith(s.routine) ? s.routine : undefined,
           image: this.model(s.modelId).image,
           webmcpAvailable: found.available,
           pageToolNames,
@@ -1403,7 +1490,6 @@ export class SessionController {
         tools,
         beforeStep: (info) => this.beforeStep(s, run, info.contextTokens),
         fetch: this.modelFetch(s, run),
-        providerLabel: provider === 'gateway' ? 'AI Gateway' : PROVIDERS[provider].label,
         onDiagnostic: (d) => diag(d.kind, d.data),
       });
       if (this.stale(s, run)) return void (await this.release(run));
@@ -2565,6 +2651,9 @@ export class SessionController {
     const set = this.ports.get(tabId);
     set?.delete(port);
     if (set?.size === 0) this.ports.delete(tabId);
+    this.recording.forget(port);
+    // With no sidebar on the tab itself, a recording would run without its notice (section 4).
+    if (!this.hasOwnView(tabId)) this.recording.drop(tabId, 'panel_closed');
   }
 
   /** A sidebar view on the task tab itself is connected (helper-tab views don't count, spec §3.7). */
@@ -2832,6 +2921,7 @@ export class SessionController {
         other && other.ownerTabId !== tabId ? { sessionId: other.sessionId, generation: other.generation, tabId: other.ownerTabId, title: other.tabTitle } : null,
       infobarNoticeSeen: p.infobarNoticeSeen,
       environmentError: this.envError,
+      recording: this.recording.isRecording(tabId),
     };
   }
 

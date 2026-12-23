@@ -2710,3 +2710,109 @@ test('J35 a table row is clicked by the text of a cell; an ambiguous text is ref
   expect(await a.page.evaluate(() => document.querySelector('#filters p')!.textContent)).toBe('Archived shown');
   expect(await tabs()).toBe(before);
 });
+
+// J36 — record and repeat §2, §4, §6: the worker records a real tab, a cross-origin frame and a page load included,
+// streams the numbered steps, has them tidied from nothing but the steps, and leaves the page's own dialogs to the user.
+test('J36 recording a tab streams its steps, the tidy-up sends only them, and nothing stays attached', async ({ ext }) => {
+  const a = await tab(ext, 'routine.html');
+  const sb = track(await sidebarFor(ext, a.tabId));
+  await ensureReady(sb);
+  // One open port, like the sidebar's: the step events arrive on it.
+  await sb.evaluate((tabId) => {
+    const port = chrome.runtime.connect({ name: `panel:${tabId}` });
+    const got: any[] = [];
+    port.onMessage.addListener((m) => got.push(m));
+    Object.assign(window, { __rec: { port, got } });
+  }, a.tabId);
+  let n = 0;
+  const command = async (body: Record<string, unknown>) => {
+    const id = `rec-${++n}`;
+    await sb.evaluate((cmd) => (window as any).__rec.port.postMessage(cmd), { id, ...body });
+    const reply = () => sb.evaluate((id) => (window as any).__rec.got.find((m: any) => m.type === 'reply' && m.id === id) ?? null, id);
+    await expect.poll(reply, { timeout: 15_000 }).not.toBeNull();
+    return (await reply()) as { ok: boolean; error?: string; data?: { steps: string } };
+  };
+  const streamed = () =>
+    sb.evaluate(() => ((window as any).__rec.got as any[]).filter((m) => m.type === 'recording').at(-1)?.steps ?? '') as Promise<string>;
+  const step = (line: string | RegExp) => expect.poll(streamed).toMatch(line);
+  /** Whether the extension holds a debugger session on A (Playwright's own sessions don't count). */
+  const attached = () =>
+    ext.sw.evaluate(
+      (tabId) =>
+        chrome.debugger.sendCommand({ tabId }, 'Runtime.evaluate', { expression: '1' }).then(
+          () => true,
+          () => false,
+        ),
+      a.tabId,
+    );
+
+  expect(await command({ type: 'record_start', tabId: a.tabId })).toMatchObject({ ok: true });
+  expect(await attached()).toBe(true);
+  await a.page.bringToFront();
+  await a.page.locator('#add').click();
+  await step('1. Click button "Add note"');
+  await a.page.locator('#company').click();
+  await a.page.keyboard.type('Acme');
+  await step('2. Type "Acme" in "Company"');
+  // The frame is another site, so its listener is armed on its own session.
+  const frame = a.page.frameLocator('#cross');
+  await expect(frame.locator('#origin')).not.toBeEmpty();
+  await sleep(1_000);
+  await frame.locator('#frame-input').click();
+  await a.page.keyboard.type('blue');
+  await step('3. Type "blue" in "Frame input"');
+  await frame.locator('#frame-button').click();
+  await step('4. Click button "Frame button"');
+
+  // The page's alert and file chooser stay the user's: nothing accepted or swallowed them.
+  const dialog = a.page.waitForEvent('dialog');
+  const clicked = a.page.locator('#alert').click();
+  const alert = await dialog;
+  await sleep(500);
+  await alert.accept();
+  await clicked;
+  await step('Click button "Show alert"');
+  const chooser = a.page.waitForEvent('filechooser');
+  await a.page.locator('#file').click();
+  await (await chooser).setFiles({ name: 'note.txt', mimeType: 'text/plain', buffer: Buffer.from('hi') });
+  await expect.poll(() => a.page.locator('#file').evaluate((f: HTMLInputElement) => f.files!.length)).toBe(1);
+
+  // No task starts, here or on another tab.
+  const b = track(await tab(ext, 'user-tab.html'));
+  const other = track(await sidebarFor(ext, b.tabId));
+  for (const [panel, tabId] of [[sb, a.tabId], [other, b.tabId]] as const) {
+    const reply = await sendRaw(panel, tabId, { id: `start-${tabId}`, type: 'start', tabId, task: 'Do it.', modelId: 'openai/gpt-6.1-sol' });
+    expect(reply).toMatchObject({ ok: false, error: expect.stringContaining('recording') });
+  }
+
+  await a.page.bringToFront();
+  await a.page.getByRole('link', { name: 'Contact form' }).click();
+  await step('Click link "Contact form" → opens /form.html');
+  // The listener is back on the new page.
+  await a.page.locator('#name').click();
+  await a.page.keyboard.type('Ada');
+  await step('Type "Ada" in "Name"');
+
+  const stopped = await command({ type: 'record_stop', tabId: a.tabId });
+  expect(stopped.ok).toBe(true);
+  const steps = stopped.data!.steps;
+  expect(steps).toBe(await streamed());
+  expect(steps.split('\n')[0]).toBe(`Recorded steps, starting at ${fixtureUrl('routine.html')}:`);
+  expect(await attached()).toBe(false);
+
+  const tidied = 'Goal: add a note.\n1. Click "Add note"\n2. Type "Acme" in "Company"';
+  let request: ModelRequest | undefined;
+  stub!.script((req) => {
+    request = req;
+    return done(tidied);
+  });
+  const tidy = await command({ type: 'tidy_steps', tabId: a.tabId, steps, modelId: 'openai/gpt-6.1-sol' });
+  stub!.rethrow();
+  expect(tidy).toMatchObject({ ok: true, data: { steps: tidied } });
+  expect(request!.body.prompt.map((m) => m.role)).toEqual(['system', 'user']);
+  expect(userTexts(request!)).toEqual([steps]);
+  expect(offeredTools(request!)).toEqual([]);
+  expect(request!.raw).not.toContain('page_observation');
+  expect(await attached()).toBe(false);
+  await sb.evaluate(() => (window as any).__rec.port.disconnect());
+});
