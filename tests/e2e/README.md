@@ -161,7 +161,7 @@ messages stream events. Such a request's body (`messages`) is also given a `prom
   fetch. A GET to `…/models` gets a small catalog. Every POST to `https://ai-gateway.vercel.sh/` is parked.
 - The wire format is the one `tests/unit/ai-sdk-engine.test.ts` proves: `text/event-stream` with
   `data: <AI SDK stream part>\n\n` (`text-start`/`text-delta`/`text-end`, `tool-call`, `finish`), or a JSON
-  error with an HTTP status. Use the helpers `say`, `callTool`, `finish`, and `done`.
+  error with an HTTP status (alone, or with headers). Use the helpers `say`, `callTool`, `finish`, and `done`.
 - **The script runs in Node.** The worker parks each request. The stub polls for it, runs the next step,
   and posts the reply back. A step can be a fixed reply or a function of the request. Because it runs in
   Node, it can read the last snapshot (`snapshotText`, `refIn(text, /textbox "Name"/)`) and the last tool
@@ -240,6 +240,10 @@ messages stream events. Such a request's body (`messages`) is also given a `prom
 | J29b | A51 §7.2.1 | OpenCode Go, Anthropic messages family: the task runs on Go's messages endpoint with Bearer auth and the session header, and the screenshot follows the tool result as an image block. |
 | J6 (also) | A15 | While A waits for an answer, the action badge on B shows `!` (global badge), and clears when the run ends. |
 | J2 (also) | A35 §14 | Delete removes the dataset from the sidebar and from IndexedDB; an extraction's activity row expands to its mode and source. |
+| J31 | A52 A53 §7.2 §11.3 | 120 scripted requests with rising progress: the conversation is compacted at the request limit and the task runs past 150. It stays Running with its task approval; the task and a steer reach the model word for word; the next snapshot is whole and the click lands on the page as changed meanwhile. |
+| J32 | A54 | A step reports 450,000 input tokens: compacted between two steps, and the task completes. |
+| J33 | A55 | Stop while the summary request is held: it is aborted, the task is Stopped, nothing more is sent. |
+| J34 | A55 | A summary that fails with HTTP 500 on every attempt: nothing is dropped and the task completes. A short `retry-after-ms` on the scripted error keeps the SDK's retries quick. |
 
 Latest (2026-10-21, Phase 1 leftovers): Chromium 156, both projects: 53 passed, 5 skipped. Chrome for Testing
 142.0.7444.175, `default`: 48 passed, 5 skipped, P3 included (see the harness notes on P3 and `openSidePanel`). Edge

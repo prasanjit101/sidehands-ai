@@ -105,18 +105,22 @@ Type `/` in the message box to see the commands:
 | `/new` | Start a new session on this tab (needs no running task). |
 | `/stop` | Stop the task running on this tab. |
 | `/resume` | Resume a stopped, failed, or interrupted task. |
-| `/compact` | Summarize the conversation so far, so the next message costs less. |
+| `/compact` | Summarize the older steps of the conversation, so the next message costs less. |
 
 A command is never sent to the agent. `/stop` and `/resume` use the session you are looking at, and `/resume` never skips a
 pending approval card. **Enter** runs a complete command and completes a unique prefix first (`/st` → `/stop`), and
 **Escape** clears a half-typed command while the menu is showing. The send button still follows the message rules, so in a
 blocked box a command runs with Enter.
 
-The engine also compacts on its own: older screenshots lose their images before each step, and a request that would
-overflow the model's context cuts older page observations. `/compact` is the deliberate version: between turns, the model
-summarizes the conversation, and the summary replaces it, so the next message carries the state of the task instead of its
-transcript. It costs one model call, says in the log how many earlier messages it replaced, and leaves the conversation
-alone if the summary fails. `/new` is still the way to shed context completely.
+The agent also compacts on its own. Older screenshots lose their images before each step, and a request that would
+overflow the model's context cuts older page observations. When the conversation reaches 40% of the model's context (at
+most 400,000 tokens; 80,000 for a model whose size is unknown), or a long task carries on past a limit
+([below](#limits-worth-knowing)), the older steps are replaced with a summary between two steps, and the log says so.
+Your messages stay word for word, as do the last six steps.
+
+`/compact` does the same between turns. It costs one model call, says in the log how many earlier messages it replaced,
+and leaves the conversation alone if there is nothing older than the last six steps or the summary fails. `/new` is still
+the way to shed context completely.
 
 ## Choosing a provider and model
 
@@ -335,7 +339,10 @@ Each task's requests go only to its own provider. The extension has no backend a
 
 - One running task at a time, on its tab plus up to 5 helper tabs it opens itself. It never uses your other tabs.
 - Helper tabs stay open if you close the task's tab or restart the browser; close their group yourself.
-- Per-turn budget: 30 minutes, 150 model requests, 300 actions.
+- Per-turn budget: 30 minutes, 150 model requests, 300 actions. Time spent waiting for you doesn't count.
+- A long task that keeps reporting progress carries on past the budget: at 80% of a limit the budget starts over and the
+  conversation is summarized, at most 10 times for each message you send. A task that makes no progress stops at the
+  limit, and you can Resume.
 - A page's own `window.open`, or a leave-page prompt the extension didn't predict, can still bring the tab to the front.
   The task then pauses with a card.
 - Resume starts a fresh conversation with a summary; it does not restore the earlier model context.

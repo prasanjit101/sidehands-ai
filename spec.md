@@ -300,6 +300,7 @@ The adapter must support:
 - Publishing normalized text, tool activity, usage, and terminal outcome events.
 - Cancelling the current turn.
 - Steering a running turn, where supported.
+- Compacting the history between two steps of a turn and on request (§7.2).
 - Saving a checkpoint when idle, where supported.
 - Closing and releasing the engine.
 
@@ -329,19 +330,22 @@ interface AgentEngine {
     tools: HostToolSpec[];
     imageInput: boolean;      // whether tool screenshots may be sent to the model
     fetch: typeof fetch;      // destination-restricted transport
+    // Asked before every model request of a turn; a returned note means: compact now and end with it (§7.2).
+    beforeStep?(info: { contextTokens: number }): string | undefined;
   }): Promise<EngineConversation>;
 }
 
 interface EngineConversation {
   startTurn(input: EnginePrompt, signal: AbortSignal): EngineTurn;
   checkpoint?(): Promise<Uint8Array>;
+  compact?(): Promise<{ summarized: boolean; replaced: number }>;  // on request, idle only
   close(): Promise<void>;
 }
 
 interface EngineTurn {
   events: AsyncIterable<EngineEvent>;  // single consumer, owned by the service worker
   result: Promise<EngineTurnResult>;
-  steer?(text: string): Promise<void>;
+  steer?(text: string, opts?: { host?: boolean }): Promise<void>;  // host: our note, not the user's words
   cancel(): void;
 }
 ```
@@ -349,7 +353,7 @@ interface EngineTurn {
 Rules:
 
 - `HostToolSpec` is the only tool format. The AI SDK implementation wraps each one with the SDK's `tool()` and `jsonSchema()` helpers; each tool still validates its own input.
-- `EngineEvent` and `EngineTurnResult` are normalized (text delta, tool start/end, usage, stop reason). No engine-specific event leaves the adapter.
+- `EngineEvent` and `EngineTurnResult` are normalized (text delta, tool start/end, steering applied, retry, compacted, usage, stop reason). No engine-specific event leaves the adapter.
 - Callers check `capabilities` instead of the engine `id`. Features built on optional capabilities must define their behavior when the capability is absent.
 - Checkpoint bytes are opaque and tagged with the engine `id` and package version. They are never fed to a different engine.
 - Keep the actual SDK calls limited to the verified installed API.
@@ -403,7 +407,32 @@ Retries: the SDK retries a rate limit (429), a server error (5xx), or another re
 
 Errors: a provider error ends the turn with a message that names the provider and the HTTP status; the response body and the key never appear in it. Before the SDK reads an error response, an exhausted quota or credit balance (even one sent as 429) becomes 402, so it is reported as a credit problem and not retried, and a 400 saying the prompt is too long becomes 413. A content-filter finish ends the turn with its own message.
 
-Compaction: screenshots and page observations make up most of the context. Only the latest 2 screenshots the host attached keep their image data; older ones are replaced with a short note. On HTTP 413, tool results older than the last 6 are replaced with "[older observation omitted]" and the step is retried once; a second 413 fails the turn. On request, `/compact` replaces the conversation between turns with a model-written summary of it, and on failure leaves the history as it was. Apart from that explicit compaction, the task, the instructions, user messages, and user attachments are never dropped. Provider-native compaction is the upgrade path.
+Compaction: screenshots and page observations make up most of the context. Only the latest 2 screenshots the host attached keep their image data; older ones are replaced with a short note. On HTTP 413, tool results older than the last 6 are replaced with "[older observation omitted]" and the step is retried once; a second 413 fails the turn. Provider-native compaction is the upgrade path.
+
+A long conversation is also summarized, between two steps of the running turn, so the task stays `running` and keeps its approvals and debugger attachment. Before each model request the host decides (retries of a step excepted), and it does so for two reasons:
+
+| Trigger | Condition |
+| --- | --- |
+| Context | The last step's input + output tokens reach 40% of the model's window, and at most 400,000. A model whose window is not known counts as 200,000, so it compacts at 80,000. Gateway curated models are 1,000,000; OpenRouter and OpenCode Go models carry their own |
+| Limit | 80% of a per-turn limit is used and the task made progress (§11.3). The limits start over first, since the summary is a request too |
+
+The context trigger waits until the conversation has grown by half the trigger size since the last compaction attempt, successful or not. Neither trigger applies once the agent has called `finish`.
+
+The rebuilt history is, in order:
+
+| Part | Treatment |
+| --- | --- |
+| The first message (task, attachments, first page observation) | Unchanged |
+| The user's later messages, steering included | Word for word, under a note that they were sent during the summarized work. Host notes are not kept |
+| Everything else before the last six steps, an earlier summary included | One model-written summary |
+| The last six steps (a step is a model response with its tool results, never split) | Unchanged, except as said below |
+| Host note, new each time | The latest progress report, up to 10 actions whose outcome is unclear, and "call inspect_page before the next action" |
+
+On a Claude model the reasoning (thinking) is removed from the kept assistant messages, and likewise after old screenshots or tool results are dropped: Claude refuses a thinking block once anything before it has changed. The host also forgets its last page snapshot, so the next report is a whole one.
+
+The summary request sends the whole history with the same instructions and tool definitions, tool use switched off and a final request to summarize, with at most 4,000 output tokens. An empty, cut-off or failed summary leaves the history as it was, and the task carries on. Stop cancels a summary. Its tokens count toward the session's usage. A message the user sends while it is written is read before the next action. The activity log says that the conversation was compacted and how many messages the summary replaced.
+
+`/compact` runs the same compaction between turns, without the host note and without the growth rule. A conversation with nothing older than the last six steps is left alone and the sidebar says there is nothing to summarize yet.
 
 #### 7.2.1 OpenRouter and OpenCode Go
 
@@ -455,7 +484,7 @@ Every host-tool callback validates inputs and checks current run authorization b
 
 The service worker owns the single consumer of each turn's event stream. It must continue draining events when the sidebar is hidden or disconnected.
 
-The host owns the loop: one `streamText` call per step, a step being one model call plus the tools it asked for. Before each step, queued steering moves into the history and compaction applies (§7.2). A turn continues while a step returned tool results, or while a steer is waiting; otherwise it ends. Each step's stream maps to normalized events: text deltas to `text`, tool calls to `tool_start`, tool results and tool errors to `tool_end`. Reasoning is dropped, and usage is summed across steps.
+The host owns the loop: one `streamText` call per step, a step being one model call plus the tools it asked for. Before each step, queued steering moves into the history and compaction applies (§7.2); steering typed while a summary was written joins the step that follows it. A turn continues while a step returned tool results, or while a steer is waiting; otherwise it ends. Each step's stream maps to normalized events: text deltas to `text`, tool calls to `tool_start`, tool results and tool errors to `tool_end`. Reasoning is dropped, and usage is summed across steps.
 
 Normalize text and tool events into our activity log. Do not depend on displaying raw model reasoning. Batch persistence and UI updates to avoid a write and render for every token.
 
@@ -471,7 +500,7 @@ Before calling `conversation.close()`, save an idle checkpoint if appropriate an
 
 ### 7.6 Checkpoint limitations
 
-`conversation.checkpoint()` works only while the conversation is idle. It returns the conversation's message history as JSON, with image data replaced by a note. It does not contain the credential, model choice, tools, instructions, or a durable browser-action log. Nothing restores it yet.
+`conversation.checkpoint()` works only while the conversation is idle. It returns the conversation's message history as JSON, with image data replaced by a note. What the user typed in answer to `request_user_input` can be a password or a code, so the copy holds a placeholder for it, wherever its text went since (an answer under 3 characters only in the result itself); once a conversation holds any such answer, no tool input is saved at all. An answer the model rewrote in its own words can still be in the copy. It does not contain the credential, model choice, tools, instructions, or a durable browser-action log. Nothing restores it yet.
 
 v1 does not depend on checkpoints: Resume after an interruption starts a fresh conversation from a new observation and a recovery summary (§11.2). v1 may still save checkpoints after settled turns so Phase 2 restoration can be tested against real data. Maintain our own per-action journal throughout execution. Do not describe a checkpoint as a resumable snapshot of an in-flight browser operation.
 
@@ -574,6 +603,7 @@ Tool names below are the application's proposed contract. Keep arguments narrow,
 | `page__<name>` | First-class page tools from the start snapshot (§9.6.3). |
 | `capture_page` | Return a target-specific screenshot when supported and enabled. |
 | `request_user_input` | Pause and publish a structured attention request. |
+| `update_progress` | Report how far a long task is: `done` (items handled and verified), optional `total`, and a `note` of at most 400 characters (last item, next item, skipped ones). Shown in the activity log. It touches nothing on the page: no approval, journal entry, or action budget (§11.3). |
 | `finish` | Propose completion with evidence for host validation. |
 
 ### 9.1 Observation format
@@ -883,7 +913,7 @@ On explicit resume after an interruption:
 4. Check for evidence that an action already completed.
 5. Repeat only operations known to be safe in the observed state.
 6. Request human input for ambiguous consequential outcomes.
-7. Start a fresh engine conversation with the original task, a concise recovery summary built from the session history and journal (verified, failed, and uncertain actions), and the new observation. Restoring the last idle engine checkpoint instead is Phase 2.
+7. Start a fresh engine conversation with the original task, a concise recovery summary built from the session history and journal (verified, failed, and uncertain actions, and the latest progress the agent reported since the last finish), and the new observation. Restoring the last idle engine checkpoint instead is Phase 2.
 
 Never blindly replay a form submission, purchase, send, delete, or other potentially duplicate-producing action.
 
@@ -900,6 +930,10 @@ The host must impose finite limits on:
 Choose initial values from prototype measurements and make them explicit configuration constants. Do not assume the engine exposes configurable versions of all these limits; enforce host-owned limits in the session controller, transport, and tool wrappers.
 
 Repeated action failures trigger a fresh observation and bounded replan. Lack of meaningful progress leads to a clear pause or failure, not an endless loop.
+
+The per-turn limits are 30 minutes, 150 model requests, and 300 actions. Time spent waiting for the user does not count toward the 30 minutes.
+
+A task that is getting somewhere carries on past them. When 80% of any one of them is used (24 minutes, 120 requests, 240 actions) and `done` in the latest `update_progress` is higher than at the previous such point, all the limits start over, the repeated-action and failure counts included, and the conversation is compacted (§7.2). This happens at most 10 times per user message (a new message or steering starts the count over). Without progress nothing changes: the task ends at the limit and offers Resume. The progress number is the model's claim, so the instructions tell it to check that an item is not already done before acting, and the cap bounds what a false claim can spend.
 
 ## 12. Extension packaging and permissions
 
@@ -1005,7 +1039,8 @@ The sidebar should expose:
 - A one-time explanation of Chrome's debugging infobar, including that cancelling it stops the task.
 - Final result with relevant completion evidence: a short answer (outcome first) with the supporting evidence collapsed under it and expandable.
 - Conversation text rendered as sanitized markdown for agent messages and the result; markdown images are shown as their alt text and never fetched.
-- Slash commands in the message box as shortcuts for the existing Stop, Resume, and New-session controls, plus `/help` for the command list and `/compact` to summarize the conversation on demand; a command is never sent to the agent.
+- Slash commands in the message box as shortcuts for the existing Stop, Resume, and New-session controls, plus `/help` for the command list and `/compact` to summarize the older steps of the conversation on demand; a command is never sent to the agent.
+- A status line when the conversation was compacted during a task, and the agent's progress reports in the action history.
 - Errors stated in user terms, with a useful next action where possible.
 - A data preview for scraping results, row/partial-result counts, and user-triggered JSON/CSV export.
 - Expandable script details showing mode, purpose, and source without forcing routine extraction into a per-call approval flow. Action-script approval cards show the full source, declared effects, and world, with the page world highlighted.
@@ -1106,6 +1141,10 @@ The following are release criteria, not claims that the APIs already guarantee t
 | A49 | User cancels Chrome's debugging infobar during a run | The run stops; no further actions are dispatched. |
 | A50 | Back, forward, reload, hover, and key presses on background A | They act on A only; B's focus, input, and scroll are unaffected. |
 | A51 | A task runs with an OpenRouter or OpenCode Go model | Only the models §7.2.1 offers are offered or accepted; requests go only to that provider with its key; screenshots reach an image-capable model as images, on each Go API family; provider errors are named correctly. |
+| A52 | A task that reports progress uses 80% of a per-turn limit | The limits start over and the conversation is compacted; the task stays `running` and keeps its task approvals. Without progress, or after 10 continues for one user message, it ends at the limit as before. |
+| A53 | The conversation is compacted during a task | The first message and the user's later messages reach the model word for word; the next action works on the current page. |
+| A54 | A step's context reaches 40% of the model's window, or 400,000 tokens | Compacted between two steps; the task completes. |
+| A55 | Stop during a summary; a summary that fails | Stop ends the task and nothing more is sent. A failed summary leaves the conversation as it was and the task carries on. |
 
 ### 16.1 Test matrix
 

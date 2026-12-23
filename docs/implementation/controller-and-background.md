@@ -33,7 +33,8 @@ the host tools, one instance per run, bound to that run's fence.
 | §10.1, A46 grants | ended (`endGrants`) on `claim`, `settle` (turn end), `complete`, `endRun`, restart; `grantsAfterOriginChange` on navigation and reattach |
 | §11.1 journal | `journalPrepare()` (durable before dispatch), `journalSettle()` |
 | §11.2 resume | `resume()`, `recoverySummary()`, `buildRecoverySummary()`; steps 4–6: the `recovery` card in `setupRun()` |
-| §11.3 budgets | `TurnBudget`, model requests in `gatewayFetch()`, per-turn wall clock, consecutive failures → replan once, then fail |
+| §11.3 budgets | `TurnBudget`, model requests in `gatewayFetch()`, per-turn active-time clock, consecutive failures → replan once, then fail |
+| §7.2, §11.3 compaction and continuing | `beforeStep()`, `compactionNote()`, `reportProgress()`, `restartClock()` / `startClock()` / `stopClock()` |
 | §9.5.5 datasets | `appendRows()` (serialized per run; row, page, and per-run limits; `incomplete` until the turn ends cleanly), `dataset_*` commands |
 | §9.6.3 start-snapshot page tools, rediscovery | `setupRun()` passes listed, non-oversized tools, capped at `pageToolsFirstClass`; `rediscover()` after a document change or a re-attach |
 | §14, §15 user-facing failures, diagnostics | `failureFor()`, attach and engine errors in user terms (raw text in diag), `run.end` cause, the export's `session` summary, `diagRestore()` (`lib/shared/diag.ts`), `grant.revoke` for bulk ends, `store.journal_failed`, `diagnostics_export` |
@@ -132,7 +133,7 @@ handler waits for `ready`.
    snapshot, build the host tools and instructions, create the conversation. A stale fence at any step releases
    everything.
 4. `startTurn()` resets the per-turn budget. Messages the user sent during setup or a reattach (`run.queued`) are
-   appended to the turn input (A47). Then the wall-clock timer starts and `consume()` drains the events.
+   appended to the turn input (A47). The clock starts just before the turn does (the engine asks `beforeStep` at once), and `consume()` drains the events.
 5. Turn end: `finished` → `complete()` (result, grants cleared, checkpoint, release). No finish → `settle()` to
    `idle`, checkpoint, then the debugger detaches until the next turn. An error → `fail`. A cancel nobody asked for →
    `interrupt`. Messages queued while the turn ended are sent as a follow-up.
@@ -299,7 +300,23 @@ journal, and calls `buildRecoverySummary()`:
 | `identicalActionRepeats` | same tool and args with no other tool call in between (reads included, via `activityStart`) | reject that call |
 | `modelRequestsPerRun` | per turn, in the gateway fetch hook | fail the run |
 | `consecutiveFailures` | per turn, `tool_end` errors | first time: steer a replan note; second time: fail |
-| `runDurationMs` | per turn wall clock, deferred while paused | fail the run |
+| `runDurationMs` | per turn, active time only: `move()` stops the clock in `needs_attention` | fail the run |
+
+The engine asks `beforeStep()` before every model request (spec §7.2). It returns a note, meaning "compact now", for one
+of two reasons, and never after `finish`:
+
+- **Limit.** Actions, requests or active time are at `limitContinueShare` (80%), the latest `update_progress` has a
+  higher `done` than at the previous continue, and there were fewer than `continuesPerMessage` (10). Then the
+  `TurnBudget` (failure and repeat counts included) and the clock are replaced, before the summary request
+  (`budget.continued`). A new turn or a message from the user restarts the count of continues.
+- **Context.** The last step's tokens reach `compactContextShare` (40%) of the model's window (`unknownContextWindow`,
+  200,000, when it states none), at most `compactContextMaxTokens` (400,000), and have grown by half of that since the
+  last attempt. `/compact` counts as an attempt.
+
+The note quotes the latest progress and up to 10 actions whose outcome is unclear (`run.journal` keeps those), one line
+each, and asks for `inspect_page` first. `run.refs.last` is cleared, so the next snapshot is reported whole. The engine's
+`compacted` event becomes a status row in the activity log. Progress reports are held on the run (`run.progress`); their
+tool rows are how Resume finds the latest one (`recovery.ts`), so nothing new is stored.
 
 ### Persistence and UI
 
@@ -375,7 +392,6 @@ a dataset with more than 500 columns is refused (JSON keeps every field) instead
 | A second popup opening while the first popup card is pending joins it (one card, first URL) | Key popup cards by the signal's URL and window name |
 | A popup a site may open without a user gesture (popups allowed for the site) is not signalled: Chrome reports blocked ones the same way | Correlate `tabs.onCreated` within a short window after a non-gesture `Page.windowOpen` |
 | A finish or answered recovery card further back than `RECOVERY_SCAN` activity entries is not seen, so older open actions stay "unfinished" (the safe side) | Persist the last settle time on the session |
-| Wall-clock limit per turn, re-checked each minute while paused | Track active time only |
 | Without engine steering, host notes (replan, user navigation) are dropped | Queue them as the next turn's prefix |
 | Fixed `STOP_GRACE_MS` | Engine-reported cancel completion |
 | Tab replaced: a panel already open for the old tab id keeps its `panel:<old id>` port. Not reproduced: on Chromium 156, `tabs.discard` keeps the tab id and fires no `tabs.onReplaced`, and no replacement was seen otherwise (prerender2 activates in place) | Reconcile the old `panel:<id>` port with the session's new id, once a Chrome path that fires `onReplaced` is found |

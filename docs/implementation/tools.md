@@ -32,7 +32,7 @@ non-oversized tools); `pageToolNames` are the exposed `page__*` names for the in
 
 Host tools: `inspect_page`, `navigate`, `navigate_history`, `click`, `hover`, `fill`, `press_key`, `select_option`,
 `set_checked`, `scroll`, `wait_for`, `extract`, `read_console`, `run_script`, `webmcp_list`, `webmcp_describe`,
-`webmcp_call`, `capture_page` (image-capable runs only), `request_user_input`, `finish`. Plus up to 20 `page__<name>`
+`webmcp_call`, `capture_page` (image-capable runs only), `request_user_input`, `update_progress`, `finish`. Plus up to 20 `page__<name>`
 tools (§9.6.3).
 
 `finish` ends the run with a status, a summary, and the evidence observed. Its contract asks the model for a compact
@@ -41,6 +41,12 @@ first, with no preamble, no restating the task, no headings, and no long page qu
 in `evidence`, which the sidebar shows collapsed under the result and renders as plain text. The same bound is in the
 system instructions (`# Finishing`). `summary` gained a description; the required fields, `pattern`, and `maxLength` are
 unchanged.
+
+`update_progress` takes `done`, an optional `total` (at least `done`, else `invalid_input`) and a `note` of at most 400
+characters, and calls `ctx.reportProgress`. It is not a browser action: no gate, approval, journal entry or action
+budget, though its activity row is written like any other. The controller refuses it after `finish`. What a higher `done`
+allows is the controller's business (spec §11.3,
+[controller-and-background.md](controller-and-background.md#budgets-spec-113)).
 
 ## How it works
 

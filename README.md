@@ -298,11 +298,15 @@ version:
 - Pointer actions reach one level of cross-site iframes; nested ones are not interactable.
 - Extraction scripts run under Chrome's side-effect checker. It also rejects some harmless APIs (`closest`, `matches`,
   `new URL`, `document.createElement`), and the agent is told this.
+- A long conversation is summarized as it goes. A detail the summary drops is gone for the model; your own messages and
+  the last six steps are kept.
 - After you delete a dataset, the bounded preview the model already saw stays in that session's conversation and
   checkpoint until you clear the session's history.
 - Resume starts a fresh conversation with a summary. There is no checkpoint-based resume yet (Phase 2).
-- Budgets per turn: 30 minutes, 150 model requests, 300 actions. A provider that keeps returning 429 or 5xx fails the
-  turn after about a minute; a `Retry-After` under 60 s replaces a wait, so a provider can stretch that.
+- Budgets per turn: 30 minutes (not counting time spent waiting for you), 150 model requests, 300 actions. A task that
+  keeps reporting progress gets a fresh budget, and a summarized conversation, at 80% of a limit, at most 10 times per
+  message. A provider that keeps returning 429 or 5xx fails the turn after about a minute; a `Retry-After` under 60 s
+  replaces a wait, so a provider can stretch that.
 - WebMCP is flag-gated and absent from Chrome 142. Cross-site iframe tools are not listed. Page tools (`page__…`)
   carry no stated purpose, so only their name, description, schema, and annotations decide whether they need approval.
 - Edge's sidebar costs an extra click on a second tab, may stay hidden after a tab switch, and pauses rather than

@@ -3,7 +3,7 @@
 // service worker (gateway-stub.ts). No API key, no network. See tests/e2e/README.md "Journeys".
 
 import type { Locator, Page, Worker } from '@playwright/test';
-import { callTool, done, gate, GatewayStub, lastOutcome, offeredTools, refIn, snapshotText, userTexts, type ModelRequest } from './gateway-stub';
+import { callTool, done, gate, GatewayStub, lastOutcome, offeredTools, refIn, snapshotText, toolResults, userTexts, type ModelRequest } from './gateway-stub';
 import { activeTabId, attachSidePanel, clickToolbarButton, expect, fixtureUrl, openSidebarPage, openSidePanel, openTab, sidePanelLoaded, sidePanelUrls, test, type ExtensionBrowser, type SidePanel } from './harness';
 
 declare const chrome: typeof import('wxt/browser').browser;
@@ -2462,4 +2462,192 @@ test('J29b an OpenCode Go messages-family model runs a tool turn with a screensh
   } finally {
     await resetProvider(ext, sb, a.tabId, 'opencode-go');
   }
+});
+
+// --- Compaction and carrying on past the limits (spec §7.2, §11.3) ------------------------------------------------
+
+const isSummaryRequest = (req: ModelRequest) => req.raw.includes('Summarize the conversation above now');
+const COMPACTED = /^Compacted the conversation: a summary replaced \d+ earlier messages\. The task continues\.$/;
+/** The same reply, reporting a context this large. */
+const holding = (tokens: number, parts: ReturnType<typeof callTool>) =>
+  parts.map((p) => (p.type === 'finish' ? { ...p, usage: { inputTokens: { total: tokens }, outputTokens: { total: 4 } } } : p));
+
+// J31 — A52, A53: 120 of the 150 model requests are used and the task reports progress, so it is compacted and carries
+// on well past 150, with its approval, the user's words and the page as it is now.
+test('J31 a long task passes the request limit, is compacted, keeps its approval and finishes (A52 A53)', async ({ ext }) => {
+  const a = await tab(ext, 'form.html');
+  const sb = track(await sidebarFor(ext, a.tabId));
+  await ensureReady(sb);
+  const TASK = 'Work through the whole list, typing the last name into the name field.';
+  const STEER = 'Skip the archived entries, please.';
+  const script = (name: string) =>
+    callTool('run_script', {
+      mode: 'action',
+      purpose: `Type ${name} into the name field`,
+      code: "({ name }) => { const el = document.querySelector('#name'); el.value = name; return el.value; }",
+      args: { name },
+      effects: ['form_values'],
+    });
+  const steerSent = gate();
+  const looked = gate();
+  let summary: ModelRequest | undefined;
+  let after: ModelRequest | undefined;
+  let done_ = 0;
+  const progress = () => callTool('update_progress', { done: ++done_, total: 500, note: `Last: entry ${done_}. Next: entry ${done_ + 1}.` });
+
+  const model = async (req: ModelRequest) => {
+    if (isSummaryRequest(req)) {
+      summary = req;
+      return done('Entries done so far are verified. Carry on with the next one.');
+    }
+    if (!summary) {
+      if (req.seq === 1) return script('First');
+      if (req.seq === 2) {
+        await steerSent.wait;
+        return callTool('inspect_page', { mode: 'interactive' });
+      }
+      return progress();
+    }
+    const k = req.seq - summary.seq;
+    if (k === 1) {
+      after = req;
+      await looked.wait;
+      return callTool('inspect_page', { mode: 'delta' });
+    }
+    if (k === 2) return callTool('click', { ref: ref(req, /button "Send now"/) });
+    if (k === 3) return script('Second');
+    // Well past 150 requests in all: without the fresh allowance the task would have ended by now.
+    if (req.seq <= 160) return progress();
+    if (req.seq === 161) return callTool('finish', { status: 'success', summary: 'Worked through the list.', evidence: 'The name field shows Second.' });
+    return done();
+  };
+  stub!.script(...Array.from({ length: 170 }, () => model));
+  await startTask(sb, TASK);
+
+  const c = card(sb);
+  await expect(c.getByRole('heading', { name: 'Approval needed' })).toBeVisible({ timeout: 20_000 });
+  await c.getByRole('button', { name: 'Allow this tool for this task' }).click();
+  await stub!.waitForRequests(2);
+  await steer(sb, STEER);
+  steerSent.release();
+
+  // Held on the first request after the compaction: the task is still running, says so, and keeps the allowance.
+  await expect.poll(() => (stub!.rethrow(), !!after), { timeout: 40_000 }).toBe(true);
+  await expect(statusOf(sb)).toHaveText(/Running/);
+  await expect(activityLog(sb).getByText(COMPACTED)).toBeVisible();
+  await expect(sb.getByText('1 allowance for this task', { exact: true })).toBeVisible();
+  expect(summary!.seq).toBe(121); // 80% of the 150 requests
+
+  // The user's words reach the model as written; the older steps do not, only the summary and the host's note.
+  expect(userTexts(after!)[0]).toBe(userTexts(stub!.requests[0]!)[0]);
+  expect(userTexts(after!)[0]).toContain(TASK);
+  expect(userTexts(after!).filter((t) => t === STEER)).toHaveLength(1);
+  expect(after!.raw).toContain('Entries done so far are verified.');
+  expect(toolResults(after!)).toHaveLength(6);
+  expect(userTexts(after!).at(-1)).toContain('118 of 500 done');
+  expect(userTexts(after!).at(-1)).toContain('Call inspect_page before the next action.');
+
+  // The page changes while the model is away: the next action has to work on what is there now.
+  await a.page.locator('#submit').evaluate((b) => (b.textContent = 'Send now'));
+  looked.release();
+
+  await expect(statusOf(sb)).toHaveText(/Completed/, { timeout: 40_000 });
+  stub!.rethrow();
+  expect(stub!.requests.length).toBeGreaterThan(150);
+  // The snapshot reports are compared with was summarized away, so "delta" showed the whole page.
+  expect(snapshotText(stub!.requests[summary!.seq + 1]!)).toContain('textbox "Name"');
+  await expect(a.page.locator('#confirmation')).toContainText('Thanks First!');
+  await expect(a.page.locator('#name')).toHaveValue('Second'); // the second script ran without asking again
+  await expect(sb.getByText('Worked through the list.')).toBeVisible();
+  const session = await sessionOf(ext, a.tabId);
+  const scripts = (await journal(ext, session.sessionId)).filter((x) => x.tool === 'run_script');
+  expect(scripts.map((x) => [x.status, !!x.grantId])).toEqual([
+    ['verified', true],
+    ['verified', true],
+  ]);
+});
+
+// J32 — A54: the context trigger. A step reports a context past 40% of the model's window (capped at 400,000 tokens).
+test('J32 a large context is compacted between two steps and the task completes (A54)', async ({ ext }) => {
+  const a = await tab(ext, 'form.html');
+  const sb = track(await sidebarFor(ext, a.tabId));
+  await ensureReady(sb);
+  const look = () => callTool('inspect_page', { mode: 'interactive' });
+  stub!.script(
+    ...Array.from({ length: 6 }, look),
+    holding(450_000, look()),
+    (req) => {
+      expect(isSummaryRequest(req)).toBe(true);
+      return done('The form was inspected several times.');
+    },
+    (req) => {
+      expect(req.raw).toContain('The form was inspected several times.');
+      expect(toolResults(req)).toHaveLength(6);
+      return callTool('fill', { ref: ref(req, /textbox "Name"/), value: 'Ada Lovelace' });
+    },
+    callTool('finish', { status: 'success', summary: 'Filled in the name.', evidence: 'The Name field shows Ada Lovelace.' }),
+    done(),
+  );
+  await startTask(sb, 'Fill in my name.');
+  await expect(statusOf(sb)).toHaveText(/Completed/, { timeout: 30_000 });
+  stub!.rethrow();
+  await expect(activityLog(sb).getByText(COMPACTED)).toBeVisible();
+  await expect(a.page.locator('#name')).toHaveValue('Ada Lovelace');
+});
+
+// J33 — A55: Stop while the summary is being written ends the task, and nothing more is sent.
+test('J33 Stop during a summary ends the task and sends nothing more (A55)', async ({ ext }) => {
+  const a = await tab(ext, 'form.html');
+  const sb = track(await sidebarFor(ext, a.tabId));
+  await ensureReady(sb);
+  const look = () => callTool('inspect_page', { mode: 'interactive' });
+  const hold = gate();
+  stub!.script(...Array.from({ length: 6 }, look), holding(450_000, look()), async (req) => {
+    expect(isSummaryRequest(req)).toBe(true);
+    await hold.wait;
+    return done('Too late.');
+  });
+  await startTask(sb, 'Look at the form.');
+  await stub!.waitForRequests(8);
+  await sb.getByRole('button', { name: 'Stop', exact: true }).click();
+  await expect(statusOf(sb)).toHaveText(/Stopped/, { timeout: 20_000 });
+  hold.release();
+  await sleep(1_000);
+  stub!.rethrow();
+  expect(stub!.requests).toHaveLength(8);
+  expect((await stub!.log()).at(-1)!.aborted).toBe(true);
+  await expect(activityLog(sb).getByText(COMPACTED)).toHaveCount(0);
+});
+
+// J34 — A55: a summary that fails leaves the conversation as it was, and the task goes on.
+test('J34 a summary that fails with HTTP 500 does not end the task (A55)', async ({ ext }) => {
+  const a = await tab(ext, 'form.html');
+  const sb = track(await sidebarFor(ext, a.tabId));
+  await ensureReady(sb);
+  const look = () => callTool('inspect_page', { mode: 'interactive' });
+  let failures = 0;
+  // The first attempt and the SDK's 5 retries; the short wait asked for keeps the journey quick.
+  const fail = (req: ModelRequest) => {
+    expect(isSummaryRequest(req)).toBe(true);
+    failures++;
+    return { status: 500, headers: { 'retry-after-ms': '20' } };
+  };
+  stub!.script(
+    ...Array.from({ length: 6 }, look),
+    holding(450_000, look()),
+    ...Array.from({ length: 6 }, () => fail),
+    (req) => {
+      expect(isSummaryRequest(req)).toBe(false);
+      expect(toolResults(req)).toHaveLength(7); // nothing was dropped
+      return callTool('fill', { ref: ref(req, /textbox "Name"/), value: 'Ada Lovelace' });
+    },
+    callTool('finish', { status: 'success', summary: 'Filled in the name.', evidence: 'The Name field shows Ada Lovelace.' }),
+    done(),
+  );
+  await startTask(sb, 'Fill in my name.');
+  await expect(statusOf(sb)).toHaveText(/Completed/, { timeout: 30_000 });
+  stub!.rethrow();
+  expect(failures).toBe(6);
+  await expect(activityLog(sb).getByText(COMPACTED)).toHaveCount(0);
+  await expect(a.page.locator('#name')).toHaveValue('Ada Lovelace');
 });

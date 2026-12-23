@@ -111,8 +111,8 @@ The host owns the loop. The conversation keeps a JSON message history (`ModelMes
 `streamText` call: one model call plus the tools it asked for. Per turn:
 
 1. The prompt becomes a user message (image blocks become file parts).
-2. Before each step, queued steering moves into the history as user messages, and old screenshots lose their image
-   data (Compaction, below). Once the provider accepts that step's request (its `start-step` part), each steer gets a
+2. Before each step, queued steering moves into the history as user messages, old screenshots lose their image
+   data, and the history is summarized if the host's `beforeStep` asks (Compaction, below). Once the provider accepts that step's request (its `start-step` part), each steer gets a
    `steering_applied` event.
 3. The step runs `streamText({ model, instructions, messages: history, tools, toolCallConcurrency: 1, maxRetries: 5,
    maxOutputTokens: route.maxOutputTokens, abortSignal })`. Stream parts map to events:
@@ -127,7 +127,7 @@ The host owns the loop. The conversation keeps a JSON message history (`ModelMes
    `end_turn`.
 
 Why the host owns the loop instead of `stopWhen`/`prepareStep` and `experimental_createSteering`: history, steering,
-compaction and the request budget are already host concerns. A per-step loop makes each of them a few plain lines, and
+compaction (`beforeStep`) and the request budget are already host concerns. A per-step loop makes each of them a few plain lines, and
 it uses no `experimental_` API. `toolCallConcurrency: 1` because browser actions are stateful and tab-scoped: no two may
 run at once.
 
@@ -160,7 +160,8 @@ through `result`.
 
 ### Steering
 
-- `steer(text)` is async. It rejects when the text is empty, longer than 64 KiB (UTF-8), or the turn has settled.
+- `steer(text, {host})` is async. `host` marks a note from the extension, which compaction does not keep word for word.
+  It rejects when the text is empty, longer than 64 KiB (UTF-8), or the turn has settled.
   Otherwise the text is queued.
 - The queue is emptied before the next step: each text is appended as a user message, and reported with
   `steering_applied{text}` once the provider accepts that request (its `start-step` part). So `steering_applied` means
@@ -171,21 +172,35 @@ through `result`.
   extra step or `steer()` rejects, and the controller then sends it as a follow-up.
 - A steer is delivered at a step boundary, never mid-response: one queued while a step's tools run waits for them.
 
-### Compaction (`ponytail:`)
+### Compaction
 
-Screenshots and page observations make up most of the context.
+Screenshots and page observations make up most of the context (spec §7.2).
 
-- **Always.** Only the latest 2 host-written screenshot messages keep their image data. Older ones become
+- **Always (`ponytail:`).** Only the latest 2 host-written screenshot messages keep their image data. Older ones become
   `[earlier screenshot omitted]` (`engine.compacted {kind:'images'}`). The user's own attachments are never removed.
-- **On 413**, whether the provider sent it or `providerStatus` mapped it: tool results older than the last 6 tool
-  messages become `[older observation omitted]` (`engine.compacted {kind:'observations'}`), and the step is retried
-  once. If there was nothing to cut, or the retry fails too, the turn rejects with the 413 message.
-- The task, the instructions and every user message are never dropped.
-- **On demand.** `EngineConversation.compact()` (`/compact`) runs between turns: one `streamText` call with the same
-  model summarizes the history (images stripped), and the summary replaces it as a single user message
-  (`engine.compacted {kind:'summary', messages}`). A failed or empty summary rejects and leaves the history untouched; a
-  running turn refuses it, since the loop will cut anyway. The user attachments go with the transcript it replaces, so
-  the dialog says a summary replaced the conversation rather than claiming the files stay.
+- **On 413 (`ponytail:`)**, whether the provider sent it or `providerStatus` mapped it: tool results older than the last
+  6 tool messages become `[older observation omitted]` (`engine.compacted {kind:'observations'}`), and the step is
+  retried once. If there was nothing to cut, or the retry fails too, the turn rejects with the 413 message.
+- **Summary.** `compactHistory()` serves both callers: the loop, when `beforeStep` returns a note, and
+  `EngineConversation.compact()` (`/compact`), between turns and without a note.
+  - `beforeStep({contextTokens})` is asked once before every model request of a turn, not before a retried step.
+    `contextTokens` is the last step's input + output tokens, 0 when unknown and right after a compaction. The host owns
+    the triggers ([controller-and-background.md](controller-and-background.md#budgets-spec-113)).
+  - The history becomes: the first message; the user's own later messages word for word under a header; the summary (an
+    earlier one is folded into it); the messages of the last `KEEP_STEPS` (6) steps; the note. The cut is always before
+    an assistant message, so a tool call is never parted from its result. Only messages from `startTurn` and from
+    `steer()` without `host` count as the user's. An earlier note is removed.
+  - With nothing older than the last 6 steps to summarize, nothing changes and no request is made.
+  - The request sends the whole history with the same instructions and tool definitions (no `execute`),
+    `toolChoice: 'none'`, and at most 4,000 output tokens, so the cached prefix is reused. Anything but a clean `stop`
+    with text is a failure.
+  - Success emits `{type:'compacted', replaced}` (`engine.compacted {kind:'summary', messages}`). A failure inside a turn
+    leaves the history as it was and the turn carries on (`engine.compaction_failed {error, status}`); `compact()`
+    rejects. Stop cancels the request. Its tokens are added to the turn's usage.
+  - Steering queued while the summary was written is delivered before the next step.
+- **Claude thinking.** On a model whose ID names Claude or Anthropic, reasoning parts (and the provider data on the
+  assistant's other parts) are removed after any of the three edits above: Claude refuses a thinking block once something
+  before it changed. Other models keep theirs, since some require it back on a tool step.
 - Upgrade path: provider-native compaction.
 
 ### Errors
@@ -233,10 +248,14 @@ Screenshots and page observations make up most of the context.
 - **`events` single consumer.** A second `[Symbol.asyncIterator]()` throws. Finishing the loop normally leaves the turn
   alone; leaving it early (`break` or a throw) cancels it. A failed turn ends the stream quietly, and its error is
   reported once, through `result`. The event queue is unbounded, so the loop never waits for a slow reader.
-- **`checkpoint()`.** Idle only. The history as UTF-8 JSON, with image data replaced by `[image omitted]`. Nothing
-  restores it yet (Phase 2).
-- **`compact()`.** Idle only. One `streamText` call with the conversation's own model summarizes the history, and the
-  summary replaces it (see Compaction). Rejects on a provider failure or an empty summary, leaving the history untouched.
+- **`checkpoint()`.** Idle only. The history as UTF-8 JSON, with image data replaced by `[image omitted]`. What the user
+  typed for `request_user_input` can be a password or a code (spec §7.6): the answer is replaced in its result, and its
+  text (as typed or JSON-escaped, 3 characters or more) wherever else it appears. After any answer, every tool call's
+  input is saved as a placeholder, because an answer travels in inputs in shapes no text match finds. `ponytail:` an
+  answer the model rewrites in its own words can still be there. Nothing restores this copy yet (Phase 2).
+- **`compact()`.** Idle only. The same compaction as inside a turn, without a note (see Compaction). Resolves
+  `{summarized: false}` when there is nothing older than the last 6 steps; rejects on a provider failure or an unusable
+  summary, leaving the history untouched.
 - **`close()`.** Idempotent; cancels a running turn.
 
 ### Diagnostics
@@ -247,7 +266,8 @@ Content-free only:
 | --- | --- |
 | `engine.step` | step number, provider, finish reason, tool-result count, elapsed ms |
 | `engine.step_failed` | step number, error name, status |
-| `engine.compacted` | `kind: 'images' \| 'observations'` |
+| `engine.compacted` | `kind: 'images' \| 'observations' \| 'summary'`, and for a summary the number of messages replaced |
+| `engine.compaction_failed` | error name, status |
 | `engine.tool_threw` | tool name, error name |
 
 The controller adds the transport's `gateway.request` accounting. No prompt, tool input or output, model output,
@@ -362,10 +382,10 @@ transport for its session's provider ([providers.md](providers.md)).
 
 ## Known limitations and ponytail ceilings
 
-- **Fixed automatic compaction** (2 screenshots, 6 observations; `ponytail:` in `ai-sdk.ts`). Upgrade: provider-native
-  compaction. `/compact` ([sidepanel-ui.md](sidepanel-ui.md) "Slash commands") is the model-written summary, on demand and
-  between turns, replacing the transcript; the loop still cuts on its own as it runs, so the summary is the deliberate
-  choice and `/new` the way to shed context entirely.
+- **Fixed cuts** (2 screenshots, 6 observations; `ponytail:` in `ai-sdk.ts`), and a fixed 6 steps kept beside the
+  model-written summary. Upgrade: provider-native compaction. `/compact`
+  ([sidepanel-ui.md](sidepanel-ui.md) "Slash commands") runs the same summary on demand; `/new` is the way to shed
+  context entirely.
 - **Retry window.** It follows the SDK's backoff schedule (about 62 s), and a long `Retry-After` stretches it. During
   backoff the turn shows no activity; only `gateway.request` diagnostics with the status appear. Upgrade: a normalized
   "retrying" event the UI can show.

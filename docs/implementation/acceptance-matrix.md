@@ -1,6 +1,6 @@
 # Acceptance matrix
 
-This is the status of the spec §16 release criteria A01–A50 as of 2026-10-12. It is built from three acceptance audits
+This is the status of the spec §16 release criteria A01–A55 as of 2026-10-12. It is built from three acceptance audits
 (lifecycle, actions and data, trust), the gap fix that followed them, its review, and the fixes made after the review.
 Gap IDs in the notes refer to those audits: **B1** is lifecycle, **B2** is actions and data, **B3** is trust.
 
@@ -13,7 +13,7 @@ Gap IDs in the notes refer to those audits: **B1** is lifecycle, **B2** is actio
 | **needs manual check** | No automated test can show it; it must be checked by hand. |
 | **gap** | Not implemented. |
 
-**Totals: 47 met, 2 partial (A14, A35), 2 need a manual check (A22, A51), 0 gap.**
+**Totals: 51 met, 2 partial (A14, A35), 2 need a manual check (A22, A51), 0 gap.** A52–A55 were added on 2026-12-24.
 
 ## Test status
 
@@ -123,6 +123,10 @@ Snapshot taken 2026-10-12, around 22:45. Re-run everything before release.
 | A49 | User cancels Chrome's debugging infobar during a run | The run stops; no further actions are dispatched. | met | `controller-attention`: "cancelling Chrome's debugging bar stops the run, and nothing more is dispatched"; `driver`: "cancelling the infobar signals detached, stops sends, and ignores later events" | The tests inject the `canceled_by_user` detach. Pressing the real bar's Cancel is a manual check. |
 | A50 | Back, forward, reload, hover, and key presses on background A | They act on A only; B's focus, input, and scroll are unaffected. | met | J18 (hover, back, forward, reload), J1 (keys, scroll), P5 | |
 | A51 | A task runs with an OpenRouter or OpenCode Go model | Only the models spec §7.2.1 offers are offered or accepted; requests go only to that provider with its key; screenshots reach an image-capable model as images, on each Go API family; provider errors are named correctly. | needs manual check | J27, J29, J29b; `ai-sdk-engine` › "aiSdkEngine through other providers" (the real provider packages, one wire format per family); `gateway-fetch` (origin per provider), `vault` (keys per provider), `models` (the OpenRouter filter and `opencodeGoModels`), `controller-attention` › "model providers" | Everything runs against scripted providers. The live APIs have not been called: run `pnpm test:live` with a key ([providers.md](providers.md)). |
+| A52 | A task that reports progress uses 80% of a per-turn limit | The limits start over and the conversation is compacted; the task stays `running` with its approvals. Without progress, or after 10 continues, it ends at the limit. | met | J31 (request limit); `controller-attention`: "the task continues past its limits" |
+| A53 | The conversation is compacted during a task | The user's messages reach the model word for word; the next action works on the current page. | met | J31; `ai-sdk-engine`: the rebuilt history |
+| A54 | A step's context reaches 40% of the model's window, or 400,000 tokens | Compacted between two steps; the task completes. | met | J32; `controller-attention`: the context trigger. A live run per provider family that compacts twice is still to be done before release |
+| A55 | Stop during a summary; a summary that fails | Stop ends the task and nothing more is sent. A failed summary leaves the conversation as it was. | met | J33, J34; `ai-sdk-engine` |
 
 ## Phase 0 compatibility summary (spec §17)
 

@@ -23,8 +23,8 @@ import type { Worker } from '@playwright/test';
 
 /** One AI SDK stream part, e.g. text-start/text-delta/text-end, tool-call, finish. */
 export type Part = Record<string, unknown>;
-/** Stream parts, or an HTTP error status. */
-export type Reply = Part[] | number;
+/** Stream parts, or an HTTP error status, alone or with headers (e.g. a short `retry-after-ms`). */
+export type Reply = Part[] | number | { status: number; headers: Record<string, string> };
 export interface ModelRequest {
   /** Order of arrival, from 1. */
   seq: number;
@@ -267,8 +267,9 @@ function installInWorker([catalog, openRouterCatalog, goCatalog]: [unknown[], un
     st.waiters.delete(id);
     const entry = st.log.find((e) => e.id === id);
     if (entry) entry.answered = true;
-    if (typeof reply === 'number') {
-      w.resolve(Response.json({ error: { message: 'stubbed provider error', type: 'stub', code: reply } }, { status: reply }));
+    if (!Array.isArray(reply)) {
+      const { status, headers } = typeof reply === 'number' ? { status: reply, headers: undefined } : (reply as { status: number; headers: Record<string, string> });
+      w.resolve(Response.json({ error: { message: 'stubbed provider error', type: 'stub', code: status } }, { status, headers }));
     } else {
       const parts = reply as { type: string }[];
       const sse = w.wire === 'openai' ? toChunks(parts) : w.wire === 'anthropic' ? toAnthropic(parts) : parts.map((p) => `data: ${JSON.stringify(p)}\n\n`).join('');

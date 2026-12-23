@@ -32,7 +32,7 @@ on, and any background tab the agent opens itself for that task (at most 5).
 | Text extracted from that tab, and script sources and results | During a task | Extraction and scraping results. Previews sent to the model are capped at 8 KiB per batch. |
 | Names, descriptions, schemas, and results of tools the page offers through WebMCP | Only when the page offers them and the agent calls one | To call a page-provided tool. Page-provided text is treated as untrusted. |
 | Your API key | When you save it | To authenticate your own requests to your own provider. |
-| Sessions, activity log, action journal, datasets, and a conversation checkpoint | As you use it | So the sidebar can show history, resume a session, export data you scraped, and recover after an interruption. |
+| Sessions, activity log, action journal, datasets, and a conversation checkpoint | As you use it | So the sidebar can show history, resume a session, export data you scraped, and recover after an interruption. The saved conversation leaves out what you typed when the agent asked you a question and, after such a question, the inputs of every tool call. |
 | Your preferences (chosen provider and model, theme, notifications, onboarding) | As you change them | To remember your settings. |
 | Redacted diagnostics | Only when you click **Export diagnostics** | A local JSON file for bug reports. It contains no key, no field values, and no page text. |
 
