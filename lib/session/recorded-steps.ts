@@ -15,7 +15,8 @@ export interface Place {
 }
 
 const KEYS = ['Enter', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'] as const;
-const UNRECORDED = ['drag', 'right click', 'middle click', 'file upload', 'shortcut'] as const;
+const UNRECORDED = ['drag', 'right click', 'middle click', 'file upload', 'shortcut', 'new tab'] as const;
+const MODIFIERS = /^(Ctrl|Cmd|Shift)(\+(Ctrl|Cmd|Shift))*$/;
 /** The role words of page snapshots, so the agent finds the same thing. */
 const ROLES = new Set(
   'button link checkbox radio combobox textbox searchbox tab menuitem menuitemcheckbox menuitemradio option switch treeitem slider spinbutton gridcell'.split(' '),
@@ -26,12 +27,14 @@ export type RecordedEvent = { place?: Place } & (
   | { kind: 'click'; role: string; name: string; field?: string }
   /** A double click on something that is not a control. */
   | { kind: 'double'; name: string }
-  /** The field's whole value after an edit. A secret one has none. */
-  | { kind: 'typed'; field: string; name: string; value: string; secret?: boolean }
+  /** The field's value after an edit; `cut` when the page script sent only its start. A secret one has none. */
+  | { kind: 'typed'; field: string; name: string; value: string; secret?: boolean; cut?: boolean }
   /** A select or a radio button; `name` is the select's or the radio group's. */
-  | { kind: 'choose'; field: string; name: string; value: string; secret?: boolean; radio?: boolean }
+  | { kind: 'choose'; field: string; name: string; value: string; secret?: boolean; radio?: boolean; cut?: boolean }
   | { kind: 'check'; name: string; checked: boolean }
   | { kind: 'key'; key: (typeof KEYS)[number] }
+  /** A click with Ctrl, Cmd or Shift held; `link` when it opens one elsewhere. */
+  | { kind: 'modified'; keys: string; name: string; link?: boolean }
   | { kind: 'unrecorded'; what: (typeof UNRECORDED)[number]; name?: string }
 );
 
@@ -59,17 +62,23 @@ export function parseRecorded(payload: string): RecordedEvent | null {
       return str('name') ? { kind: 'double', name: m.name, ...place } : null;
     case 'typed':
       if (!str('field', 'name', 'value')) return null;
-      return { kind: 'typed', field: m.field, name: m.name, value: m.secret === true ? '' : m.value, ...(m.secret === true && { secret: true }), ...place };
+      return {
+        kind: 'typed', field: m.field, name: m.name, value: m.secret === true ? '' : m.value,
+        ...(m.secret === true && { secret: true }), ...(m.cut === true && { cut: true }), ...place,
+      };
     case 'choose':
       if (!str('field', 'name', 'value')) return null;
       return {
         kind: 'choose', field: m.field, name: m.name, value: m.secret === true ? '' : m.value,
-        ...(m.secret === true && { secret: true }), ...(m.radio === true && { radio: true }), ...place,
+        ...(m.secret === true && { secret: true }), ...(m.radio === true && { radio: true }), ...(m.cut === true && { cut: true }), ...place,
       };
     case 'check':
       return str('name') && typeof m.checked === 'boolean' ? { kind: 'check', name: m.name, checked: m.checked, ...place } : null;
     case 'key':
       return KEYS.includes(m.key) ? { kind: 'key', key: m.key, ...place } : null;
+    case 'modified':
+      if (!str('keys', 'name') || !MODIFIERS.test(m.keys)) return null;
+      return { kind: 'modified', keys: m.keys, name: m.name, ...(m.link === true && { link: true }), ...place };
     case 'unrecorded':
       return UNRECORDED.includes(m.what) ? { kind: 'unrecorded', what: m.what, ...(typeof m.name === 'string' && { name: m.name }), ...place } : null;
     default:
@@ -77,13 +86,25 @@ export function parseRecorded(payload: string): RecordedEvent | null {
   }
 }
 
+/**
+ * Every mark that can quote or set a text apart. None reaches the recorded text from a page, and a tidied text may quote
+ * only with the straight and curly double and single quotes, which are checked.
+ */
+const QUOTES = '"“”„‟«»‹›＂「」『』《》〈〉﹁﹂﹃﹄〝〞〟″`‚‛＇';
+const ALL_QUOTES = new RegExp(`[${QUOTES}]`, 'g');
+/** The marks of QUOTES a tidied text may not use at all. */
+const UNCHECKED_QUOTES = new RegExp(`[${QUOTES.replace(/["“”]/g, '')}]`);
+
 const INVISIBLE = new RegExp(`${HIDDEN.source}|\\p{Cc}`, 'gu');
 
 /** One line, nothing invisible, no double quote that would end the quoting around it, bounded. */
 function clean(s: string, max: number = LIMITS.recordedNameMax): string {
-  const t = defang(s.replace(/\s+/g, ' ').replace(INVISIBLE, '').replace(/ {2,}/g, ' ').replace(/["“”„‟«»＂]/g, "'").trim());
+  const t = defang(s.replace(/\s+/g, ' ').replace(INVISIBLE, '').replace(/ {2,}/g, ' ').replace(ALL_QUOTES, "'").trim());
   return t.length > max ? `${t.slice(0, max - 1)}…` : t;
 }
+
+/** Whether clean() would cut this value. */
+const longer = (value: string) => clean(value, Infinity).length > LIMITS.recordedValueMax;
 
 /** An address as snapshot links show it, and whether part of it was removed. Null for one that is not shown at all. */
 function address(raw: string): { text: string; removed: boolean } | null {
@@ -110,6 +131,8 @@ function placeText(p: Place | undefined): string {
 interface Step {
   action: string;
   place: string;
+  /** Said after the place: something is missing from the action. */
+  note?: string;
   opens?: string;
   /** What a later event may merge with. */
   clicked?: string;
@@ -119,6 +142,9 @@ interface Step {
   goto?: boolean;
 }
 
+const NEW_TAB = '(Not recorded: what happens in the new tab)';
+const NEW_TAB_LINK = '(Not recorded: open in a new tab)';
+const REST = ' (the rest was left out: ask me)';
 const CUT = '(Later steps were left out: the recording is too long.)';
 
 export class RecordedSteps {
@@ -158,18 +184,20 @@ export class RecordedSteps {
         const action = e.secret
           ? `Type a hidden value in ${named(e.name)} (ask me)`
           : `Type "${clean(e.value, LIMITS.recordedValueMax)}" in ${named(e.name)}`;
+        const note = !e.secret && (e.cut || longer(e.value)) ? REST : undefined;
         const previous = last();
-        if (previous?.field === e.field) return void Object.assign(previous, { action, place });
-        return push(action, { field: e.field });
+        if (previous?.field === e.field) return void Object.assign(previous, { action, place, note });
+        return push(action, { field: e.field, note });
       }
       case 'choose': {
         const value = clean(e.value, LIMITS.recordedValueMax);
         const name = clean(e.name);
         const what = e.secret ? 'a hidden value' : value ? `"${value}"` : 'an option with no name';
         const action = `Choose ${what}${name || !e.radio ? ` in ${named(e.name)}` : ''}${e.secret ? ' (ask me)' : ''}`;
+        const note = !e.secret && (e.cut || longer(e.value)) ? REST : undefined;
         const previous = last();
-        if (previous?.field === e.field) return void Object.assign(previous, { action, place });
-        return push(action, { field: e.field });
+        if (previous?.field === e.field) return void Object.assign(previous, { action, place, note });
+        return push(action, { field: e.field, note });
       }
       case 'check':
         return push(`${e.checked ? 'Check' : 'Uncheck'} ${named(e.name)}`);
@@ -182,8 +210,17 @@ export class RecordedSteps {
         }
         return push(`Press ${e.key}`, { key: e.key, times: 1 });
       }
-      case 'unrecorded':
-        return push(`(Not recorded: ${clean((e.what === 'shortcut' && e.name) || e.what)})`);
+      case 'modified': {
+        if (e.link) return push(NEW_TAB_LINK);
+        const name = clean(e.name);
+        return push(`(Not recorded: ${e.keys}+click on ${name ? `"${name}"` : 'something with no name'})`);
+      }
+      case 'unrecorded': {
+        if (e.what !== 'new tab') return push(`(Not recorded: ${clean((e.what === 'shortcut' && e.name) || e.what)})`);
+        // A modified click on a link has said it already, and one new tab is named once.
+        if (last()?.action !== NEW_TAB && last()?.action !== NEW_TAB_LINK) push(NEW_TAB);
+        return;
+      }
     }
   }
 
@@ -200,7 +237,7 @@ export class RecordedSteps {
   }
 
   text(): string {
-    const lines = this.steps.map((s, i) => `${i + 1}. ${s.action}${s.place}${s.opens ? ` → opens ${s.opens}` : ''}`);
+    const lines = this.steps.map((s, i) => `${i + 1}. ${s.action}${s.place}${s.note ?? ''}${s.opens ? ` → opens ${s.opens}` : ''}`);
     const all = [this.header, ...lines].join('\n');
     if (all.length <= LIMITS.recordedStepsMax) return all;
     let out = this.header;
@@ -214,7 +251,26 @@ export class RecordedSteps {
 
 const STEP = /^\s*\d+\. \S/;
 const ALLOWED = [/^\s*$/, STEP, /^Goal: /, /^For each .*:\s*$/, /^(Changes each time|Might change): /];
-const ADDRESS = /(?:\b[a-z][a-z0-9+.-]*:\/\/|\bwww\.|\b(?:mailto|javascript|data):(?=\S)|\b(?:[a-z0-9-]+\.)+[a-z]{2,}\b)[^\s"'“”‘’<>()]*/gi;
+/** Each heading is for the whole routine, so there is at most one of it. */
+const ONCE = [/\bGoal:/g, /^For each /gm, /\bChanges each time:/g, /\bMight change:/g];
+// What a browser or a model could follow: a scheme, `www.`, `//host`, localhost, an IPv4 or bracketed IPv6 host,
+// `host:port`, and a domain name in any script. Reading too much as an address only keeps the recorded steps.
+const ADDRESS = new RegExp(
+  '(?:' +
+    [
+      '\\b[a-z][a-z0-9+.-]*:\\/\\/',
+      '\\/\\/(?=\\[|[\\p{L}\\p{N}])',
+      '\\bwww\\.',
+      '\\b(?:mailto|javascript|data):(?=\\S)',
+      '\\[[0-9a-f.]*:[0-9a-f:.]*\\]',
+      '\\blocalhost\\b',
+      '(?:\\d{1,3}\\.){3}\\d{1,3}',
+      '[\\p{L}\\p{N}-]+:\\d{2,5}',
+      '(?:[\\p{L}\\p{M}\\p{N}-]+\\.)+\\p{L}[\\p{L}\\p{M}]+',
+    ].join('|') +
+    ')[^\\s"\'“”‘’<>()]*',
+  'giu',
+);
 
 /** The text outside quotes, and what was inside them. Single quotes count only where they are not apostrophes. */
 function quoted(text: string): { rest: string; inside: string[] } {
@@ -224,7 +280,9 @@ function quoted(text: string): { rest: string; inside: string[] } {
   return { rest, inside };
 }
 
-const addresses = (text: string) => (text.match(ADDRESS) ?? []).map((a) => a.replace(/[.,;:!?\]]+$/, ''));
+// Ideographic and full-width full stops work as dots in a host name.
+const addresses = (text: string) =>
+  (text.replace(/[。．｡]/g, '.').match(ADDRESS) ?? []).map((a) => a.replace(/[.,;:!?]+$/, ''));
 const markers = (text: string) => text.match(/ask me\)/g)?.length ?? 0;
 
 /** True when a tidied text may replace the recorded one (section 2, "The result is checked in code"). */
@@ -233,6 +291,7 @@ export function isFaithful(recorded: string, tidied: string): boolean {
   const text = tidied.replace(/\r\n/g, '\n');
   // Line breaks and tabs are the only control characters a tidied text needs.
   if (new RegExp(INVISIBLE.source, 'u').test(text.replace(/[\n\t]/g, ''))) return false;
+  if (UNCHECKED_QUOTES.test(text)) return false;
   const lines = text.split('\n');
   if (!lines.every((l) => ALLOWED.some((r) => r.test(l)))) return false;
   const steps = lines.filter((l) => STEP.test(l)).length;
@@ -243,8 +302,15 @@ export function isFaithful(recorded: string, tidied: string): boolean {
   const said = quoted(text);
   if (/["“”]/.test(said.rest) || !said.inside.every((s) => known.has(s))) return false;
 
+  if (ONCE.some((r) => (said.rest.match(r)?.length ?? 0) > 1)) return false;
+
+  // Only what the recording says outside quotes: an address that was typed or shown is a value, not a place to go.
   const was = recorded.replace(/"[^"\n]*"/g, ' ');
-  const seen = new Set(addresses(recorded));
-  for (const a of [...seen]) if (URL.canParse(a)) seen.add(new URL(a).host);
+  const seen = new Set(addresses(was));
+  for (const a of [...seen]) {
+    if (!URL.canParse(a)) continue;
+    const u = new URL(a);
+    seen.add(u.host).add(u.hostname);
+  }
   return addresses(said.rest).every((a) => seen.has(a)) && markers(said.rest) >= markers(was);
 }

@@ -291,3 +291,167 @@ test('a page restored from the back/forward cache after the recording ended remo
   await expect(page).toHaveTitle('restored');
   await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(false);
 });
+
+// Task review, fix round 1.
+
+test('every wording of a secret label hides the value, wherever the label is read from', async ({ page }) => {
+  await page.goto(fixtureUrl('recorder.html'));
+  const wordings = [
+    'API key', 'api-key', 'Private key', 'Access key', 'Secret key', 'Encryption key', 'Licence key', 'LicenseKey', 'Passphrase', 'Pass phrase',
+    'Recovery code', 'Seed phrase', 'Backup codes', 'Secret words', 'Recovery key', 'One-time code', 'One time link', 'Authentication code',
+    'Authenticator code', 'Social security number', 'PIN',
+  ];
+  const sources = ['label', 'aria-label', 'aria-labelledby', 'placeholder', 'title', 'legend', 'cell'];
+  await page.evaluate(([wordings, sources]) => {
+    let n = 0;
+    for (const source of sources!) {
+      for (const words of wordings!) {
+        const id = `w${n++}`;
+        const box = document.createElement('div');
+        box.innerHTML =
+          source === 'label' ? `<label>${words} <input id="${id}"></label>`
+          : source === 'aria-labelledby' ? `<span id="${id}-l">${words}</span><input id="${id}" aria-labelledby="${id}-l">`
+          : source === 'legend' ? `<fieldset><legend>${words}</legend><input id="${id}" aria-label="Value"></fieldset>`
+          : source === 'cell' ? `<table><tr><td>${words}</td><td><input id="${id}"></td></tr></table>`
+          : `<input id="${id}" ${source}="${words}">`;
+        document.getElementById('worded')!.append(box);
+      }
+    }
+  }, [wordings, sources]);
+  const r = await record(page);
+  const total = wordings.length * sources.length;
+  for (let i = 0; i < total; i++) await page.fill(`#w${i}`, `zq${i}x`);
+  await expect.poll(() => r.messages.length).toBe(total);
+  expect(r.messages.filter((m) => /zq\d+x/.test(m))).toEqual([]);
+});
+
+test('an account number, often an ordinary customer id, is not treated as secret', async ({ page }) => {
+  const r = await open(page);
+  await page.evaluate(() => document.getElementById('company')!.setAttribute('aria-label', 'Account number'));
+  await page.fill('#company', 'C-1009');
+  expect(await r.settled()).toEqual(['Type "C-1009" in "Account number"']);
+});
+
+test('what was typed never becomes the name of another control, or of its own field', async ({ page }) => {
+  const r = await open(page);
+  for (const id of ['#ed', '#area', '#ed2', '#self', '#self2']) await page.locator(id).pressSequentially('typedprivate');
+  const before = r.messages.length;
+  for (const id of ['#by-ed', '#by-area', '#by-wrap', '#by-gone', '#by-tip']) await page.click(id);
+  await expect.poll(() => r.messages.length).toBe(before + 5);
+  const names = r.messages.map((m) => JSON.parse(m).name);
+  expect(names.filter((n) => /typed/.test(n))).toEqual([]);
+  // A hidden element that only holds a caption still names its control.
+  expect(names.at(-1)).toBe('Delete draft');
+});
+
+test('a field with no name takes the short text just before it, for the secret rule too', async ({ page }) => {
+  const r = await open(page);
+  await page.fill('#cell-pin', '4821');
+  await page.fill('#cell-nick', 'bo');
+  await page.fill('#hinted', 'abcd');
+  await page.fill('#box1', '1');
+  await page.fill('#box2', '2');
+  await page.fill('#after-field', 'x');
+  expect(await r.settled()).toEqual([
+    'Type a hidden value in "PIN" (ask me)',
+    'Type "bo" in "Nickname"',
+    'Type a hidden value in "4 letters" (ask me)', // the cell before it says PIN, its placeholder does not
+    'Type a hidden value in "Verification code" (ask me)',
+    'Type a hidden value in "Verification code" (ask me)',
+    'Type "x" in a field with no name',
+  ].map((s, i) => (i < 3 ? expect.stringContaining(s) : s)));
+});
+
+test('what a script does after a click is the result of it, not more steps', async ({ page }) => {
+  const r = await open(page);
+  await page.click('#all');
+  await expect(page.locator('.one').first()).toBeChecked();
+  await page.click('#insert');
+  await expect(page.locator('#company')).toHaveValue('Dear customer');
+  expect(await r.settled()).toEqual(['Check "Select all"', 'Click button "Insert template"']);
+});
+
+test('date and number fields, sliders, selects, corrections, paste and autofill still give their step', async ({ page }) => {
+  const r = await open(page);
+  await page.locator('#due').focus();
+  await page.keyboard.type('05052026'); // reads the same day first or month first
+  await page.locator('#count').click();
+  await page.keyboard.press('ArrowUp');
+  await page.locator('#volume').click({ position: { x: 3, y: 5 } });
+  await page.locator('#status').focus();
+  await page.keyboard.type('Q');
+  // A paste and a spelling correction from the context menu reach the page as beforeinput, with no key on the field.
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.evaluate(() => navigator.clipboard.writeText('pasted'));
+  await page.locator('#company').focus();
+  await r.cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', commands: ['paste'] });
+  await r.cdp.send('Input.insertText', { text: ' text' });
+  // Autofill sets the value with an input event alone; the field then matches :autofill.
+  await page.click('h1');
+  await r.cdp.send('DOM.enable');
+  await r.cdp.send('CSS.enable');
+  const { root } = await r.cdp.send('DOM.getDocument');
+  const { nodeId } = await r.cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector: '#auto' });
+  await r.cdp.send('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: ['autofill'] });
+  await page.evaluate(() => {
+    (document.getElementById('auto') as HTMLInputElement).focus();
+    document.execCommand('insertText', false, 'filled');
+  });
+  const steps = await r.settled();
+  expect(steps).toEqual(expect.arrayContaining([
+    'Type "2026-05-05" in "Due"',
+    'Type "1" in "Count"',
+    expect.stringMatching(/^Type "\d+" in "Volume"$/),
+    'Choose "Qualified" in "Status"',
+    'Type "pasted text" in "Company"',
+    'Type "filled" in "Autofilled"',
+  ]));
+  expect(steps.filter((s) => s.startsWith('Click slider'))).toEqual([]);
+});
+
+test('Enter that sends from a multi-line box is a step, so a second message is one of its own', async ({ page }) => {
+  const r = await open(page);
+  for (const [box, words] of [['#send', 'one'], ['#send', 'two'], ['#compose', 'three']] as const) {
+    await page.locator(box).pressSequentially(words);
+    await page.keyboard.press('Enter');
+  }
+  await page.locator('#vanish').pressSequentially('four');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(300);
+  expect(await r.settled()).toEqual([
+    'Type "one" in "Chat"', 'Press Enter', 'Type "two" in "Chat"', 'Press Enter',
+    'Type "three" in "Reply"', 'Press Enter', 'Type "four" in "Comment"', 'Press Enter',
+  ]);
+});
+
+test('Enter that makes a new line is typing; a box emptied later than the wait of 100 ms gives no step', async ({ page }) => {
+  const r = await open(page);
+  await page.locator('#lines').pressSequentially('a');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(300);
+  await page.keyboard.type('b');
+  await page.locator('#send').focus();
+  await page.keyboard.press('Shift+Enter'); // a new line in a box that sends on Enter
+  await page.keyboard.press('Enter'); // nothing but a new line in it
+  await page.locator('#slow').pressSequentially('late');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(900);
+  expect((await r.settled()).filter((s) => s === 'Press Enter')).toEqual([]);
+});
+
+test('modifier clicks say which key; mouse back and forward are no step', async ({ page }) => {
+  const r = await open(page);
+  await page.click('text=Details', { modifiers: ['Control'] });
+  await page.click('text=Details', { modifiers: ['Shift'] });
+  await page.click('text=Globex', { modifiers: ['Meta'] });
+  await page.locator('tr', { hasText: 'Initech' }).getByRole('button').click({ modifiers: ['Shift'] });
+  for (const button of ['back', 'forward'] as const) {
+    for (const type of ['mousePressed', 'mouseReleased'] as const) await r.cdp.send('Input.dispatchMouseEvent', { type, x: 300, y: 20, button, clickCount: 1 });
+  }
+  expect(await r.settled()).toEqual([
+    '(Not recorded: open in a new tab)',
+    '(Not recorded: open in a new tab)',
+    '(Not recorded: Cmd+click on "Globex") (row 1, "Globex", table "Contacts")',
+    '(Not recorded: Shift+click on "Edit") (row 2, "Initech", table "Contacts")',
+  ]);
+});

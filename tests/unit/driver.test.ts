@@ -519,3 +519,76 @@ describe('startRecorder', () => {
     expect(ended).toBe(0);
   });
 });
+
+describe('startRecorder, fix round 1', () => {
+  let events: RecordedEvent[];
+  let loads: [string, boolean][];
+  beforeEach(() => {
+    events = [];
+    loads = [];
+  });
+  afterEach(() => void vi.useRealTimers());
+  const start = () => startRecorder(TAB, { event: (e) => events.push(e), navigated: (url, byUser) => loads.push([url, byUser]), ended: () => {} });
+  const context = (id: number, sessionId?: string) =>
+    dbg.emit({ tabId: TAB, sessionId }, 'Runtime.executionContextCreated', { context: { id, name: 'sidehands-recorder' } });
+  const enter = () => dbg.emit({ tabId: TAB }, 'Runtime.bindingCalled', { name: '__sidehandsRecord', executionContextId: 7, payload: '{"kind":"key","key":"Enter"}' });
+  const stops = () => dbg.sent.filter((s) => s.method === 'Runtime.evaluate' && s.params.expression.includes('stop()')).map((s) => [s.target.sessionId, s.params.contextId]);
+  /** `method` (of one session, or any) is never answered. */
+  const hang = (method: string, sessionId?: string) => {
+    const base = dbg.api.sendCommand.getMockImplementation()!;
+    dbg.api.sendCommand.mockImplementation((target: any, m: string, params?: any): Promise<any> => {
+      const result = base(target, m, params);
+      return m === method && (!sessionId || target.sessionId === sessionId) ? new Promise(() => {}) : result;
+    });
+  };
+
+  test('a load within 2 seconds of a step is its result, also when it looks like the user navigating', async () => {
+    let now = 1_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const r = await start();
+    enter();
+    now += 1_900; // the page's own "Back" button: history traversal, nothing requested
+    dbg.emit({ tabId: TAB }, 'Page.navigatedWithinDocument', { frameId: 'MAIN', url: 'https://a.test/back', navigationType: 'other' });
+    now += 200;
+    dbg.emit({ tabId: TAB }, 'Page.frameNavigated', main('https://a.test/typed'));
+    expect(loads).toEqual([['https://a.test/back', false], ['https://a.test/typed', true]]);
+    clock.mockRestore();
+    await r.stop();
+  });
+
+  test('a new tab the page opens is a step', async () => {
+    const r = await start();
+    dbg.emit({ tabId: TAB }, 'Page.windowOpen', { url: 'https://a.test/popup', userGesture: true });
+    expect(events).toEqual([{ kind: 'unrecorded', what: 'new tab' }]);
+    await r.stop();
+  });
+
+  test('stop() reaches the known listeners although a frame never finishes arming, and those that show up meanwhile', async () => {
+    hang('Runtime.addBinding', 'S1');
+    const r = await start();
+    context(7);
+    oopif('S1');
+    vi.useFakeTimers();
+    const stopping = r.stop();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(stops()).toEqual([[undefined, 7]]);
+    context(8);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(stops()).toEqual([[undefined, 7], [undefined, 8]]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await stopping;
+    expect(dbg.api.detach).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(['Page.enable', 'Runtime.addBinding'])('fails after 5 seconds, detached, when the page never answers %s', async (method) => {
+    hang(method);
+    vi.useFakeTimers();
+    let failed: Error | undefined;
+    start().catch((e) => (failed = e));
+    await vi.advanceTimersByTimeAsync(4_900);
+    expect(failed).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(failed?.message).toMatch(/dialog.*try again/);
+    expect(dbg.api.detach).toHaveBeenCalledWith({ tabId: TAB });
+  });
+});

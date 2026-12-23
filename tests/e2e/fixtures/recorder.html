@@ -73,6 +73,41 @@
   <div id="host"></div>
 </div>
 
+<!-- Secret wordings, in every place a label is read from. Built by the test. -->
+<div id="worded"></div>
+
+<!-- Names that would come from what was typed. -->
+<div id="ed" contenteditable="true" aria-label="Note"></div><button id="by-ed" aria-labelledby="ed">x</button>
+<textarea id="area" aria-label="Area"></textarea><button id="by-area" aria-labelledby="area">y</button>
+<div id="wrap"><div id="ed2" contenteditable="true" aria-label="Inner"></div></div><button id="by-wrap" aria-labelledby="wrap">z</button>
+<div id="gone" style="display:none"><div contenteditable="true">hidden typed</div></div><button id="by-gone" aria-labelledby="gone">g</button>
+<span id="tip" style="display:none">Delete draft</span><button id="by-tip" aria-labelledby="tip">t</button>
+<div id="self" contenteditable="true" aria-labelledby="self"></div>
+<textarea id="self2" aria-labelledby="self2"></textarea>
+
+<!-- Fields with no label of their own. -->
+<table id="bare">
+  <tr><td>PIN</td><td><input id="cell-pin"></td></tr>
+  <tr><td>Nickname</td><td><input id="cell-nick"></td></tr>
+  <tr><td>PIN</td><td><input id="hinted" placeholder="4 letters"></td></tr>
+</table>
+<div><span>Verification code</span> <input id="box1"><input id="box2"></div>
+<div><label>Town <input></label><input id="after-field"></div>
+
+<!-- A script acting after the user does. -->
+<p><label><input type="checkbox" id="all"> Select all</label>
+  <label><input type="checkbox" class="one"> First</label> <label><input type="checkbox" class="one"> Second</label></p>
+<button id="insert">Insert template</button>
+<p><label>Due <input type="date" id="due"></label> <label>Count <input type="number" id="count"></label>
+  <label>Volume <input type="range" id="volume"></label> <label>Autofilled <input id="auto"></label></p>
+
+<!-- Boxes that send on Enter. -->
+<textarea id="send" aria-label="Chat"></textarea>
+<div id="compose" contenteditable="true" aria-label="Reply"></div>
+<textarea id="lines" aria-label="Lines"></textarea>
+<textarea id="slow" aria-label="Slow send"></textarea>
+<textarea id="vanish" aria-label="Comment"></textarea>
+
 <iframe title="Other site"></iframe>
 
 <script>
@@ -114,6 +149,26 @@
   });
   $('host').attachShadow({ mode: 'open' }).innerHTML =
     '<label>Vault key <input id="deep" type="password"></label><button type="button" onclick="this.previousElementSibling.querySelector(\'input\').type=\'text\'">Reveal</button>';
+  $('all').addEventListener('click', () => document.querySelectorAll('.one').forEach((box) => box.click()));
+  $('insert').addEventListener('click', () => {
+    $('company').focus();
+    document.execCommand('insertText', false, 'Dear customer');
+    $('status').focus();
+  });
+  const onEnter = (id, act) => $(id).addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      act(e.target);
+    }
+  });
+  onEnter('send', (t) => (t.value = ''));
+  onEnter('compose', (t) => {
+    // As rich editors do: through an editing command, which reports itself as input.
+    document.execCommand('selectAll');
+    document.execCommand('delete');
+  });
+  onEnter('slow', (t) => setTimeout(() => (t.value = ''), 600));
+  onEnter('vanish', (t) => setTimeout(() => t.remove(), 30));
   const other = location.hostname === 'localhost' ? '127.0.0.1' : 'localhost';
   document.querySelector('iframe').src = `${location.protocol}//${other}:${location.port}/frame-child.html`;
 </script>

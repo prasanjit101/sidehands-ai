@@ -9,6 +9,8 @@ export const RECORDER_BINDING = '__sidehandsRecord';
 export const RECORDER_WORLD = 'sidehands-recorder';
 /** A listener that sends and hears nothing back for this long removes itself (section 4). */
 const ACK_TIMEOUT_MS = 10_000;
+/** How long after Enter a multi-line box may take to empty for the Enter to count as sending it. */
+const SENT_WAIT_MS = 100;
 export const RECORDER_ACK = 'globalThis.__shRecorder && globalThis.__shRecorder.ack()';
 export const RECORDER_STOP = 'globalThis.__shRecorder && globalThis.__shRecorder.stop()';
 
@@ -17,7 +19,7 @@ const SOURCE = String.raw`(function () {
   'use strict';
   if (globalThis.__shRecorder) globalThis.__shRecorder.stop();
   var prop = ${PROP}, pageIsSecret = ${PAGE_IS_SECRET};
-  var secretName = new RegExp(${JSON.stringify(SECRET_NAME.source)}, 'i'), secretLabel = /\b(pin|security code|verification code)\b/i;
+  var secretName = new RegExp(${JSON.stringify(SECRET_NAME.source)}, 'i'), secretLabel = /\b(pin|security code|verification code)\b|(api|private|access|secret|encryption|licen[cs]e)[\s_-]*key|pass[\s_-]*phrase|(recovery|seed|backup|secret)[\s_-]*(phrase|code|key|word)|one[\s_-]*time|authenticat(ion|or)[\s_-]*code|social[\s_-]*security/i;
   var roles = /^(button|link|checkbox|radio|combobox|textbox|searchbox|tab|menuitem|menuitemcheckbox|menuitemradio|option|switch|treeitem|slider|spinbutton|gridcell)$/;
   var pressable = /^(button|checkbox|radio|tab|menuitem|menuitemcheckbox|menuitemradio|option|switch|treeitem)$/;
 
@@ -26,6 +28,7 @@ const SOURCE = String.raw`(function () {
   var tag = function (e) { return String(prop(e, 'nodeName')).toUpperCase(); };
   var list = function (x) { return Array.prototype.slice.call(x || []); };
   var editable = function (e) { return prop(e, 'isContentEditable') === true; };
+  var areas = '[contenteditable]:not([contenteditable="false"])', holds = 'input, textarea, select, ' + areas;
   var parent = function (e) {
     var p = prop(e, 'parentNode');
     return p && prop(p, 'nodeType') === 11 ? prop(p, 'host') : p && prop(p, 'nodeType') === 1 ? p : null;
@@ -47,7 +50,7 @@ const SOURCE = String.raw`(function () {
         if (shown) { var t = String(prop(n, 'nodeValue')); out.push(t); length += t.length; }
         return;
       }
-      if (kind !== 1 || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|INPUT|TEXTAREA|SELECT)$/.test(tag(n)) || editable(n)) return;
+      if (kind !== 1 || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|INPUT|TEXTAREA|SELECT)$/.test(tag(n)) || editable(n) || call(n, 'matches', areas)) return;
       var style = getComputedStyle(n);
       if (style.display === 'none') return;
       var visible = style.visibility === 'visible', block = style.display !== 'inline' && style.display !== 'contents';
@@ -65,16 +68,38 @@ const SOURCE = String.raw`(function () {
   var cut = function (s) { return String(s || '').slice(0, 300); };
 
   // --- Names ---------------------------------------------------------------------------------------------------------
+  // A hidden element still names what points at it. Its textContent would hold what was typed in a textarea or an
+  // editable area, so it is read only where there is none, inside or around.
+  var hiddenCaption = function (e) {
+    var style = getComputedStyle(e);
+    if (style.display !== 'none' && style.visibility === 'visible') return '';
+    if (call(e, 'closest', areas) || call(e, 'matches', holds) || call(e, 'querySelector', holds)) return '';
+    return tidy(prop(e, 'textContent'));
+  };
   var labelledBy = function (e) {
     var ids = tidy(attr(e, 'aria-labelledby'));
     if (!ids) return '';
     var root = call(e, 'getRootNode');
     return tidy(ids.split(' ').map(function (id) {
       var t = call(root, 'getElementById', id);
-      return t ? text(t) || tidy(prop(t, 'textContent')) : '';
+      return t ? text(t) || hiddenCaption(t) : '';
     }).join(' '));
   };
   var labels = function (e) { return tidy(list(prop(e, 'labels')).map(text).join(' ')); };
+  // The short text just before a field nothing else names: the cell to its left, or the words in front of it.
+  var beside = function (e) {
+    if (!/^(INPUT|TEXTAREA|SELECT)$/.test(tag(e))) return '';
+    for (var n = e, up = 0; n && up < 3 && !/^(TR|FORM|BODY)$/.test(tag(n)); n = parent(n), up++) {
+      for (var s = prop(n, 'previousSibling'); s; s = prop(s, 'previousSibling')) {
+        var kind = prop(s, 'nodeType');
+        if (kind === 1 && call(s, 'matches', holds + ', button')) continue; // the box before it, in a row of boxes
+        if (kind === 1 && call(s, 'querySelector', holds)) return ''; // those words belong to another field
+        var t = kind === 3 ? tidy(prop(s, 'nodeValue')) : kind === 1 ? text(s) : '';
+        if (t) return t.length <= 80 ? t : '';
+      }
+    }
+    return '';
+  };
   var nameOf = function (e) {
     var n = labelledBy(e) || tidy(attr(e, 'aria-label')) || labels(e);
     if (n) return n;
@@ -84,7 +109,7 @@ const SOURCE = String.raw`(function () {
     if (!isField(e) && tag(e) !== 'SELECT') n = text(e);
     if (n) return n;
     var drawn = !isField(e) && call(e, 'querySelector', 'title');
-    return tidy(attr(e, 'placeholder') || attr(e, 'title') || attr(e, 'alt') || (drawn && prop(drawn, 'textContent')));
+    return tidy(attr(e, 'placeholder') || attr(e, 'title') || attr(e, 'alt') || (drawn && prop(drawn, 'textContent'))) || beside(e);
   };
   var groupName = function (e) {
     for (var p = parent(e); p; p = parent(p)) {
@@ -127,7 +152,10 @@ const SOURCE = String.raw`(function () {
     if (pageIsSecret(e) || wasPassword.has(e) || passwordNames.has(key(e))) return true;
     var masked = getComputedStyle(e).webkitTextSecurity;
     if (masked && masked !== 'none') return true;
-    return [labelledBy(e), attr(e, 'aria-label'), labels(e), attr(e, 'placeholder'), attr(e, 'title'), groupName(e)].some(function (s) {
+    var named = [labelledBy(e), attr(e, 'aria-label'), labels(e)];
+    // Without a label, the words in front of the field are one, whatever its placeholder says.
+    var before = named.some(Boolean) ? '' : beside(e);
+    return named.concat(attr(e, 'placeholder'), attr(e, 'title'), attr(e, 'alt'), groupName(e), before).some(function (s) {
       return !!s && (secretName.test(s) || secretLabel.test(s));
     });
   };
@@ -216,8 +244,19 @@ const SOURCE = String.raw`(function () {
 
   // --- Sending, and the end ------------------------------------------------------------------------------------------
   var done = false, timer = 0, press = null, listening = [];
+  // The pointer or key target of the user's last action, and the field they are editing: what a change may be theirs.
+  var acted = [], typing = null, sending = null;
+  var contentOf = function (e) { return String(prop(e, editable(e) ? 'innerText' : 'value') || '').trim(); };
+  // Enter in a multi-line box with text: it sent the text if the box is then empty or gone.
+  var settle = function (leaving) {
+    var waiting = sending;
+    if (!waiting || !(leaving || !prop(waiting.field, 'isConnected') || !contentOf(waiting.field))) return;
+    sending = null;
+    send(waiting.message);
+  };
   var stop = function () {
     done = true;
+    sending = null;
     clearTimeout(timer);
     observer.disconnect();
     listening.forEach(function (l) { removeEventListener(l[0], l[1], true); });
@@ -225,6 +264,7 @@ const SOURCE = String.raw`(function () {
   };
   var send = function (message) {
     if (done) return;
+    settle(); // before anything that came after it
     try { globalThis[${JSON.stringify(RECORDER_BINDING)}](JSON.stringify(message)); } catch (e) { return stop(); }
     // An acknowledgement held back by a dialog is queued behind this timer: it gets a last moment to arrive.
     if (!timer) timer = setTimeout(function () { timer = setTimeout(stop, 500); }, ${ACK_TIMEOUT_MS});
@@ -243,6 +283,19 @@ const SOURCE = String.raw`(function () {
     listening.push([type, listener]);
     addEventListener(type, listener, true);
   };
+  var hostOf = function (e) {
+    while (editable(e) && parent(e) && editable(parent(e))) e = parent(e);
+    return e;
+  };
+  // A script's click() or editing command reports trusted events too. Only what the user was acting on is theirs: the
+  // control, its label, or another radio button of its group.
+  var theirs = function (t) {
+    return call(t, 'matches', ':autofill') || acted.some(function (a) {
+      var c = tag(a) === 'LABEL' ? prop(a, 'control') : a;
+      if (c === t || a === t) return true;
+      return !!c && inputType(t) === 'radio' && inputType(c) === 'radio' && !!attr(t, 'name') && attr(c, 'name') === attr(t, 'name') && prop(c, 'form') === prop(t, 'form');
+    });
+  };
   var finish = function () {
     if (press && press.event) send(press.event);
     press = null;
@@ -255,13 +308,22 @@ const SOURCE = String.raw`(function () {
 
   // A click is described when the pointer goes down, while its target is still there, and sent when it comes up.
   on('pointerdown', function (e, path) {
-    if (!e.isPrimary || !path.length) return;
+    settle();
+    if (!path.length) return;
+    acted = path;
+    // The mouse's back and forward buttons navigate; the address that follows says so.
+    if (!e.isPrimary || e.button === 3 || e.button === 4) return;
     finish();
     if (e.button) return send({ kind: 'unrecorded', what: e.button === 2 ? 'right click' : 'middle click', place: placeOf(path) });
     var t = path[0], width = prop(t, 'clientWidth'), height = prop(t, 'clientHeight');
     if (width && height && (e.offsetX > width || e.offsetY > height)) return; // a scrollbar: scrolling leaves no trace
-    var c = control(path);
-    press = { x: e.clientX, y: e.clientY, event: describe(path), inField: !!c && isField(c), place: placeOf(path) };
+    var c = control(path), inField = !!c && isField(c);
+    var keys = [e.ctrlKey && 'Ctrl', e.metaKey && 'Cmd', e.shiftKey && 'Shift'].filter(Boolean).join('+');
+    // With a modifier a click selects, or opens elsewhere: not something to repeat as a click. In a field it is editing.
+    var event = keys && !inField
+      ? { kind: 'modified', keys: keys, name: cut(c ? nameOf(c) : textAround(path)), link: (c && roleOf(c) === 'link') || undefined, place: placeOf(path) }
+      : describe(path);
+    press = { x: e.clientX, y: e.clientY, event: event, control: c, inField: inField, place: placeOf(path) };
   });
   on('pointerup', function (e) {
     if (!press || !e.isPrimary) return;
@@ -272,27 +334,43 @@ const SOURCE = String.raw`(function () {
   on('dragstart', function () { if (press) drag(); });
   // The page is leaving under the pointer. Not pagehide: what is sent from there does not arrive. Nothing is prevented,
   // so no leave-page prompt comes of it.
-  on('beforeunload', finish);
+  on('beforeunload', function () {
+    settle(true);
+    finish();
+  });
   on('pageshow', function (e) { if (e.persisted) send({ kind: 'hello' }); }); // back from the cache: is anyone listening?
   on('dblclick', function (e, path) {
-    if (!path.length || control(path)) return;
+    if (!path.length || control(path) || e.ctrlKey || e.metaKey || e.shiftKey) return;
     var name = textAround(path);
     if (name) send({ kind: 'double', name: cut(name), place: placeOf(path) });
   });
   on('focusin', function (e, path) { if (path.length) note(path[0]); });
 
+  on('beforeinput', function (e, path) {
+    settle();
+    if (!path.length) return;
+    typing = hostOf(path[0]);
+    setTimeout(function () { typing = null; }, 0); // the input event it announces comes at once, or not at all
+  });
+
   on('input', function (e, path) {
     var t = path[0];
     if (!t || !isField(t)) return;
-    while (editable(t) && parent(t) && editable(parent(t))) t = parent(t);
-    var secret = isSecret(t);
-    send({ kind: 'typed', field: idOf(t), name: cut(nameOf(t)), secret: secret || undefined,
-      value: secret ? '' : cut(prop(t, editable(t) ? 'innerText' : 'value')), place: placeOf(path) });
+    t = hostOf(t);
+    // Emptied by the Enter that sent it: the value to keep is the one that was sent.
+    if (sending && sending.field === t && !contentOf(t)) return;
+    if (typing !== t && !theirs(t)) return;
+    // A press that set a slider or a spinner is that value, not a click as well.
+    if (press && press.control === t) press.event = null;
+    var secret = isSecret(t), value = secret ? '' : String(prop(t, editable(t) ? 'innerText' : 'value'));
+    send({ kind: 'typed', field: idOf(t), name: cut(nameOf(t)), secret: secret || undefined, value: cut(value),
+      cut: value.length > 300 || undefined, place: placeOf(path) });
   });
 
   on('change', function (e, path) {
     var t = path[0];
-    if (!t) return;
+    // Only a file chooser or a drop changes a file input, however it was opened.
+    if (!t || (inputType(t) !== 'file' && !theirs(t))) return;
     var type = inputType(t), place = placeOf(path);
     if (type === 'checkbox') return send({ kind: 'check', name: cut(nameOf(t)), checked: prop(t, 'checked'), place: place });
     if (type === 'file') return send({ kind: 'unrecorded', what: 'file upload', place: place });
@@ -302,12 +380,15 @@ const SOURCE = String.raw`(function () {
     }
     if (tag(t) !== 'SELECT') return;
     var secret = isSecret(t);
-    send({ kind: 'choose', field: idOf(t), name: cut(nameOf(t)), secret: secret || undefined, place: place,
-      value: secret ? '' : cut(list(prop(t, 'selectedOptions')).map(function (o) { return tidy(prop(o, 'label')); }).join(', ')) });
+    var value = secret ? '' : list(prop(t, 'selectedOptions')).map(function (o) { return tidy(prop(o, 'label')); }).join(', ');
+    send({ kind: 'choose', field: idOf(t), name: cut(nameOf(t)), secret: secret || undefined, place: place, value: cut(value),
+      cut: value.length > 300 || undefined });
   });
 
   // Ordinary characters are never sent: only Enter, Escape, the arrows and shortcuts.
   on('keydown', function (e, path) {
+    settle();
+    acted = path;
     var k = e.key, t = path[0];
     if (!t || e.isComposing || e.keyCode === 229 || /^(Control|Shift|Alt|AltGraph|Meta|CapsLock|Dead|Process|Unidentified)$/.test(k)) return;
     note(t);
@@ -328,7 +409,17 @@ const SOURCE = String.raw`(function () {
       if (presses) return e.repeat ? undefined : send(clickOn(c, path));
       if (k === ' ' || e.repeat) return;
       // In a multi-line field, Enter is a new line.
-      if ((tag(t) === 'TEXTAREA' || editable(t)) && attr(t, 'aria-multiline') !== 'false' && !/^(combobox)$/.test(attr(t, 'role') || '')) return;
+      if ((tag(t) === 'TEXTAREA' || editable(t)) && attr(t, 'aria-multiline') !== 'false' && attr(t, 'role') !== 'combobox') {
+        // Unless it sends: many chat boxes do, and are empty or gone right after.
+        var box = hostOf(t);
+        if (e.shiftKey || !contentOf(box)) return;
+        var waiting = sending = { field: box, message: { kind: 'key', key: 'Enter', place: placeOf(path) } };
+        return setTimeout(function () {
+          if (sending !== waiting) return;
+          settle();
+          sending = null;
+        }, ${SENT_WAIT_MS});
+      }
       return send({ kind: 'key', key: 'Enter', place: placeOf(path) });
     }
     if (k === 'Escape') return e.repeat ? undefined : send({ kind: 'key', key: k, place: placeOf(path) });
