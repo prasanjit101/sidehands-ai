@@ -650,3 +650,41 @@ describe('a recorded message is kept as the routine (section 5, Resume)', () => 
     expect(block(requests[2]!)).toBeUndefined();
   });
 });
+
+// --- The first-entry check against the real engine (section 5) --------------------------------------------------------
+
+describe('a correction from the first-entry card (section 5)', () => {
+  /** A model step that calls tools, in the Gateway's stream format. */
+  const calls = (...list: [name: string, input: object][]) => () => {
+    const parts = [
+      ...list.map(([toolName, input], i) => ({ type: 'tool-call', toolCallId: `${toolName}-${requests.length}-${i}`, toolName, input: JSON.stringify(input) })),
+      {
+        type: 'finish',
+        finishReason: { unified: 'tool-calls', raw: 'tool-calls' },
+        usage: { inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 4, text: 4, reasoning: 0 } },
+      },
+    ];
+    return new Response(parts.map((p) => `data: ${JSON.stringify(p)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } });
+  };
+  const results = (r: ModelRequest, name: string) =>
+    r.body.prompt.filter((m) => m.role === 'tool').flatMap((m) => m.content).filter((c: any) => c.toolName === name).map((c: any) => JSON.stringify(c.output));
+
+  test('reaches the provider as the user’s message; a click of the same step is refused and the next one runs', async () => {
+    const p = await sidebar();
+    replies.push(
+      calls(['update_progress', { done: 1, total: 120, note: 'Acme Ltd' }], ['press_key', { key: 'a' }]),
+      calls(['press_key', { key: 'b' }]),
+    );
+    const sessionId = await p.start(`Do this for every contact.\n${SAVE}`, { recorded: true });
+    await vi.waitFor(() => expect(p.state()?.session?.pendingAttention?.category).toBe('first_entry'));
+    expect(requests).toHaveLength(1);
+    const req = p.state()!.session!.pendingAttention!;
+    const reply = await p.send({ type: 'respond', sessionId, requestId: req.requestId, generation: req.fence.generation, response: 'provide_info', text: 'Skip the closed ones.' });
+    expect(reply).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(requests).toHaveLength(3));
+    expect(requests[1]!.body.prompt.at(-1)).toMatchObject({ role: 'user', content: [{ type: 'text', text: 'Skip the closed ones.' }] });
+    expect(results(requests[1]!, 'press_key')[0]).toContain('The user just sent a message. Read it before acting.');
+    expect(results(requests[2]!, 'press_key')[1]).not.toContain('The user just sent a message');
+    await p.status('idle');
+  });
+});

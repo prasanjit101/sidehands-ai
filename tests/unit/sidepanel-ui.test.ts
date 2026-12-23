@@ -417,3 +417,25 @@ describe('App', () => {
     expect(box?.[1]).not.toContain('checked');
   });
 });
+
+describe('first-entry card (record and repeat §5)', () => {
+  it('has its heading, the three answers in order, and the note as marked, escaped, untrusted text', () => {
+    const html = card({
+      requestId: 'r1',
+      fence: { sessionId: 's1', runId: 'run1', generation: 1 },
+      category: 'first_entry',
+      reason: 'The first one is done. Check it before the agent does the rest.',
+      evidence: '1 of 120: “<img src=x onerror=1>\u{202E}Acme”',
+      responses: ['continue', 'provide_info', 'stop'],
+      createdAt: 1,
+    });
+    expect(html).toContain('Check the first one');
+    expect(html.indexOf('>Continue<')).toBeGreaterThan(-1);
+    expect(html.indexOf('>Continue<')).toBeLessThan(html.indexOf('>Tell the agent something<'));
+    expect(html.indexOf('>Tell the agent something<')).toBeLessThan(html.indexOf('>Stop task<'));
+    expect(html).toMatch(/class="text untrusted">1 of 120/);
+    expect(html).not.toContain('<img');
+    expect(html).toContain('⟨U+202E⟩');
+    expect(html).toContain('Message to the agent');
+  });
+});

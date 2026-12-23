@@ -62,6 +62,7 @@ function fakeCtx(opts: { gate?: boolean; grants?: Grant[]; pageTools?: PageToolR
     refs: new RefRegistry(),
     imageResults: opts.imageResults ?? false,
     gate: vi.fn(async () => (log.push('gate'), opts.gate ?? true)),
+    unread: () => null,
     checkBudget: vi.fn(() => (log.push('budget'), null)),
     journalPrepare: vi.fn(async (entry) => (log.push('prepare'), journal.push({ entry }), `a${journal.length}`)),
     journalSettle: vi.fn(async (id: string, p: { status: string }) => {

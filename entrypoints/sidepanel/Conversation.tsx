@@ -251,6 +251,7 @@ const CATEGORY: Record<AttentionCategory, string> = {
   popup: 'The page opened a new tab or window',
   debugger: 'The browser connection was lost',
   recovery: 'Recovery needed',
+  first_entry: 'Check the first one',
 };
 
 const EFFECT: Record<ScriptEffect, string> = {
@@ -262,8 +263,10 @@ const EFFECT: Record<ScriptEffect, string> = {
   destructive: 'destructive',
 };
 
-// provide_info is rendered with its text field; everything else is a plain button, in this order.
+// Buttons in this order. provide_info sends the text field.
 const BUTTONS: AttentionResponseKind[] = [
+  'continue',
+  'provide_info',
   'allow_once',
   'allow_task',
   'completed',
@@ -295,7 +298,9 @@ function buttonLabel(r: AttentionResponseKind, req: AttentionRequest): string {
     case 'stop':
       return 'Stop task';
     case 'provide_info':
-      return 'Send answer';
+      return req.category === 'first_entry' ? 'Tell the agent something' : 'Send answer';
+    case 'continue':
+      return 'Continue';
   }
 }
 
@@ -323,6 +328,7 @@ export function AttentionCard({ req, sessionId, send }: { req: AttentionRequest;
   useEffect(() => void card.current?.scrollIntoView({ block: 'nearest' }), []);
   const has = (r: AttentionResponseKind) => req.responses.includes(r);
   const isPrompt = req.dialog?.dialogType === 'prompt';
+  const first = req.category === 'first_entry';
   const a = req.approval;
   const hidden = hasHidden(
     req.reason,
@@ -378,34 +384,36 @@ export function AttentionCard({ req, sessionId, send }: { req: AttentionRequest;
       )}
       {req.evidence && (
         <>
-          <div className="label">Evidence</div>
-          <p className="text">{reveal(req.evidence)}</p>
+          <div className="label">{first ? 'The agent’s note' : 'Evidence'}</div>
+          {/* The note may quote the page. */}
+          <p className={first ? 'text untrusted' : 'text'}>{reveal(req.evidence)}</p>
         </>
       )}
       {(has('provide_info') || (isPrompt && has('dialog_accept'))) && (
         <>
-          <label htmlFor="att-text">{isPrompt ? 'Text to enter' : 'Your answer'}</label>
+          <label htmlFor="att-text">{isPrompt ? 'Text to enter' : first ? 'Message to the agent' : 'Your answer'}</label>
           {isPrompt ? (
             <input id="att-text" autoFocus value={text} onChange={(e) => setText(e.target.value)} disabled={sent} />
           ) : (
-            <textarea id="att-text" rows={3} autoFocus value={text} onChange={(e) => setText(e.target.value)} disabled={sent} />
+            <textarea id="att-text" rows={3} autoFocus={!first} value={text} onChange={(e) => setText(e.target.value)} disabled={sent} />
           )}
         </>
       )}
       <div className="actions">
-        {has('provide_info') && (
-          <button type="button" className="primary" disabled={sent || !text.trim()} onClick={() => respond('provide_info')}>
-            {buttonLabel('provide_info', req)}
-          </button>
-        )}
         {BUTTONS.filter(has).map((r) => (
           <button
             key={r}
             type="button"
             // Reject is a decline, not a destruction: on an approval card it is the safe answer, so it must not
             // out-shout the primary the way a red button does. Only Stop ends the task and reads as destructive.
-            className={r === 'allow_once' || r === 'completed' || r === 'resume' ? 'primary' : r === 'stop' ? 'danger' : undefined}
-            disabled={sent}
+            className={
+              r === 'allow_once' || r === 'completed' || r === 'resume' || r === 'continue' || (r === 'provide_info' && !first)
+                ? 'primary'
+                : r === 'stop'
+                  ? 'danger'
+                  : undefined
+            }
+            disabled={sent || (r === 'provide_info' && !text.trim())}
             onClick={() => respond(r)}
           >
             {buttonLabel(r, req)}

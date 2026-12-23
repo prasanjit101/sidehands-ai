@@ -102,7 +102,7 @@ All of it is local, in the extension's own IndexedDB, `chrome.storage` and `loca
 | --- | --- | --- |
 | API key, default | Service-worker memory and `chrome.storage.session` (trusted extension contexts only) | Until the browser restarts or the extension is reloaded, updated, or disabled. Survives the service worker being stopped. |
 | API key, with **Remember on this device** | `chrome.storage.local`, as AES-GCM-256 ciphertext | Until you click **Forget**. After each browser restart it reads as *locked* and is unlocked with your passkey (Touch ID, Windows Hello, or an equivalent authenticator). Only the passkey's 32-byte PRF output is used, and it is never stored. |
-| Sessions (with the latest recorded message you sent), activity log, action journal, datasets, checkpoints | Extension IndexedDB | Until you delete them, or 30 days of no use (at startup). A session removed from every open tab appears under **Earlier sessions** first. |
+| Sessions (with the latest recorded message you sent, and whether the agent still has to pause for you after the first entry), activity log, action journal, datasets, checkpoints | Extension IndexedDB | Until you delete them, or 30 days of no use (at startup). A session removed from every open tab appears under **Earlier sessions** first. |
 | Preferences | `chrome.storage.local`; the theme in the extension's own `localStorage` | Until **Clear everything**, or you change them. |
 | Diagnostics | `chrome.storage.session`, redacted, bounded ring | Cleared when the browser closes. |
 

@@ -67,6 +67,10 @@ export const LIMITS = {
   tidyTimeoutMs: 20_000,
   /** A recorded message as each new conversation of its session gets it in full (section 5, Resume). */
   routineMax: 6_000,
+  /** The first-entry check pauses a report with more than this many entries left (section 5). */
+  firstCheckMinLeft: 3,
+  /** Its backstop: browser actions without a report before the next one waits on the same card. */
+  firstCheckActions: 30,
 
   // Attachments: bounded so a prompt's images stay under providers' per-image and request size limits, with room for the
   // prompt text itself.

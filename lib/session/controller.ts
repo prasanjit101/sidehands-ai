@@ -70,7 +70,7 @@ const CREDENTIAL_ID_MAX = 2_048;
 const PRF_MAX = 128;
 const isB64 = (v: unknown, max: number): v is string => isStr(v, max) && /^[A-Za-z0-9+/_-]+={0,2}$/.test(v);
 const RESPONSES = new Set<unknown>([
-  'allow_once', 'allow_task', 'reject', 'provide_info', 'completed', 'dialog_accept', 'dialog_dismiss', 'resume', 'stop',
+  'allow_once', 'allow_task', 'reject', 'provide_info', 'completed', 'dialog_accept', 'dialog_dismiss', 'resume', 'stop', 'continue',
 ] satisfies AttentionResponseKind[]);
 
 const isStr = (v: unknown, max: number): v is string => typeof v === 'string' && v.length > 0 && v.length <= max;
@@ -430,6 +430,11 @@ interface Run {
    * ends without it, "not delivered" if the run ends. Each leaves on its steering_applied (onEngineEvent()).
    */
   steered: string[];
+  /**
+   * A message sent from the first-entry card that the agent has not read: browser actions are refused until it has
+   * (steering_applied), or until it reaches the agent as the input of a new turn.
+   */
+  unread: string | null;
   /** Checkpoint + detach after a settled turn; the next turn waits for it. */
   idle: Promise<void>;
   /** `/compact` in flight: a new turn waits for it, and a second compact is refused. */
@@ -454,6 +459,9 @@ const REPLAN_NOTE =
   'Host note: several tool calls in a row failed. Call inspect_page, rethink the approach, and use request_user_input if you are stuck.';
 const USER_NAV_NOTE =
   'Host note: the user navigated the tab themselves and then chose to continue. Call inspect_page and reconcile the page with the task before acting.';
+const FIRST_DONE = 'The first one is done. Check it before the agent does the rest.';
+const BACKSTOP_REASON = `The agent has done ${LIMITS.firstCheckActions} steps without saying how far it is. Check the page before it goes on.`;
+const UNREAD = 'The user just sent a message. Read it before acting.';
 const RESUME_INPUT = 'Resume the task. Compare the page with the recovery summary before acting.';
 const DIALOG_REASON = {
   confirm: 'The page is asking you to confirm something.',
@@ -1011,9 +1019,10 @@ export class SessionController {
     };
   }
 
-  /** Kept whole for every new conversation of the session (section 5, Resume). */
+  /** Kept whole for every new conversation of the session (section 5, Resume). A recording makes the check due. */
   private keepRoutine(s: SessionRecord, text: string): void {
     s.routine = text.slice(0, LIMITS.routineMax).replace(/[\uD800-\uDBFF]$/, '');
+    s.check = 0;
   }
 
   private async start(tabId: number, task: string, modelId: string, files: readonly Attachment[], recorded?: boolean): Promise<{ sessionId: string }> {
@@ -1082,6 +1091,11 @@ export class SessionController {
       this.keepRoutine(s, text);
       this.changed(s);
     }
+    await this.deliver(s, run, text);
+  }
+
+  /** A message of the user's to the run's live turn: typed while it works, or sent from the first-entry card. */
+  private async deliver(s: SessionRecord, run: Run, text: string): Promise<void> {
     this.restartContinues(run);
     // Steering (spec §3.6, A47): shown once the turn accepts it, and undelivered until the engine moves it into the
     // conversation (steering_applied, onEngineEvent). Tracked from before the call, so that event always finds it.
@@ -1125,6 +1139,7 @@ export class SessionController {
     this.assertNoActiveTask();
     // A line the user typed with Resume guides the fresh run; it never stands in for one (spec §11.2).
     const guidance = clip(text?.trim() ?? '', 4_000);
+    if (s.routine) s.check = 0; // once more after Resume (section 5)
     const run = this.claim(s, 'resume');
     this.note(s, run.runId, { kind: 'status', text: 'Resuming from a fresh look at the page.' });
     if (guidance || files.length) this.note(s, run.runId, { kind: 'user', text: guidance, ...(files.length > 0 && { files: fileRefs(files) }) });
@@ -1402,6 +1417,7 @@ export class SessionController {
       turnDatasets: new Set(),
       queued: [],
       steered: [],
+      unread: null,
       idle: Promise.resolve(),
     };
     this.runs.set(s.sessionId, run);
@@ -1597,6 +1613,7 @@ export class SessionController {
     run.progress = null;
     run.finished = null;
     run.tools.clear();
+    run.unread = null; // whatever was not delivered as steering is part of this turn's input
     // Before the turn starts: the engine asks beforeStep() synchronously inside startTurn.
     this.restartClock(s, run);
     // Messages sent while the run was set up or reattached had no turn to steer: they belong to this one (spec §3.6, A47).
@@ -1714,11 +1731,43 @@ export class SessionController {
     return compactionNote(run);
   }
 
-  private reportProgress(s: SessionRecord, run: Run, p: ProgressReport): ToolOutcome {
+  private async reportProgress(s: SessionRecord, run: Run, p: ProgressReport): Promise<ToolOutcome> {
     if (this.stale(s, run)) return { status: 'cancelled', summary: 'The task is no longer running.' };
     if (run.finished) return { status: 'rejected', summary: 'The task is already finished; no further actions run.', hint: 'End your turn.' };
     run.progress = p;
-    return { status: 'success', summary: progressLine(p) };
+    const out: ToolOutcome = { status: 'success', summary: progressLine(p) };
+    // The first-entry check (record and repeat design, section 5). Nothing handled yet is no report for it.
+    if (s.check === undefined || p.done === 0) return out;
+    if (p.total !== undefined && p.total - p.done <= LIMITS.firstCheckMinLeft) {
+      s.check = 0; // still due; the backstop counts from this report
+      return out;
+    }
+    const reason = p.done === 1 ? FIRST_DONE : `${p.done}${p.total === undefined ? '' : ` of ${p.total}`} are done. Check them before the agent does the rest.`;
+    // The note is the agent's, so it may quote the page: kept to one line, and shown as untrusted.
+    const note = `“${p.note.replace(/[\t\n\r\u2028\u2029]+/g, ' ')}”`;
+    const a = await this.firstCheck(s, run, reason, p.done === 1 && p.total !== undefined ? `1 of ${p.total}: ${note}` : note);
+    if (a.response === 'cancelled') return { status: 'cancelled', summary: 'The task is no longer running.' };
+    return a.response === 'provide_info' ? { ...out, hint: 'The user sent you a message. Read it before the next action.' } : out;
+  }
+
+  /** The card that lets the user look before the rest is done. Showing it uses the check up. */
+  private firstCheck(s: SessionRecord, run: Run, reason: string, evidence?: string): Promise<AttentionAnswer> {
+    delete s.check;
+    return this.raise(
+      s,
+      run,
+      { category: 'first_entry', reason, ...(evidence && { evidence }), responses: ['continue', 'provide_info', 'stop'] },
+      // Runs before anything is woken, so the block stands before a held action can go on.
+      async (response, text) => {
+        if (response !== 'provide_info' || !text) return;
+        run.unread = text;
+        await this.deliver(s, run, text);
+      },
+    );
+  }
+
+  private unreadRefusal(run: Run): ToolOutcome | null {
+    return run.unread === null ? null : { status: 'rejected', summary: UNREAD, hint: 'Nothing was run. Read the message, then decide again.' };
   }
 
   private onEngineEvent(s: SessionRecord, run: Run, ev: EngineEvent): void {
@@ -1741,6 +1790,7 @@ export class SessionController {
     if (ev.type === 'steering_applied') {
       const i = run.steered.indexOf(ev.text);
       if (i >= 0) run.steered.splice(i, 1);
+      if (ev.text === run.unread) run.unread = null;
       return;
     }
     if (ev.type === 'compacted') {
@@ -1960,6 +2010,8 @@ export class SessionController {
       diag('attention.stale_response', { sessionId: s.sessionId });
       throw new Error('This request is no longer pending.');
     }
+    // Without words it would pass for Continue.
+    if (req.category === 'first_entry' && cmd.response === 'provide_info' && !cmd.text?.trim()) throw new Error('Write the message first.');
     if (cmd.response === 'stop') return this.stop(s, 'Stopped by you.');
     await this.answer(s, run, cmd.response, cmd.text);
   }
@@ -2040,6 +2092,7 @@ export class SessionController {
       imageResults: engine.capabilities.imageToolResults && this.model(s.modelId).image,
       gate: (signal) => this.gate(s, run, signal),
       checkBudget: (tool, args) => this.checkBudget(s, run, tool, args),
+      unread: () => this.unreadRefusal(run),
       journalPrepare: (e) => this.journalPrepare(s, run, e),
       journalSettle: (id, patch) => this.journalSettle(run, id, patch),
       activityStart: (a) => this.toolActivity(s, run, a),
@@ -2073,7 +2126,7 @@ export class SessionController {
         run.datasetChain = next.catch(() => {});
         return next;
       },
-      reportProgress: async (p) => this.reportProgress(s, run, p),
+      reportProgress: (p) => this.reportProgress(s, run, p),
       openTab: (signal) => this.openTab(s, run, signal),
       switchTab: (tabId) => this.switchTab(s, run, tabId),
       closeTab: (tabId) => this.closeTab(s, run, tabId),
@@ -2348,6 +2401,8 @@ export class SessionController {
     const over = run.budget.action(tool, args);
     if (!over) {
       s.usage.actions++;
+      // The backstop (section 5), for an agent that never reports. The card is up at once, so the gate holds this action.
+      if (s.check !== undefined && s.check++ >= LIMITS.firstCheckActions) void this.firstCheck(s, run, BACKSTOP_REASON);
       return null;
     }
     diag('budget.exceeded', { sessionId: s.sessionId, tool, fatal: over.fatal });
@@ -2520,6 +2575,9 @@ export class SessionController {
   /** finish proposes completion; the host validates it and completes when the turn ends (spec §9). */
   private finish(s: SessionRecord, run: Run, r: { status: 'success' | 'partial' | 'failed'; summary: string; evidence: string }): ToolOutcome {
     if (this.stale(s, run)) return { status: 'cancelled', summary: 'The task is no longer running.' };
+    // Ending the task would leave the message the user just sent without an answer.
+    const held = this.unreadRefusal(run);
+    if (held) return held;
     if (run.finished) return { status: 'rejected', summary: 'finish was already called.' };
     const summary = typeof r?.summary === 'string' ? r.summary.trim() : '';
     const evidence = typeof r?.evidence === 'string' ? r.evidence.trim() : '';

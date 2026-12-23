@@ -2460,3 +2460,336 @@ describe('the task continues past its limits (auto-compact §1, §3)', () => {
     });
   });
 });
+
+// --- Repeating safely (record and repeat design, section 5) -----------------------------------------------------------
+
+describe('the first-entry check (record and repeat design, section 5)', { timeout: 30_000 }, () => {
+  const ROUTINE = 'Do this for every contact.\n1. Click button "Edit"';
+  const UNREAD = 'The user just sent a message. Read it before acting.';
+  const BACKSTOP = 'The agent has done 30 steps without saying how far it is. Check the page before it goes on.';
+
+  const past = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const signal = () => new AbortController().signal;
+  const run = (name: string, input: unknown) =>
+    h.tools.find((t) => t.name === name)!.execute(input, { signal: signal() }) as Promise<import('../../lib/shared/types').ToolOutcome>;
+  const report = (done: number, total?: number, note = 'Acme Ltd') => run('update_progress', { done, ...(total !== undefined && { total }), note });
+  let keys = 0;
+  /** A browser action that shows in h.sent once it is dispatched; a new key each time, so it is never a repeat. */
+  const press = () => run('press_key', { key: 'abcdefghijklmnopqrstuvwxyz'[keys++ % 26]! });
+  const pressed = () => h.sent.filter((m) => m === 'Input.dispatchKeyEvent').length;
+  const settled = async (p: Promise<unknown>) => {
+    let done = false;
+    void p.then(() => (done = true));
+    await past(60);
+    return done;
+  };
+
+  async function running(recorded = true) {
+    const p = await sidebar();
+    const r = await p.send({ type: 'start', tabId: p.tabId, task: ROUTINE, modelId: MODEL, ...(recorded && { recorded: true }) });
+    const sessionId = (r as { data: { sessionId: string } }).data.sessionId;
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    const card = () => vi.waitFor(() => {
+      const req = p.state()?.session?.pendingAttention;
+      expect(req?.category).toBe('first_entry');
+      return req!;
+    });
+    const noCard = async () => {
+      await past(80);
+      expect(p.state()?.session?.pendingAttention ?? null).toBeNull();
+    };
+    const answer = async (response: string, text?: string) => {
+      const req = await card();
+      return p.send({ type: 'respond', sessionId, requestId: req.requestId, generation: req.fence.generation, response, ...(text !== undefined && { text }) });
+    };
+    const said = () => p.activity().filter((e) => e.kind === 'user').map((e) => (e as { text: string }).text);
+    return { ...p, sessionId, card, noCard, answer, said };
+  }
+
+  test('more than 3 left: update_progress waits, nothing is dispatched, and Continue lets the work go on', async () => {
+    const p = await running();
+    Object.assign(h.target!, { userTouched: false });
+    const reported = report(1, 120);
+    const req = await p.card();
+    expect(req).toMatchObject({
+      reason: 'The first one is done. Check it before the agent does the rest.',
+      evidence: '1 of 120: “Acme Ltd”',
+      responses: ['continue', 'provide_info', 'stop'],
+    });
+    const click = press();
+    expect(await settled(reported)).toBe(false);
+    expect(pressed()).toBe(0);
+    expect(await p.answer('continue')).toMatchObject({ ok: true });
+    expect(await reported).toMatchObject({ status: 'success' });
+    expect((await reported).hint).toBeUndefined();
+    expect(await click).toMatchObject({ status: 'success' });
+    expect(pressed()).toBeGreaterThan(0);
+    expect(h.target!.userTouched).toBe(false);
+    // Once per recording.
+    await report(2, 120);
+    for (let i = 0; i < 35; i++) await press();
+    await p.noCard();
+    await p.send({ type: 'stop', sessionId: p.sessionId });
+  });
+
+  test.each([
+    ['3 left', 1, 4],
+    ['nothing handled yet', 0, 120],
+  ])('%s: no card, and the check stays due', async (_, done, total) => {
+    const p = await running();
+    expect(await report(done, total)).toMatchObject({ status: 'success' });
+    await p.noCard();
+    void report(1, 9);
+    await p.card();
+    await p.send({ type: 'stop', sessionId: p.sessionId });
+  });
+
+  test.each([
+    ['unknown total', 1, undefined, 'The first one is done. Check it before the agent does the rest.', '“Acme Ltd”'],
+    ['several done already', 3, 120, '3 of 120 are done. Check them before the agent does the rest.', '“Acme Ltd”'],
+    ['several done, unknown total', 3, undefined, '3 are done. Check them before the agent does the rest.', '“Acme Ltd”'],
+  ])('%s: the card says what is done', async (_, done, total, reason, evidence) => {
+    const p = await running();
+    void report(done, total);
+    expect(await p.card()).toMatchObject({ reason, evidence });
+    await p.send({ type: 'stop', sessionId: p.sessionId });
+  });
+
+  test('a task without a recording is never paused', async () => {
+    const p = await running(false);
+    await report(1, 120);
+    for (let i = 0; i < 35; i++) await press();
+    await p.noCard();
+    await p.send({ type: 'stop', sessionId: p.sessionId });
+  });
+
+  test('a recording that steers a running task makes the check due', async () => {
+    const p = await running(false);
+    for (let i = 0; i < 35; i++) await press();
+    await p.send({ type: 'message', sessionId: p.sessionId, text: ROUTINE, recorded: true });
+    void report(1, 120);
+    await p.card();
+    await p.send({ type: 'stop', sessionId: p.sessionId });
+  });
+
+  test('Stop on the card cancels the report and the held action; Resume makes the check due once more', async () => {
+    const p = await running();
+    const reported = report(1, 120);
+    await p.card();
+    const click = press();
+    await p.answer('stop');
+    expect(await reported).toMatchObject({ status: 'cancelled' });
+    expect(await click).toMatchObject({ status: 'cancelled' });
+    expect(pressed()).toBe(0);
+    await vi.waitFor(() => expect(p.state()?.session?.status).toBe('stopped'));
+    await p.send({ type: 'resume', sessionId: p.sessionId });
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(2));
+    void report(2, 120);
+    await p.card();
+    await p.send({ type: 'stop', sessionId: p.sessionId });
+  });
+
+  test('a follow-up without a recording does not make a used check due again', async () => {
+    const p = await running();
+    void report(1, 120);
+    await p.answer('continue');
+    h.end({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(p.state()?.session?.status).toBe('idle'));
+    await p.send({ type: 'message', sessionId: p.sessionId, text: 'and the next page' });
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(2));
+    await report(1, 120);
+    await p.noCard();
+    await p.send({ type: 'stop', sessionId: p.sessionId });
+  });
+
+  test('Tell the agent something: shown once as the user’s message, and actions are refused until it is read', async () => {
+    const p = await running();
+    const reported = report(1, 120);
+    await p.card();
+    const click = press(); // queued behind the report, as in one model step
+    expect(await p.answer('provide_info', 'Skip the closed ones.')).toMatchObject({ ok: true });
+    expect(await reported).toMatchObject({ status: 'success', hint: expect.stringContaining('message') });
+    expect(await click).toMatchObject({ status: 'rejected', summary: UNREAD });
+    expect(await press()).toMatchObject({ status: 'rejected', summary: UNREAD });
+    expect(await run('open_tab', { url: 'https://other.test/' })).toMatchObject({ status: 'rejected', summary: UNREAD });
+    expect(await run('finish', { status: 'success', summary: 's', evidence: 'e' })).toMatchObject({ status: 'rejected', summary: UNREAD });
+    expect(pressed()).toBe(0);
+    // Reads and reports stay allowed.
+    expect(await run('inspect_page', {})).toMatchObject({ status: 'success' });
+    expect(await report(1, 120)).toMatchObject({ status: 'success' });
+    expect(h.steers).toEqual(['Skip the closed ones.']);
+    expect(h.hostSteers).toEqual([]);
+    await vi.waitFor(() => expect(p.said().filter((t) => t === 'Skip the closed ones.')).toHaveLength(1));
+    h.emit({ type: 'steering_applied', text: 'Skip the closed ones.' });
+    await past(20);
+    expect(await press()).toMatchObject({ status: 'success' });
+    await p.send({ type: 'stop', sessionId: p.sessionId });
+  });
+
+  test('a told message whose turn ends before it is delivered starts the next turn, and the block ends with it', async () => {
+    const p = await running();
+    void report(1, 120);
+    await p.answer('provide_info', 'Skip the closed ones.');
+    expect(await press()).toMatchObject({ status: 'rejected' });
+    h.end({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(2));
+    expect(h.inputs[1]).toBe('Skip the closed ones.');
+    expect(await press()).toMatchObject({ status: 'success' });
+    await vi.waitFor(() => expect(p.said().filter((t) => t === 'Skip the closed ones.')).toHaveLength(1));
+    await p.send({ type: 'stop', sessionId: p.sessionId });
+  });
+
+  test('a told message the ending turn refuses still ends the block in the next turn', async () => {
+    const p = await running();
+    let refuse!: () => void;
+    h.steerRefusal = new Promise((r) => (refuse = r));
+    void report(1, 120);
+    const answered = p.answer('provide_info', 'Skip the closed ones.');
+    await past(150);
+    refuse();
+    await answered;
+    expect(await press()).toMatchObject({ status: 'rejected' });
+    h.end({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(2));
+    expect(h.inputs[1]).toBe('Skip the closed ones.');
+    expect(await press()).toMatchObject({ status: 'success' });
+    await p.send({ type: 'stop', sessionId: p.sessionId });
+  });
+
+  test('Tell without a message is refused and the card stays', async () => {
+    const p = await running();
+    void report(1, 120);
+    expect(await p.answer('provide_info', '  ')).toMatchObject({ ok: false });
+    expect(await p.answer('provide_info')).toMatchObject({ ok: false });
+    await p.card();
+    await p.send({ type: 'stop', sessionId: p.sessionId });
+  });
+
+  test('a second Continue is refused, and so is Continue on an approval', async () => {
+    const p = await running();
+    void report(1, 120);
+    const req = await p.card();
+    const again = { type: 'respond', sessionId: p.sessionId, requestId: req.requestId, generation: req.fence.generation, response: 'continue' };
+    expect(await p.send(again)).toMatchObject({ ok: true });
+    expect(await p.send(again)).toMatchObject({ ok: false });
+    const script = run('run_script', { mode: 'action', purpose: 'p', code: '() => 1', effects: ['ui_state'] });
+    await vi.waitFor(() => expect(p.state()?.session?.pendingAttention?.category).toBe('approval'));
+    expect(await p.respond(p.sessionId, 'continue')).toMatchObject({ ok: false });
+    expect(await settled(script)).toBe(false);
+    await p.send({ type: 'stop', sessionId: p.sessionId });
+  });
+
+  test('a check that comes due behind a dialog card is shown after it, and the work still waits', async () => {
+    const p = await running();
+    h.signal!(dialog('Delete it?'));
+    await vi.waitFor(() => expect(p.state()?.session?.pendingAttention?.category).toBe('dialog'));
+    const reported = report(1, 120);
+    const click = press();
+    expect(await settled(reported)).toBe(false);
+    expect(p.state()?.session?.pendingAttention?.category).toBe('dialog');
+    await p.respond(p.sessionId, 'dialog_dismiss');
+    await p.card();
+    expect(await settled(reported)).toBe(false);
+    expect(pressed()).toBe(0);
+    await p.answer('continue');
+    expect(await click).toMatchObject({ status: 'success' });
+    await p.send({ type: 'stop', sessionId: p.sessionId });
+  });
+
+  test('an approved script still waits when the report behind it brings the card', async () => {
+    const p = await running();
+    h.runScript = async () => ({ outcome: { status: 'success', summary: 'ran' }, observed: { navigated: false, network: false, dialog: false } }) as never;
+    const script = run('run_script', { mode: 'action', purpose: 'p', code: '() => 1', effects: ['ui_state'] });
+    await vi.waitFor(() => expect(p.state()?.session?.pendingAttention?.category).toBe('approval'));
+    const reported = report(1, 120); // the host runs one tool at a time: it follows the script
+    await p.respond(p.sessionId, 'allow_once');
+    expect(await script).toMatchObject({ status: 'success' });
+    await p.card();
+    expect(await settled(reported)).toBe(false);
+    await p.send({ type: 'stop', sessionId: p.sessionId });
+  });
+
+  test('backstop: after 30 actions without a report the next one waits, once', async () => {
+    const p = await running();
+    for (let i = 0; i < 30; i++) expect(await press()).toMatchObject({ status: 'success' });
+    await p.noCard();
+    const before = pressed();
+    // Two calls in one model step: one card, both held.
+    const a = press();
+    const b = press();
+    expect(await p.card()).toMatchObject({ reason: BACKSTOP, responses: ['continue', 'provide_info', 'stop'] });
+    expect(await settled(Promise.race([a, b]))).toBe(false);
+    expect(pressed()).toBe(before);
+    await p.answer('continue');
+    expect(await a).toMatchObject({ status: 'success' });
+    expect(await b).toMatchObject({ status: 'success' });
+    await report(1, 120);
+    for (let i = 0; i < 35; i++) await press();
+    await p.noCard();
+    await p.send({ type: 'stop', sessionId: p.sessionId });
+  });
+
+  test('backstop: the action it holds is refused when the user tells the agent something', async () => {
+    const p = await running();
+    for (let i = 0; i < 30; i++) await press();
+    const before = pressed();
+    const held = press();
+    await p.answer('provide_info', 'Stop at five.');
+    expect(await held).toMatchObject({ status: 'rejected', summary: UNREAD });
+    expect(pressed()).toBe(before);
+    await p.send({ type: 'stop', sessionId: p.sessionId });
+  });
+
+  test('backstop: progress reports keep it off', async () => {
+    const p = await running();
+    for (let round = 0; round < 3; round++) {
+      for (let i = 0; i < 20; i++) expect(await press()).toMatchObject({ status: 'success' });
+      await report(2, 4);
+    }
+    await p.noCard();
+    await p.send({ type: 'stop', sessionId: p.sessionId });
+  });
+
+  test('a limit restart with its compaction does not restart the count', async () => {
+    const p = await running();
+    for (let i = 0; i < 20; i++) await press();
+    expect(h.beforeStep({ contextTokens: 10_000_000 })).toContain('compacted');
+    for (let i = 0; i < 10; i++) await press();
+    void press();
+    await p.card();
+    await p.send({ type: 'stop', sessionId: p.sessionId });
+  });
+
+  test('time spent on the card does not count against the task’s time limit', async () => {
+    const limit = LIMITS.runDurationMs;
+    Object.assign(LIMITS, { runDurationMs: 1_500 });
+    try {
+      const p = await running();
+      const reported = report(1, 120);
+      await p.card();
+      await past(1_800);
+      expect(p.state()?.session?.status).toBe('needs_attention');
+      await p.answer('continue');
+      expect(await reported).toMatchObject({ status: 'success' });
+      await vi.waitFor(() => expect(p.state()?.session?.status).toBe('running'));
+      await p.send({ type: 'stop', sessionId: p.sessionId });
+    } finally {
+      Object.assign(LIMITS, { runDurationMs: limit });
+    }
+  });
+
+  test('a sidebar closed on the card leaves it waiting for the reopened one', async () => {
+    const p = await running();
+    await fakeBrowser.tabs.update(p.tabId, { active: true });
+    const reported = report(1, 120);
+    await p.card();
+    p.close();
+    await past(DISCONNECT_SKEW_MS + 200);
+    const again = p.reopen();
+    await vi.waitFor(() => expect(again.state()?.session?.pendingAttention?.category).toBe('first_entry'));
+    expect(await settled(reported)).toBe(false);
+    expect(await again.respond(p.sessionId, 'continue')).toMatchObject({ ok: true });
+    expect(await reported).toMatchObject({ status: 'success' });
+    await again.send({ type: 'stop', sessionId: p.sessionId });
+  });
+});

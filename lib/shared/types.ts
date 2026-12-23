@@ -148,7 +148,8 @@ export type AttentionCategory =
   | 'uncertain_outcome'
   | 'popup'
   | 'debugger'
-  | 'recovery';
+  | 'recovery'
+  | 'first_entry';
 
 export type AttentionResponseKind =
   | 'allow_once'
@@ -159,7 +160,8 @@ export type AttentionResponseKind =
   | 'dialog_accept'
   | 'dialog_dismiss'
   | 'resume'
-  | 'stop';
+  | 'stop'
+  | 'continue';
 
 /** Human-input request (spec §10). */
 export interface AttentionRequest {
@@ -263,6 +265,11 @@ export interface SessionRecord {
   task: string | null;
   /** The latest message that carried a recording (record and repeat design, section 5). */
   routine?: string;
+  /**
+   * Set while the first-entry check is due: browser actions since it became due, or since the last progress report
+   * (record and repeat design, section 5).
+   */
+  check?: number;
   modelId: string;
   /** 'fx': a session saved before the AI SDK engine replaced libfx. */
   engineId: 'fx' | 'ai-sdk';

@@ -49,6 +49,12 @@ export interface ToolContext {
   /** Host budgets (spec §11.3). Returns a rejecting outcome when exceeded, else null. Counts the action. */
   checkBudget(tool: string, args: unknown): ToolOutcome | null;
 
+  /**
+   * The refusal while a message the user sent from the first-entry card is unread, else null. Asked after gate(), by
+   * whatever acts: the action may have waited on that very card (record and repeat design, section 5).
+   */
+  unread(): ToolOutcome | null;
+
   /** Action journal (spec §11.1). Record intent before dispatch, then settle. */
   journalPrepare(entry: {
     tool: string;
@@ -108,7 +114,10 @@ export interface ToolContext {
   closeTab(tabId: number, signal: AbortSignal): Promise<ToolOutcome>;
   tabs(): Promise<{ tab: number; main: boolean; current: boolean; url: string; title: string }[]>;
 
-  /** update_progress tool: held for the compaction note and the limit restart. Touches nothing on the page. */
+  /**
+   * update_progress tool: held for the compaction note and the limit restart. Touches nothing on the page. May wait for
+   * the user: the first-entry check.
+   */
   reportProgress(p: ProgressReport): Promise<ToolOutcome>;
 
   /** finish tool: proposes completion; the controller validates and records it (spec §9 finish). */

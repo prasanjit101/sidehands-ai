@@ -183,7 +183,8 @@ function thrown(ctx: ToolContext, e: unknown): ToolOutcome {
 async function admit(ctx: ToolContext, tool: string, input: unknown, signal: AbortSignal): Promise<number | ToolOutcome> {
   const over = ctx.checkBudget(tool, input);
   if (over) return over;
-  return (await ctx.gate(signal)) ? ctx.target.documentEpoch : cancelled();
+  if (!(await ctx.gate(signal))) return cancelled();
+  return ctx.unread() ?? ctx.target.documentEpoch;
 }
 
 const movedFrom = (ctx: ToolContext, epoch: number) => () => ctx.target.documentEpoch !== epoch;
@@ -203,7 +204,9 @@ async function journaled(
   const actionId = await ctx.journalPrepare(entry);
   let out: ToolOutcome;
   let status: ActionRecord['status'] = 'cancelled';
+  let held: ToolOutcome | null;
   if (!(await ctx.gate(signal))) out = cancelled();
+  else if ((held = ctx.unread())) out = held;
   else if (moved()) out = MOVED;
   else if (revoked(ctx, entry.grantId)) out = REVOKED;
   else {
@@ -752,7 +755,7 @@ export function buildHostTools(ctx: ToolContext, startTools: PageToolRecord[]): 
       label: (i) => `Opening ${clip(i.url, 120)} in a new tab`,
       run: async (i, s) => {
         if (!(await ctx.gate(s))) return cancelled();
-        const refused = await ctx.openTab(s);
+        const refused = ctx.unread() ?? (await ctx.openTab(s));
         if (refused) return refused;
         const tab = ctx.target.tabId;
         const out = await navigateTo(i, s);
