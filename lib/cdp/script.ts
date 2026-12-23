@@ -58,7 +58,7 @@ const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 // The approval card's visible source is the control (spec §9.5.3). Defense in depth behind the sidebar's reveal():
 // format characters (bidi overrides, zero-width), U+2028/U+2029, and a lone CR, which JS treats as a line break that
 // the card does not show as one, never reach an action script's card.
-const HIDDEN = /[\p{Cf}\u2028\u2029]|\r(?!\n)/u;
+export const HIDDEN = /[\p{Cf}\u2028\u2029]|\r(?!\n)/u;
 function hiddenIn(field: string, value: unknown): string | null {
   const m = typeof value === 'string' ? HIDDEN.exec(value) : null;
   if (!m) return null;

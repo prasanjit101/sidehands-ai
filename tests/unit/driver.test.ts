@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
-import { attachTabTarget, frameSession } from '../../lib/cdp/driver';
+import { attachPassiveTarget, attachTabTarget, frameSession } from '../../lib/cdp/driver';
+import { startRecorder } from '../../lib/cdp/recorder';
+import type { RecordedEvent } from '../../lib/session/recorded-steps';
 import type { TabTarget, TargetSignal } from '../../lib/cdp/target';
 import { LIMITS } from '../../lib/shared/limits';
 
@@ -351,5 +353,169 @@ describe('child sessions and console', () => {
     const entries = t.consoleEntries();
     expect(entries).toHaveLength(LIMITS.consoleEntries);
     expect(entries.at(-1)?.text).toBe(`e${LIMITS.consoleEntries + 9}`);
+  });
+});
+
+/** Answers Target.setAutoAttach by attaching a cross-origin frame, as a tab that already shows one does. */
+function withFrame(sessionId: string) {
+  const base = dbg.api.sendCommand.getMockImplementation()!;
+  dbg.api.sendCommand.mockImplementation(async (target: any, method: string, params?: any): Promise<any> => {
+    const result = await base(target, method, params);
+    if (method === 'Target.setAutoAttach' && !target.sessionId) oopif(sessionId);
+    return result;
+  });
+}
+const oopif = (sessionId: string) =>
+  dbg.emit({ tabId: TAB }, 'Target.attachedToTarget', { sessionId, targetInfo: { type: 'iframe', targetId: `F-${sessionId}` }, waitingForDebugger: false });
+const flush = () => new Promise((r) => setTimeout(r, 0));
+
+// Record and repeat, sections 3 and 4: the recorder watches the tab; the page behaves as if nothing was attached.
+describe('passive attach', () => {
+  test('answers no dialog, catches no file chooser, fakes no focus and leaves the lifecycle alone', async () => {
+    const t = await attachPassiveTarget(TAB, (s) => signals.push(s));
+    targets.push(t);
+    oopif('S1');
+    dbg.emit({ tabId: TAB }, 'Page.javascriptDialogOpening', { type: 'alert', message: 'Saved!', url: 'https://a.test/' });
+    await flush();
+    const methods = dbg.sent.map((s) => s.method);
+    for (const m of [
+      'Page.handleJavaScriptDialog', 'Page.setInterceptFileChooserDialog', 'Emulation.setFocusEmulationEnabled',
+      'Page.setWebLifecycleState', 'Page.setLifecycleEventsEnabled', 'Page.createIsolatedWorld',
+    ]) {
+      expect(methods).not.toContain(m);
+    }
+    expect(dbg.sent.filter((s) => s.target.sessionId === 'S1').map((s) => s.method)).toContain('Target.setAutoAttach');
+    expect(frameSession(t, 'F-S1')).toBe('S1');
+  });
+
+  test('shares the per-tab queue with the normal attach: one driver per tab', async () => {
+    const [a, b] = await Promise.all([attach(), attachPassiveTarget(TAB, () => {})]);
+    targets.push(b);
+    expect([a.attached, b.attached]).toEqual([false, true]);
+  });
+});
+
+describe('startRecorder', () => {
+  let events: RecordedEvent[];
+  let loads: [string, boolean][];
+  let ended: number;
+  beforeEach(() => {
+    events = [];
+    loads = [];
+    ended = 0;
+  });
+  const start = () => startRecorder(TAB, { event: (e) => events.push(e), navigated: (url, byUser) => loads.push([url, byUser]), ended: () => void ended++ });
+  const sentTo = (method: string) => dbg.sent.filter((s) => s.method === method);
+  const context = (id: number, sessionId?: string, name = 'sidehands-recorder') =>
+    dbg.emit({ tabId: TAB, sessionId }, 'Runtime.executionContextCreated', { context: { id, name } });
+  const binding = (payload: object | string, sessionId?: string, name = '__sidehandsRecord', executionContextId = 7) =>
+    dbg.emit({ tabId: TAB, sessionId }, 'Runtime.bindingCalled', {
+      name, executionContextId, payload: typeof payload === 'string' ? payload : JSON.stringify(payload),
+    });
+  const stopped = () => sentTo('Runtime.evaluate').filter((s) => s.params.expression.includes('stop()')).map((s) => [s.target.sessionId, s.params.contextId]);
+
+  test('puts the listener in an isolated world of the tab and of every frame, attached before or after', async () => {
+    withFrame('S1');
+    const r = await start();
+    oopif('S2');
+    await flush();
+    for (const sessionId of [undefined, 'S1', 'S2']) {
+      const to = dbg.sent.filter((s) => s.target.sessionId === sessionId);
+      expect(to.find((s) => s.method === 'Runtime.addBinding')?.params).toEqual({ name: '__sidehandsRecord', executionContextName: 'sidehands-recorder' });
+      expect(to.find((s) => s.method === 'Page.addScriptToEvaluateOnNewDocument')?.params).toMatchObject({ worldName: 'sidehands-recorder', runImmediately: true });
+    }
+    expect(sentTo('Runtime.addBinding')).toHaveLength(3);
+    await r.stop();
+  });
+
+  test('delivers and acknowledges its own binding only, and drops what is not an event', async () => {
+    const r = await start();
+    binding({ kind: 'key', key: 'Enter' });
+    binding({ kind: 'key', key: 'Enter' }, undefined, '__somethingElse');
+    binding('{"kind":');
+    expect(events).toEqual([{ kind: 'key', key: 'Enter' }]);
+    const acks = sentTo('Runtime.evaluate').filter((s) => s.params.expression.includes('ack()'));
+    expect(acks.map((s) => s.params.contextId)).toEqual([7, 7]);
+    await r.stop();
+  });
+
+  test('tells a load the user caused from one the page caused; a same-document change counts when the path changes', async () => {
+    const r = await start();
+    dbg.emit({ tabId: TAB }, 'Page.frameNavigated', main('https://a.test/typed'));
+    dbg.emit({ tabId: TAB }, 'Page.frameRequestedNavigation', { frameId: 'MAIN', disposition: 'currentTab' });
+    dbg.emit({ tabId: TAB }, 'Page.frameNavigated', main('https://a.test/link'));
+    for (const url of ['https://a.test/link?tab=2', 'https://a.test/link#top', 'https://a.test/link/3']) {
+      dbg.emit({ tabId: TAB }, 'Page.navigatedWithinDocument', { frameId: 'MAIN', url, navigationType: 'historyApi' });
+    }
+    expect(loads).toEqual([['https://a.test/typed', true], ['https://a.test/link', false], ['https://a.test/link/3', false]]);
+    await r.stop();
+  });
+
+  test('stop() removes the listener in every live context, detaches once, and nothing is delivered afterwards', async () => {
+    withFrame('S1');
+    const r = await start();
+    context(7);
+    context(8, 'S1');
+    context(9); // a frame that navigated: its document is gone
+    context(3, undefined, ''); // the page's own world
+    dbg.emit({ tabId: TAB }, 'Runtime.executionContextDestroyed', { executionContextId: 9 });
+    oopif('S2');
+    context(10, 'S2');
+    dbg.emit({ tabId: TAB }, 'Target.detachedFromTarget', { sessionId: 'S2' });
+    await Promise.all([r.stop(), r.stop()]);
+    await r.stop();
+    expect(stopped()).toEqual([[undefined, 7], ['S1', 8]]);
+    expect(dbg.api.detach).toHaveBeenCalledTimes(1);
+    expect(dbg.listenerCount()).toBe(0);
+    binding({ kind: 'key', key: 'Enter' });
+    dbg.detach({ tabId: TAB }, 'target_closed');
+    expect([events, ended]).toEqual([[], 0]);
+  });
+
+  test('stop() finishes although a page under a dialog never answers', async () => {
+    const r = await start();
+    context(7);
+    const base = dbg.api.sendCommand.getMockImplementation()!;
+    dbg.api.sendCommand.mockImplementation((target: any, method: string, params?: any): Promise<any> =>
+      method === 'Runtime.evaluate' ? new Promise(() => {}) : base(target, method, params));
+    const began = Date.now();
+    await r.stop();
+    expect(Date.now() - began).toBeLessThan(2_000);
+    expect(dbg.api.detach).toHaveBeenCalledTimes(1);
+  });
+
+  test('a detach it did not ask for ends it once; stop() then does nothing more', async () => {
+    const r = await start();
+    dbg.detach({ tabId: TAB }, 'canceled_by_user');
+    dbg.detach({ tabId: TAB }, 'canceled_by_user');
+    expect(ended).toBe(1);
+    await r.stop();
+    expect(dbg.api.detach).not.toHaveBeenCalled();
+  });
+
+  test('the debugger going away while stop() is under way is not reported', async () => {
+    const r = await start();
+    context(7);
+    const stopping = r.stop();
+    dbg.detach({ tabId: TAB }, 'target_closed');
+    await stopping;
+    expect(ended).toBe(0);
+  });
+
+  test('an attach that fails rejects and leaves nothing behind', async () => {
+    dbg.api.attach.mockRejectedValueOnce(new Error('Cannot access a chrome:// URL'));
+    await expect(start()).rejects.toThrow('chrome://');
+    expect(dbg.listenerCount()).toBe(0);
+    expect(ended).toBe(0);
+  });
+
+  test('a listener that cannot be installed rejects, detaches, and does not report an end', async () => {
+    const base = dbg.api.sendCommand.getMockImplementation()!;
+    dbg.api.sendCommand.mockImplementation((target: any, method: string, params?: any): Promise<any> =>
+      method === 'Runtime.addBinding' ? Promise.reject(new Error('no binding')) : base(target, method, params));
+    await expect(start()).rejects.toThrow('no binding');
+    expect(dbg.api.detach).toHaveBeenCalledTimes(1);
+    expect(dbg.listenerCount()).toBe(0);
+    expect(ended).toBe(0);
   });
 });

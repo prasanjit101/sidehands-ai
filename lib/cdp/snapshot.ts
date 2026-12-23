@@ -173,7 +173,7 @@ const opaque = (seg: string) => seg.length >= 20 && /\d/.test(seg) && /[a-z]/i.t
  * A link's destination for the snapshot: http(s) only, a path on the page's own origin, bounded. Hidden parts read
  * "redacted", so a link that needs them is clicked rather than navigated to. No fragment (it can hold a token).
  */
-function linkTarget(raw: string, origin: string | undefined): string {
+export function linkTarget(raw: string, origin: string | undefined): string {
   let u: URL;
   try {
     u = new URL(raw);

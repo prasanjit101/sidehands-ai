@@ -38,10 +38,22 @@ export function frameSessionIds(t: object): string[] {
 
 /** `dispatchOpen`: the run's dispatch fence, exposed on the target for the action modules (spec §10). */
 export function attachTabTarget(tabId: number, onSignal: (s: TargetSignal) => void, dispatchOpen?: () => boolean): Promise<TabTarget> {
+  return queued(tabId, () => attachOnce(tabId, onSignal, false, dispatchOpen));
+}
+
+/**
+ * An attach that only watches, for recording: the user is working in the page, so it answers no dialog, catches no file
+ * chooser, fakes no focus and leaves the lifecycle state alone (record and repeat design, section 6).
+ */
+export function attachPassiveTarget(tabId: number, onSignal: (s: TargetSignal) => void): Promise<TabTarget> {
+  return queued(tabId, () => attachOnce(tabId, onSignal, true));
+}
+
+function queued(tabId: number, attach: () => Promise<TabTarget>): Promise<TabTarget> {
   // Overlapping attaches (start vs. resume, reattach racing a new run) would both pass the `live` check, and the
   // second would take the first's live session for a stale one and detach it, leaving two drivers on one tab.
   // Queued, each attach sees the previous one in `live` and replaces it.
-  const run = (attaching.get(tabId) ?? Promise.resolve()).catch(() => {}).then(() => attachOnce(tabId, onSignal, dispatchOpen));
+  const run = (attaching.get(tabId) ?? Promise.resolve()).catch(() => {}).then(attach);
   attaching.set(tabId, run);
   const forget = () => {
     if (attaching.get(tabId) === run) attaching.delete(tabId);
@@ -50,7 +62,7 @@ export function attachTabTarget(tabId: number, onSignal: (s: TargetSignal) => vo
   return run;
 }
 
-async function attachOnce(tabId: number, onSignal: (s: TargetSignal) => void, dispatchOpen?: () => boolean): Promise<TabTarget> {
+async function attachOnce(tabId: number, onSignal: (s: TargetSignal) => void, passive: boolean, dispatchOpen?: () => boolean): Promise<TabTarget> {
   await live.get(tabId)?.detach();
 
   const debuggee = { tabId };
@@ -106,6 +118,7 @@ async function attachOnce(tabId: number, onSignal: (s: TargetSignal) => void, di
   }
 
   function onDialog(p: any, sessionId?: string) {
+    if (passive) return; // the user answers it
     if (dialog) return; // the same dialog can be reported by the page and a child session
     dialog = { sessionId };
     const base = {
@@ -133,7 +146,7 @@ async function attachOnce(tabId: number, onSignal: (s: TargetSignal) => void, di
           ['Page.enable'],
           ['Runtime.enable'],
           ['DOM.enable'],
-          ['Emulation.setFocusEmulationEnabled', { enabled: true }],
+          ...(passive ? [] : [['Emulation.setFocusEmulationEnabled', { enabled: true }] as [string, Record<string, unknown>]]),
           ['Target.setAutoAttach', AUTO_ATTACH],
         ];
         // A chooser opened in this frame belongs to its own session, out of the main session's reach (status.md F2).
@@ -313,24 +326,14 @@ async function attachOnce(tabId: number, onSignal: (s: TargetSignal) => void, di
     didAttach = true;
     attached = true;
     await Promise.all([send('Page.enable'), send('Runtime.enable'), send('DOM.enable'), send('Log.enable')]);
-    await send('Page.setLifecycleEventsEnabled', { enabled: true });
-    // A file chooser would take the foreground from the user's tab (spec §3.2): intercept it and report it instead, here
-    // and in each OOPIF session as it attaches.
-    await send('Page.setInterceptFileChooserDialog', { enabled: true }).then(
-      () => void (intercepting = true),
-      (e) => diag('cdp.file_chooser_unavailable', { error: String(e).slice(0, 200) }),
-    );
-    // Focus-dependent widgets behave as if focused without focusing the window (spec §9.4).
-    await send('Emulation.setFocusEmulationEnabled', { enabled: true });
-    // ponytail: unfreezes once at attach; re-assert before actions if Phase 0 shows tabs freeze mid-run.
-    await send('Page.setWebLifecycleState', { state: 'active' }).catch(() => {});
+    if (!passive) await takeOver();
     const { frameTree } = await send('Page.getFrameTree');
     mainFrameId = frameTree.frame.id;
     url = String(frameTree.frame.url ?? '') + String(frameTree.frame.urlFragment ?? '');
     // Whether the user had touched this page before the agent: unknown, or no answer in time, counts as touched.
     // A document that replaced the page during the read was not the one read.
     const read = epoch;
-    const active = await Promise.race([stickyActivation(target), new Promise<undefined>((r) => setTimeout(r, ACTIVATION_READ_MS))]);
+    const active = passive ? true : await Promise.race([stickyActivation(target), new Promise<undefined>((r) => setTimeout(r, ACTIVATION_READ_MS))]);
     touchedEpoch = active === false && epoch === read ? -1 : epoch;
     // OOPIF child sessions (spec §9.3). Best effort: same-process frames work without it.
     await send('Target.setAutoAttach', AUTO_ATTACH).catch((e) => diag('cdp.auto_attach_failed', { error: String(e).slice(0, 200) }));
@@ -343,6 +346,21 @@ async function attachOnce(tabId: number, onSignal: (s: TargetSignal) => void, di
   live.set(tabId, target);
   diag('cdp.attached', { tabId });
   return target;
+
+  /** What the agent needs to work in a tab the user is not looking at. */
+  async function takeOver() {
+    await send('Page.setLifecycleEventsEnabled', { enabled: true });
+    // A file chooser would take the foreground from the user's tab (spec §3.2): intercept it and report it instead, here
+    // and in each OOPIF session as it attaches.
+    await send('Page.setInterceptFileChooserDialog', { enabled: true }).then(
+      () => void (intercepting = true),
+      (e) => diag('cdp.file_chooser_unavailable', { error: String(e).slice(0, 200) }),
+    );
+    // Focus-dependent widgets behave as if focused without focusing the window (spec §9.4).
+    await send('Emulation.setFocusEmulationEnabled', { enabled: true });
+    // ponytail: unfreezes once at attach; re-assert before actions if Phase 0 shows tabs freeze mid-run.
+    await send('Page.setWebLifecycleState', { state: 'active' }).catch(() => {});
+  }
 }
 
 function formatArgs(args: any[] | undefined): string {

@@ -492,7 +492,7 @@ export async function leaveGuard(t: TabTarget, signal: AbortSignal, failClosed: 
 
 // A form's fields hide its DOM properties of the same name (<input name="children">, "matches", "parentNode"), so page
 // functions that walk over arbitrary elements read through the prototypes. `n[name]` is for what no prototype has.
-const PROP = `function (n, name) {
+export const PROP = `function (n, name) {
   for (var p = Object.getPrototypeOf(n); p; p = Object.getPrototypeOf(p)) {
     var d = Object.getOwnPropertyDescriptor(p, name);
     if (d) return d.get ? d.get.call(n) : d.value;

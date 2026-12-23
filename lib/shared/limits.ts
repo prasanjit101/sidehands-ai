@@ -57,6 +57,13 @@ export const LIMITS = {
   webmcpCallDeadlineMs: 30_000,
   webmcpResultMaxBytes: 64 * 1024,
 
+  // Record and repeat. The steps and the instruction with them fit the task text the agent always keeps (section 3).
+  recordedStepsMax: 4_500,
+  recordedNameMax: 80,
+  recordedValueMax: 200,
+  /** One message from the page listener; a longer one is dropped. */
+  recordedMessageMax: 10_000,
+
   // Attachments: bounded so a prompt's images stay under providers' per-image and request size limits, with room for the
   // prompt text itself.
   attachmentFilesMax: 8,
