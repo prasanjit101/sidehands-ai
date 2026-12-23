@@ -15,6 +15,14 @@
 </table>
 <!-- The open order; an edit form can go in here. -->
 <section id="detail" aria-live="polite"></section>
+<!-- A card that is mostly a link into a new tab: clicking the card would click the link. -->
+<section aria-label="Offers">
+  <div style="width: 300px; text-align: center">
+    <p>Summer offer</p>
+    <a href="form.html" target="_blank" style="display: block; height: 80px">Details</a>
+    <p>Ends soon</p>
+  </div>
+</section>
 <script>
   const body = document.querySelector('#orders tbody');
   for (let i = 1; i <= 30; i++) {

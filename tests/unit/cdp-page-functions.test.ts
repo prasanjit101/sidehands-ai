@@ -70,9 +70,11 @@ class El {
   get parentNode(): El | { host: El } | null {
     return this.parentElement ?? this.shadowParent;
   }
-  /** `hidden` on the element or above it: not rendered. `zero`: rendered with no size. */
-  private get unrendered(): boolean {
-    return 'hidden' in this.attrs || (this.parentElement?.unrendered ?? false);
+  /** The slot that shows this element, in a shadow root. */
+  assignedSlot: El | null = null;
+  /** The attribute on the element or above it: `hidden` (display:none), `invisible` (visibility), `transparent` (opacity). */
+  private under(attr: string): boolean {
+    return attr in this.attrs || (this.parentElement?.under(attr) ?? false);
   }
   get textContent(): string {
     return this.attrs.text ?? this.children.map((c): string => c.textContent).join('');
@@ -121,11 +123,11 @@ class El {
     return true;
   }
   setSelectionRange() {}
-  checkVisibility() {
-    return !this.unrendered;
+  checkVisibility(o: { visibilityProperty?: boolean; opacityProperty?: boolean } = {}) {
+    return !(this.under('hidden') || (o.visibilityProperty && this.under('invisible')) || (o.opacityProperty && this.under('transparent')));
   }
   getClientRects() {
-    return this.unrendered ? [] : [this.attrs.zero === undefined ? { width: 100, height: 40 } : { width: 0, height: 0 }];
+    return this.under('hidden') ? [] : [this.attrs.zero === undefined ? { width: 100, height: 40 } : { width: 0, height: 0 }];
   }
   scrollBy(o: { top?: number; left?: number }) {
     this.scrollTop = Math.min(Math.max(this.scrollTop + (o.top ?? 0), 0), Math.max(0, this.scrollHeight - this.clientHeight));
@@ -178,6 +180,8 @@ function pageTab(doc: FakeDoc, nodes: Record<number, El>) {
   const mouse: string[] = [];
   /** The elements whose position was read, in order: what a pointer action aimed at. */
   const aimed: unknown[] = [];
+  /** `onMouse` runs as each mouse event arrives; `guarded` gives the page a beforeunload listener. */
+  const page: { onMouse?: (type: string) => void; guarded?: boolean } = {};
   const wheels: { x: number; y: number; deltaX: number; deltaY: number }[] = [];
   let focused: El | null = null;
   const handle = (v: unknown) => {
@@ -220,6 +224,7 @@ function pageTab(doc: FakeDoc, nodes: Record<number, El>) {
           return {};
         case 'Input.dispatchMouseEvent':
           mouse.push(p.type);
+          page.onMouse?.(p.type);
           if (p.type === 'mouseWheel') wheels.push({ x: p.x, y: p.y, deltaX: p.deltaX, deltaY: p.deltaY });
           return {};
         case 'DOM.getContentQuads':
@@ -227,6 +232,8 @@ function pageTab(doc: FakeDoc, nodes: Record<number, El>) {
           return { quads: [[100, 100, 200, 100, 200, 140, 100, 140]] };
         case 'Page.getLayoutMetrics':
           return { cssLayoutViewport: { clientWidth: 1280, clientHeight: 800 } };
+        case 'DOMDebugger.getEventListeners':
+          return { listeners: page.guarded ? [{ type: 'beforeunload' }] : [] };
         default:
           return {};
       }
@@ -241,7 +248,7 @@ function pageTab(doc: FakeDoc, nodes: Record<number, El>) {
   const refs = new RefRegistry();
   refs.sync(1);
   const ref = (backendNodeId: number, role: string, name: string) => refs.assign({ backendNodeId, frameId: 'MAIN', epoch: 1, snapshotId: 's1', role, name });
-  return { t, refs, ref, mouse, wheels, aimed };
+  return { t, refs, ref, mouse, wheels, aimed, page };
 }
 const live = () => new AbortController().signal;
 
@@ -469,11 +476,14 @@ describe('click by text (record and repeat §5)', () => {
     ['part of a longer text only', () => [tr(td('Acme Ltd'))], 'Acme', 'not_found', 'no visible element'],
     ['only hidden text', () => [tr(td('Acme', { hidden: '' }))], 'Acme', 'not_found', 'no visible element'],
     ['text hidden by an ancestor', () => [new El('TR', { hidden: '' }, td('Acme'))], 'Acme', 'not_found', 'no visible element'],
+    ['text with visibility hidden', () => [new El('TR', { invisible: '' }, td('Acme')), tr(td('Bolt'))], 'Acme', 'not_found', 'no visible element'],
+    ['fully transparent text', () => [new El('TR', { transparent: '' }, td('Acme')), tr(td('Bolt'))], 'Acme', 'not_found', 'no visible element'],
     ['text in zero-size elements only', () => [new El('TR', { zero: '' }, td('Acme', { zero: '' })), tr(td('Bolt'))], 'Acme', 'not_found', 'no visible element'],
   ] as const)('%s: an error that says so, with no page text, and no click', async (_, rows, text, status, says) => {
     const r = await byText(new El('TABLE', {}, ...rows()), text);
     expect(r.out).toMatchObject({ status, summary: expect.stringContaining(says) });
     expect(r.out.hint).toMatch(/region|ref/);
+    if (status === 'not_found') expect(r.out.hint).toContain('a frame');
     expect(JSON.stringify(r.out)).not.toMatch(/Acme|Pending|Secret/);
     expect(r.mouse).toEqual([]);
   });
@@ -503,5 +513,136 @@ describe('click by text (record and repeat §5)', () => {
     const popup = await byText(new El('TABLE', {}, tr(new El('TD', {}, link))), 'Acme', name);
     expect(popup.out).toMatchObject({ status: 'not_interactable', hint: 'Open it in this tab with navigate {"url": "https://shop.test/acme"}.' });
     for (const r of [covered, off, popup]) expect(r.mouse).toEqual([]);
+  });
+
+  // A virtualised list reuses its rows as it scrolls: the matched element may hold another entry by the time of the press.
+  test.each([
+    ['holds another text', (cell: El) => void (cell.attrs.text = 'Bolt')],
+    ['is gone', (cell: El) => void (cell.isConnected = false)],
+  ])('an element that %s after it was scrolled to is not pressed', async (_, change) => {
+    const cell = td('Acme');
+    const doc = new FakeDoc(new El('TABLE', {}, tr(cell)));
+    doc.hit = cell;
+    const tab = pageTab(doc, { 9: doc.body.children[0]! });
+    tab.page.onMouse = () => change(cell);
+    const out = await click(tab.t, tab.refs, { ref: tab.ref(9, 'table', 'Orders'), text: 'Acme' }, live());
+    expect(out).toMatchObject({ status: 'stale_reference', summary: expect.stringContaining('changed while scrolling'), hint: expect.stringContaining('again') });
+    expect(tab.mouse).toEqual(['mouseMoved']);
+  });
+});
+
+describe('click checks what is really under the pointer (spec §3.2, §9.2)', () => {
+  /** Clicks `target` by ref; `under` is what the hit test finds at its centre. */
+  async function at(target: El, under: El = target, o: { guard?: boolean; doc?: FakeDoc } = {}) {
+    let top = target;
+    while (top.parentElement) top = top.parentElement;
+    const doc = o.doc ?? new FakeDoc(top);
+    doc.hit = under;
+    const tab = pageTab(doc, { 9: target });
+    tab.page.guarded = o.guard;
+    const out = await click(tab.t, tab.refs, { ref: tab.ref(9, 'row', 'Acme') }, live());
+    return { out, mouse: tab.mouse };
+  }
+  const refused = async (r: ReturnType<typeof at>, reason: string) => {
+    const { out, mouse } = await r;
+    expect(out).toMatchObject({ status: 'not_interactable', summary: expect.stringContaining(reason) });
+    expect(mouse).toEqual([]);
+    return out;
+  };
+
+  test('text inside a disabled button or an aria-disabled element is not clicked', async () => {
+    for (const control of [new El('BUTTON', { disabled: '' }), new El('DIV', { 'aria-disabled': 'true' })]) {
+      const label = new El('SPAN', { text: 'Save' });
+      control.children.push(label);
+      label.parentElement = control;
+      await refused(at(label), 'it is disabled');
+    }
+  });
+
+  test('the nearest element that has aria-disabled decides', async () => {
+    const span = new El('SPAN', { text: 'Go' });
+    new El('DIV', { 'aria-disabled': 'true' }, new El('DIV', { 'aria-disabled': 'false' }, span));
+    expect((await at(span)).out.status).toBe('success');
+  });
+
+  test('links and text inside a disabled fieldset still click; its controls do not', async () => {
+    const link = new El('A', { href: '/help' });
+    const input = new El('INPUT', { disabled: '' });
+    const set = new El('FIELDSET', { disabled: '' }, link, input);
+    expect((await at(link)).out.status).toBe('success');
+    await refused(at(input), 'it is disabled');
+    // A card holding the fieldset, with the link at its centre.
+    expect((await at(new El('DIV', {}, set), link)).out.status).toBe('success');
+  });
+
+  test('a match in a shadow root whose host sits in a link: the link decides', async () => {
+    for (const [attrs, guard] of [[{ href: '/x', target: '_blank' }, false], [{ href: '/x' }, true]] as const) {
+      const inner = new El('SPAN', { text: 'Acme' });
+      const host = new El('DIV').attach(inner);
+      const doc = new FakeDoc(new El('A', attrs, host));
+      inner.ownerDocument = doc;
+      const { out, mouse } = await at(inner, inner, { doc, guard });
+      expect(out).toMatchObject(guard ? { status: 'needs_attention', data: { reason: 'beforeunload' } } : { status: 'not_interactable', summary: expect.stringContaining('new tab') });
+      expect(mouse).toEqual([]);
+    }
+  });
+
+  test('a slotted match inside a link in the shadow root: the link decides', async () => {
+    const span = new El('SPAN', { text: 'Acme' });
+    const slot = new El('SLOT');
+    const link = new El('A', { href: '/x', target: '_blank' }, slot);
+    const host = new El('DIV', {}, span).attach(link);
+    const doc = new FakeDoc(host);
+    link.ownerDocument = slot.ownerDocument = doc;
+    span.assignedSlot = slot;
+    await refused(at(span, span, { doc }), 'new tab');
+  });
+
+  /** A row whose centre is `middle` (the hit test finds it, or `deepest` inside it). */
+  const row = (middle: El, deepest = middle) => at(new El('TR', {}, new El('TD', {}, middle)), deepest);
+
+  test.each([
+    ['a new-tab link', () => new El('A', { href: '/x', target: '_blank' }), 'opens a new tab'],
+    ['a file input', () => new El('INPUT', { type: 'file' }), 'file uploads need the user'],
+    ['a date picker', () => new El('INPUT', { type: 'date' }), 'native picker'],
+    ['a native select', () => new El('SELECT'), 'native select'],
+    ['a disabled button', () => new El('BUTTON', { disabled: '' }), 'it is disabled'],
+  ])('a row with %s at its centre is refused', async (_, make, reason) => {
+    const out = await refused(row(make()), reason);
+    expect(out.summary).toContain('at its centre');
+  });
+
+  test('a row with a file label at its centre is refused', async () => {
+    const file = new El('INPUT', { type: 'file', id: 'cv' });
+    const label = new El('LABEL', { for: 'cv', text: 'Upload' });
+    const target = new El('TR', {}, new El('TD', {}, label));
+    const doc = new FakeDoc(target, file);
+    await refused(at(target, label, { doc }), 'file uploads need the user');
+  });
+
+  test('a row with a new-tab link at its centre offers its address', async () => {
+    const out = await refused(row(new El('A', { href: '/x', target: '_blank' })), 'new tab');
+    expect(out.hint).toContain('https://shop.test/x');
+  });
+
+  test('a row with a same-tab link or a submit button at its centre meets the leave-page guard', async () => {
+    const button = new El('BUTTON');
+    const form = new El('FORM', {}, new El('TABLE', {}, new El('TR', {}, new El('TD', {}, button))));
+    const link = new El('SPAN');
+    for (const r of [at(form.children[0]!.children[0]!, button, { guard: true }), at(new El('TR', {}, new El('TD', {}, new El('A', { href: '/x' }, link))), link, { guard: true })]) {
+      const { out, mouse } = await r;
+      expect(out).toMatchObject({ status: 'needs_attention', data: { reason: 'beforeunload' } });
+      expect(mouse).toEqual([]);
+    }
+  });
+
+  test('a link inside an editor does not navigate, so clicking into it works', async () => {
+    const link = new El('A', { href: '/x', target: '_blank' });
+    link.isContentEditable = true;
+    const editor = new El('DIV', {}, link);
+    editor.isContentEditable = true;
+    const { out, mouse } = await at(editor, link, { guard: true });
+    expect(out.status).toBe('success');
+    expect(mouse).toEqual(['mouseMoved', 'mousePressed', 'mouseReleased']);
   });
 });

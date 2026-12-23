@@ -398,7 +398,10 @@ size, and whose `innerText`, whitespace collapsed, equals the text; case matters
 innermost counts. The steps below then apply to that element, not to the ref's. Otherwise nothing is clicked: none is
 `not_found`, several is `invalid_input` with the count, and a region of more than `LIMITS.clickTextMaxElements` elements
 is `invalid_input`. Those outcomes name the region by role and ref only, so they carry no page text. The text is
-journaled with the ref.
+journaled with the ref. Scrolling to the element can make a list reuse its rows, so after the pointer arrives and before
+the press the element must still hold the text and pass the hit test at that point; otherwise nothing is pressed and
+the outcome is `stale_reference`. Not compared or searched: CSS `::before`/`::after` text, text in a nested shadow root,
+and text inside a frame.
 
 1. `DOM.scrollIntoViewIfNeeded` scrolls this document only.
 2. `DOM.getContentQuads` and `Page.getLayoutMetrics`. `visibleCenter()` clips the quads to the viewport and takes the
@@ -410,13 +413,19 @@ journaled with the ref.
    (`FRAME_HIT_FN`): a frame under an overlay is `not_interactable`.
 4. The hit test (`HIT_FN`) runs in the element's own document. The element must be connected, not disabled, and
    visible, and `elementFromPoint` must land on it, a descendant (shadow DOM included), or its `<label>`.
-5. Click-only refusals, so nothing escapes the tab or opens native UI that takes focus (spec §3.2, §9.4):
+5. Click-only refusals, so nothing escapes the tab or opens native UI that takes focus (spec §3.2, §9.4). They are
+   checked from the element and, after the hit test, from the element under the point, which gets the events (the centre
+   of a row may be a link or a button), walking up through slots and shadow hosts:
+   - disabled: the element itself (`:disabled`) or the one under the point, a disabled `<button>` above either, or
+     `aria-disabled="true"` on the nearest element that has the attribute. A disabled fieldset above leaves its links and
+     text clickable.
    - a native `<select>`: use `select_option`
    - a file, color, date, or time input: file uploads need the user; the rest use `fill`
    - a `<label>` (or anything inside one) whose control is a file input: it opens the chooser too
    - a **link** whose effective target opens a new tab. The effective target is the link's own `target`, or else the
      first `<base target>`. It must be `_self`, `_top`, `_parent`, empty, or the name of an iframe in this document.
-     The hint is `navigate {"url": …}`.
+     The hint is `navigate {"url": …}`. A link in an editable area (`isContentEditable`) is ignored: clicking it does not
+     navigate.
    - a **submit button** (button `type=submit`, `input[type=submit|image]` with a form) whose effective target opens a
      new tab. That target is `formtarget`, else the form's `target`, else `<base target>`. The hint is to ask the user.
    - Both use the shared `PAGE_NAV_SCOPE`, which maps the effective target to `new`, `top` (this tab's top-level

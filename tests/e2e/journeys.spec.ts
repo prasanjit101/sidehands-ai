@@ -2653,17 +2653,27 @@ test('J34 a summary that fails with HTTP 500 does not end the task (A55)', async
 });
 
 // J35 — record and repeat §5: table rows have no ref, so the row is clicked by the text of a cell; a text that several
-// cells have is refused and nothing is clicked.
+// cells have is refused and nothing is clicked. Nor is a card whose centre is a link into a new tab.
 test('J35 a table row is clicked by the text of a cell; an ambiguous text is refused without a click', async ({ ext }) => {
   const a = await tab(ext, 'entries.html');
   const sb = track(await sidebarFor(ext, a.tabId));
   await ensureReady(sb);
   let table = '';
+  let offers = '';
+  const tabs = () => ext.sw.evaluate(async () => (await chrome.tabs.query({})).length);
+  const before = await tabs();
   stub!.script(
     callTool('inspect_page', {}),
-    (req) => callTool('click', { ref: (table = ref(req, /table "Orders"/)), text: 'Pending' }),
+    (req) => {
+      offers = ref(req, /region "Offers"/);
+      return callTool('click', { ref: (table = ref(req, /table "Orders"/)), text: 'Pending' });
+    },
     (req) => {
       expect(lastOutcome(req)).toMatchObject({ status: 'invalid_input', summary: expect.stringContaining('30 elements') });
+      return callTool('click', { ref: offers, text: 'Summer offer Details Ends soon' });
+    },
+    (req) => {
+      expect(lastOutcome(req)).toMatchObject({ status: 'not_interactable', summary: expect.stringContaining('new tab') });
       return callTool('click', { ref: table, text: 'Customer 17' });
     },
     (req) => {
@@ -2677,4 +2687,5 @@ test('J35 a table row is clicked by the text of a cell; an ambiguous text is ref
   stub!.rethrow();
   await expect(a.page.locator('#detail')).toHaveText('Opened ORD-117');
   await expect(a.page.locator('body')).toHaveAttribute('data-opens', '1');
+  expect(await tabs()).toBe(before);
 });

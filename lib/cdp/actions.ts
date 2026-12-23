@@ -599,40 +599,65 @@ async function followNavigation(w: PageWatch, signal: AbortSignal): Promise<stri
 // ---------------------------------------------------------------------------------------------------
 // Pointer actions
 
+// Whether `el` can be acted on at this point. With `forClick`, what may not be clicked is checked twice: from `el` and,
+// after the hit test, from the element under the point, which gets the events (a row's centre may be a link). Both walks
+// go up through slots and shadow hosts, as the events and a link's or button's action do (spec §3.2, §9.4).
 const HIT_FN = `function (x, y, forClick) {
   var el = this.nodeType === 1 ? this : this.parentElement;
   if (!el || !el.isConnected) return { ok: false, reason: 'it is no longer in the document' };
-  if (el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true') return { ok: false, reason: 'it is disabled' };
-  var nav = false;
-  if (forClick) {
-    var tag = el.nodeName, type = String(el.type || '').toLowerCase();
+  var disabled = { ok: false, reason: 'it is disabled' };
+  if (!forClick && (el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true')) return disabled;
+  var scope = ${PAGE_NAV_SCOPE};
+  // Why a click from \`from\` must not be sent, else whether it leaves this tab's top-level document.
+  var check = function (from) {
+    var tag = from.nodeName, type = String(from.type || '').toLowerCase(), aria = null, a = null, sub = null, label = null;
+    for (var n = from; n; n = n.assignedSlot || n.parentNode || n.host) {
+      if (n.nodeType !== 1) continue;
+      // Above the element itself a disabled fieldset leaves its links and text working; a disabled button does not.
+      if ((n === el || n.nodeName === 'BUTTON' || (n === from && n.nodeName !== 'FIELDSET')) && n.matches(':disabled')) return disabled;
+      // The nearest element that has aria-disabled decides.
+      if (aria === null) aria = n.getAttribute('aria-disabled');
+      if (!label && n.nodeName === 'LABEL') label = n;
+      // A link in an editable area takes the caret, not the click.
+      if (!a && n.matches('a[href], area[href]') && !n.isContentEditable) a = n;
+      if (!sub && n.matches('button, input')) sub = n;
+    }
+    if (aria === 'true') return disabled;
     if (tag === 'SELECT') return { ok: false, reason: 'it is a native select; use select_option' };
     if (tag === 'INPUT' && /^(file|color|date|datetime-local|month|week|time)$/.test(type))
       return { ok: false, reason: type === 'file' ? 'file uploads need the user' : 'it opens a native picker; use fill with the value' };
     // A label activates its control: one for a file input opens the chooser too (spec §3.2). A script calling
     // input.click() is caught by the driver's file-chooser interception instead.
-    var label = el.closest('label'), control = label && label.control;
+    var control = label && label.control;
     if (control && control.nodeName === 'INPUT' && String(control.type).toLowerCase() === 'file') return { ok: false, reason: 'file uploads need the user' };
     // A link or submit whose effective target is a new tab would take focus (§3.2, §9.4). ponytail: script-driven
     // window.open is only detected after the click (Page.windowOpen -> needs_attention).
-    var scope = ${PAGE_NAV_SCOPE};
-    var a = el.closest('a[href], area[href]'), linkTo = a ? scope(a) : null;
+    var linkTo = a ? scope(a) : null;
     if (linkTo === 'new') return { ok: false, newTab: true, reason: 'the link opens a new tab, which is not supported', href: a.href };
-    var sub = el.closest('button, input'), form = sub && (sub.type === 'submit' || sub.type === 'image') ? sub.form : null;
+    var form = sub && (sub.type === 'submit' || sub.type === 'image') ? sub.form : null;
     var submitTo = form ? scope(sub, form) : null;
     if (submitTo === 'new') return { ok: false, newTab: true, reason: 'it submits the form into a new tab, which is not supported' };
     // Leaving this tab's top-level document: checked for a leave-page guard before dispatch (Phase 0 P8).
-    nav = submitTo === 'top' || (linkTo === 'top' && (${PAGE_LINK_LEAVES})(a));
-  }
+    return { ok: true, navigates: submitTo === 'top' || (linkTo === 'top' && (${PAGE_LINK_LEAVES})(a)) };
+  };
+  var own = forClick ? check(el) : { ok: true, navigates: false };
+  if (!own.ok) return own;
   if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ visibilityProperty: true })) return { ok: false, reason: 'it is not visible' };
   var root = el.getRootNode && el.getRootNode();
   var from = root && typeof root.elementFromPoint === 'function' ? root : el.ownerDocument;
   var hit = from.elementFromPoint(x, y);
   while (hit && hit.shadowRoot) { var inner = hit.shadowRoot.elementFromPoint(x, y); if (!inner || inner === hit) break; hit = inner; }
   if (!hit) return { ok: false, reason: 'nothing is rendered at its position' };
-  for (var n = hit; n; n = n.parentNode || n.host) if (n === el) return { ok: true, navigates: nav };
-  var label = hit.closest ? hit.closest('label') : null;
-  if (label && label.control === el) return { ok: true, navigates: nav };
+  var reached = false;
+  for (var n = hit; n && !reached; n = n.parentNode || n.host) reached = n === el;
+  var label = !reached && hit.closest ? hit.closest('label') : null;
+  if (reached || (label && label.control === el)) {
+    if (!forClick) return own;
+    var under = check(hit);
+    if (under.ok) return { ok: true, navigates: own.navigates || under.navigates };
+    under.reason = 'what is at its centre cannot be clicked: ' + under.reason;
+    return under;
+  }
   var d = hit.nodeName.toLowerCase() + (hit.id ? '#' + hit.id : '') +
     (typeof hit.className === 'string' && hit.className.trim() ? '.' + hit.className.trim().split(/\\s+/).slice(0, 2).join('.') : '');
   return { ok: false, covered: true, reason: 'it is covered by another element (' + d.slice(0, 80) + ')' };
@@ -665,7 +690,7 @@ async function frameOffset(t: CdpTarget, el: ElementRef): Promise<{ dx: number; 
  * In top-level viewport coordinates. `navigates`: a click here likely leaves the top-level document (link or submit), so
  * the leave guard applies. `frame`: the point is in an OOPIF, whose own session gets the input (see sendMouse).
  */
-type Point = { x: number; y: number; navigates?: boolean; frame?: { sessionId: string; dx: number; dy: number } };
+type Point = { x: number; y: number; navigates?: boolean; frame?: { sessionId: string; dx: number; dy: number }; local?: [number, number] };
 type HitFailure = { error: string; covered?: boolean; href?: string; newTab?: boolean };
 type PointResult = Point | HitFailure;
 
@@ -688,9 +713,10 @@ async function pointerAt(t: CdpTarget, el: ElementRef, objectId: string, forClic
   const vp = metrics?.cssLayoutViewport ?? {};
   const pt = visibleCenter(quads, sid ? off.dx : 0, sid ? off.dy : 0, Number(vp.clientWidth ?? 0), Number(vp.clientHeight ?? 0));
   if (!pt) return { error: 'it has no visible area in the viewport' };
-  const hit = await call<{ ok: boolean; reason?: string; navigates?: boolean } & Omit<HitFailure, 'error'>>(t, objectId, HIT_FN, [pt.x - off.dx, pt.y - off.dy, forClick], sid);
+  const local: [number, number] = [pt.x - off.dx, pt.y - off.dy];
+  const hit = await call<{ ok: boolean; reason?: string; navigates?: boolean } & Omit<HitFailure, 'error'>>(t, objectId, HIT_FN, [...local, forClick], sid);
   if (!hit?.ok) return { error: defang(String(hit?.reason ?? 'the hit test failed')), covered: hit?.covered, href: hit?.href, newTab: hit?.newTab };
-  if (!sid) return { ...pt, navigates: hit.navigates === true };
+  if (!sid) return { ...pt, local, navigates: hit.navigates === true };
   // The frame can't see what the page around it puts on top, and input sent to the frame would go straight through it.
   const { object } = await ask(t, 'DOM.resolveNode', { backendNodeId: off.owner });
   try {
@@ -699,7 +725,7 @@ async function pointerAt(t: CdpTarget, el: ElementRef, objectId: string, forClic
   } finally {
     t.send('Runtime.releaseObject', { objectId: object.objectId }).catch(noop);
   }
-  return { ...pt, navigates: hit.navigates === true, frame: { sessionId: sid, dx: off.dx, dy: off.dy } };
+  return { ...pt, local, navigates: hit.navigates === true, frame: { sessionId: sid, dx: off.dx, dy: off.dy } };
 }
 
 function pointerFailure(el: ElementRef, r: HitFailure): ToolOutcome {
@@ -725,7 +751,8 @@ function mouse(t: CdpTarget, type: 'mouseMoved' | 'mousePressed' | 'mouseRelease
   return input(sendMouse(t, p, { type, button: press ? 'left' : 'none', buttons: type === 'mousePressed' ? 1 : 0, clickCount: press ? 1 : 0 }));
 }
 
-async function pointerClick(t: TabTarget, el: ElementRef, p: Point, signal: AbortSignal, d: Sent): Promise<ToolOutcome> {
+/** `still`: asked after the pointer arrived, right before the press; an outcome means nothing is pressed. */
+async function pointerClick(t: TabTarget, el: ElementRef, p: Point, signal: AbortSignal, d: Sent, still?: () => Promise<ToolOutcome | undefined>): Promise<ToolOutcome> {
   if (signal.aborted) return cancelled();
   if (p.navigates) {
     const guard = await leaveGuard(t, signal, true, 'Click', true);
@@ -738,6 +765,11 @@ async function pointerClick(t: TabTarget, el: ElementRef, p: Point, signal: Abor
     let pressed = false;
     try {
       await mouse(t, 'mouseMoved', p);
+      const changed = await still?.();
+      if (changed) {
+        t.expectNavigation(0);
+        return changed;
+      }
       // The move ack can take up to INPUT_TIMEOUT_MS in a background tab: Stop or a pause during it must not press
       // (spec §8.3, §10, A05).
       if (held(t, signal)) {
@@ -772,22 +804,18 @@ async function pointerClick(t: TabTarget, el: ElementRef, p: Point, signal: Abor
 // The visible element inside `this` whose whole text is `want`, whitespace collapsed (record and repeat §5): rows,
 // list items and cards get no ref. Returns that element, or else how many there are (-1: more than `max` elements to
 // search). Nested elements with the same text are one match, the innermost. Open shadow roots are searched.
+// ponytail: the text compared is innerText: CSS ::before/::after text and text in a nested shadow root are not part of
+// it, and text inside a frame is not searched.
 const BY_TEXT_FN = `function (want, max) {
   var norm = function (s) { return String(s || '').replace(/\\s+/g, ' ').trim(); };
-  var target = norm(want), chars = target.replace(/ /g, '').toLowerCase();
-  // A cheap first test before innerText: its characters are all in textContent, in order (which also has hidden text).
-  var mayHold = function (s) {
-    s = String(s || '').toLowerCase();
-    for (var i = 0, at = 0; i < chars.length; i++) if (!(at = s.indexOf(chars[i], at) + 1)) return false;
-    return true;
-  };
+  var target = norm(want);
   var root = this.nodeType === 9 ? this.body || this.documentElement : this.nodeType === 1 ? this : this.parentElement;
   var all = root ? [root] : [], found = [];
   for (var i = 0; i < all.length; i++) {
     var el = all[i], lists = [el.shadowRoot && el.shadowRoot.children, el.children];
     for (var l = 0; l < 2; l++) for (var k = 0; lists[l] && k < lists[l].length; k++) all.push(lists[l][k]);
     if (all.length > max) return -1;
-    if (!mayHold(el.textContent) || !el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
+    if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
     if (!Array.prototype.some.call(el.getClientRects(), function (r) { return r.width > 0 && r.height > 0; })) continue;
     if (norm(el.innerText) === target) found.push(el);
   }
@@ -795,6 +823,13 @@ const BY_TEXT_FN = `function (want, max) {
   found.forEach(function (e) { for (var p = e.parentNode || e.host; p; p = p.parentNode || p.host) outer.add(p); });
   var inner = found.filter(function (e) { return !outer.has(e); });
   return inner.length === 1 ? inner[0] : inner.length;
+}`;
+
+// Run on the element found, just before the press: a list that reuses its rows while scrolling may have put another
+// entry in it, or moved it. Same text, and the same checks still pass at the point that will be pressed.
+const STILL_THERE_FN = `function (want, x, y) {
+  var norm = function (s) { return String(s || '').replace(/\\s+/g, ' ').trim(); };
+  return this.isConnected && norm(this.innerText) === norm(want) && (${HIT_FN}).call(this, x, y, true).ok;
 }`;
 
 /** The one element inside the region with that text, or why nothing is clicked. No page text in either (spec §9.2). */
@@ -814,7 +849,7 @@ async function findByText(t: CdpTarget, region: ElementRef, objectId: string, te
     return {
       status: 'not_found',
       summary: `Click: no visible element inside ${where} has exactly that text`,
-      hint: 'Check the spelling and case with inspect_page or extract, then use the region ref that holds it, or the element\'s own ref.',
+      hint: 'Check the spelling and case with inspect_page or extract, then use the region ref that holds it, or the element\'s own ref. Text inside a frame needs a ref from inside that frame.',
     };
   }
   return {
@@ -830,17 +865,20 @@ export function click(t: TabTarget, refs: RefRegistry, i: { ref: string; text?: 
     return Promise.resolve({ status: 'invalid_input', summary: `Click: text must be 1 to ${LIMITS.clickTextMaxChars} characters, not only spaces` });
   }
   return withRef(t, refs, i?.ref, signal, 'Click', async (el, objectId, d) => {
-    const press = async (target: ElementRef, id: string) => {
+    const press = async (target: ElementRef, id: string, still?: (p: Point) => Promise<ToolOutcome | undefined>) => {
       const p = await pointerAt(t, target, id, true);
       if ('error' in p) return pointerFailure(target, p);
-      return pointerClick(t, target, p, signal, d);
+      return pointerClick(t, target, p, signal, d, still && (() => still(p)));
     };
     if (text === undefined) return press(el, objectId);
     const match = await findByText(t, el, objectId, text);
     if (!('found' in match)) return match;
     try {
       // The element found is in the region's frame; outcomes name the region, never the page's text.
-      return await press({ ...el, role: `the text match in ${el.role}` }, match.found);
+      return await press({ ...el, role: `the text match in ${el.role}` }, match.found, async (p) => {
+        if (await call<boolean>(t, match.found, STILL_THERE_FN, [text, ...p.local!], el.sessionId)) return undefined;
+        return { status: 'stale_reference', summary: `Click: the page changed while scrolling to the text in ${el.role} (${el.ref}); nothing was clicked`, hint: 'Try again.' };
+      });
     } finally {
       t.send('Runtime.releaseObject', { objectId: match.found }, el.sessionId).catch(noop);
     }
