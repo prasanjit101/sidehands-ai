@@ -2653,19 +2653,22 @@ test('J34 a summary that fails with HTTP 500 does not end the task (A55)', async
 });
 
 // J35 — record and repeat §5: table rows have no ref, so the row is clicked by the text of a cell; a text that several
-// cells have is refused and nothing is clicked. Nor is a card whose centre is a link into a new tab.
+// cells have is refused and nothing is clicked. Nor is a card whose centre is a link into a new tab. A row that shows a
+// button under the pointer is still clicked by its whole text, and so is text in a form with fields named `children`.
 test('J35 a table row is clicked by the text of a cell; an ambiguous text is refused without a click', async ({ ext }) => {
   const a = await tab(ext, 'entries.html');
   const sb = track(await sidebarFor(ext, a.tabId));
   await ensureReady(sb);
   let table = '';
   let offers = '';
+  let filters = '';
   const tabs = () => ext.sw.evaluate(async () => (await chrome.tabs.query({})).length);
   const before = await tabs();
   stub!.script(
     callTool('inspect_page', {}),
     (req) => {
       offers = ref(req, /region "Offers"/);
+      filters = ref(req, /form "Filters"/);
       return callTool('click', { ref: (table = ref(req, /table "Orders"/)), text: 'Pending' });
     },
     (req) => {
@@ -2678,14 +2681,24 @@ test('J35 a table row is clicked by the text of a cell; an ambiguous text is ref
     },
     (req) => {
       expect(lastOutcome(req)?.status).toBe('success');
-      return callTool('finish', { status: 'success', summary: 'Opened the order.', evidence: 'The page shows "Opened ORD-117".' });
+      return callTool('click', { ref: table, text: 'ORD-104 Customer 4 Pending' });
+    },
+    (req) => {
+      expect(lastOutcome(req)?.status).toBe('success');
+      return callTool('click', { ref: filters, text: 'Show archived orders' });
+    },
+    (req) => {
+      expect(lastOutcome(req)?.status).toBe('success');
+      return callTool('finish', { status: 'success', summary: 'Opened the orders.', evidence: 'The page shows "Opened ORD-104".' });
     },
     done(),
   );
   await startTask(sb, 'Open the order of Customer 17.');
   await expect(statusOf(sb)).toHaveText(/Completed/, { timeout: 30_000 });
   stub!.rethrow();
-  await expect(a.page.locator('#detail')).toHaveText('Opened ORD-117');
-  await expect(a.page.locator('body')).toHaveAttribute('data-opens', '1');
+  await expect(a.page.locator('#detail')).toHaveText('Opened ORD-104');
+  await expect(a.page.locator('body')).toHaveAttribute('data-opens', '2');
+  // Not a locator: Playwright's own selector engine trips over this form's field named `matches`.
+  expect(await a.page.evaluate(() => document.querySelector('#filters p')!.textContent)).toBe('Archived shown');
   expect(await tabs()).toBe(before);
 });

@@ -98,7 +98,8 @@ class El {
     return { valid: true };
   }
   get innerText(): string {
-    return this.attrs.text ?? this.children.filter((c) => !('hidden' in c.attrs)).map((c): string => c.innerText).join('\n');
+    // `shown`: what is rendered where it differs from the text content (inline elements run together).
+    return this.attrs.shown ?? this.attrs.text ?? this.children.filter((c) => !('hidden' in c.attrs)).map((c): string => c.innerText).join('\n');
   }
   getAttribute(n: string) {
     return n in this.attrs ? this.attrs[n]! : null;
@@ -515,6 +516,36 @@ describe('click by text (record and repeat §5)', () => {
     for (const r of [covered, off, popup]) expect(r.mouse).toEqual([]);
   });
 
+  // Rows show buttons on hover, which applies by the time the pointer is there.
+  test.each([
+    ['CSS shows more at the end', 'Acme Ltd', (row: El) => void delete row.children[2]!.attrs.hidden],
+    ['CSS shows more that runs into the text', 'Acme Ltd', (row: El) => void (row.attrs.shown = 'Acme LtdEdit')],
+    ['a script adds text at the end', 'Acme Ltd', (row: El) => void row.children.push(td('Delete'))],
+    ['a script adds text in the middle', 'Acme Ltd', (row: El) => void row.children.splice(1, 0, td('New'))],
+  ])('a row where %s on hover is still pressed', async (_, text, hover) => {
+    const row = tr(td('Acme'), td('Ltd'), td('Edit', { hidden: '' }));
+    const doc = new FakeDoc(new El('TABLE', {}, row, tr(td('Bolt'))));
+    doc.hit = row;
+    const tab = pageTab(doc, { 9: doc.body.children[0]! });
+    // The stand-in's textContent is its cells' text, so `shown` leaves it as it was.
+    tab.page.onMouse = (type) => void (type === 'mouseMoved' && hover(row));
+    const out = await click(tab.t, tab.refs, { ref: tab.ref(9, 'table', 'Orders'), text }, live());
+    expect(out.status).toBe('success');
+    expect(tab.mouse).toEqual(clicked);
+  });
+
+  test('a reused row whose text only starts the same is not pressed', async () => {
+    const cell = td('Customer 1');
+    const doc = new FakeDoc(new El('TABLE', {}, tr(cell)));
+    doc.hit = cell;
+    const tab = pageTab(doc, { 9: doc.body.children[0]! });
+    tab.page.onMouse = () => void (cell.attrs.text = 'Customer 17');
+    const out = await click(tab.t, tab.refs, { ref: tab.ref(9, 'table', 'Orders'), text: 'Customer 1' }, live());
+    expect(out).toMatchObject({ status: 'stale_reference' });
+    expect(out.summary).not.toContain('scrolling');
+    expect(tab.mouse).toEqual(['mouseMoved']);
+  });
+
   // A virtualised list reuses its rows as it scrolls: the matched element may hold another entry by the time of the press.
   test.each([
     ['holds another text', (cell: El) => void (cell.attrs.text = 'Bolt')],
@@ -526,7 +557,7 @@ describe('click by text (record and repeat §5)', () => {
     const tab = pageTab(doc, { 9: doc.body.children[0]! });
     tab.page.onMouse = () => change(cell);
     const out = await click(tab.t, tab.refs, { ref: tab.ref(9, 'table', 'Orders'), text: 'Acme' }, live());
-    expect(out).toMatchObject({ status: 'stale_reference', summary: expect.stringContaining('changed while scrolling'), hint: expect.stringContaining('again') });
+    expect(out).toMatchObject({ status: 'stale_reference', summary: expect.stringContaining('changed'), hint: expect.stringContaining('again') });
     expect(tab.mouse).toEqual(['mouseMoved']);
   });
 });

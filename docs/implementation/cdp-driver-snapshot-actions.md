@@ -400,7 +400,12 @@ innermost counts. The steps below then apply to that element, not to the ref's. 
 is `invalid_input`. Those outcomes name the region by role and ref only, so they carry no page text. The text is
 journaled with the ref. Scrolling to the element can make a list reuse its rows, so after the pointer arrives and before
 the press the element must still hold the text and pass the hit test at that point; otherwise nothing is pressed and
-the outcome is `stale_reference`. Not compared or searched: CSS `::before`/`::after` text, text in a nested shadow root,
+the outcome is `stale_reference`. Hover rules apply by then, so added text is accepted: the element's `textContent` is
+as it was when found (CSS revealed something), or the wanted words still appear in its `innerText`, whole and in order (a
+script added something). Text a script replaces on hover, or adds run together with a wanted word, is refused.
+
+A form's fields hide its DOM properties of the same name (`<input name="children">`), so `HIT_FN` and `BY_TEXT_FN` read
+element properties through the prototypes (`PROP`). Not compared or searched: CSS `::before`/`::after` text, text in a nested shadow root,
 and text inside a frame.
 
 1. `DOM.scrollIntoViewIfNeeded` scrolls this document only.

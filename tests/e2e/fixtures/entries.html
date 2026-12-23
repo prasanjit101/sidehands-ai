@@ -3,16 +3,30 @@
 <head>
 <meta charset="utf-8">
 <title>Orders</title>
-<style>tbody tr { cursor: pointer; } td { padding: 4px 12px; }</style>
+<style>
+  tbody tr { cursor: pointer; } td { padding: 4px 12px; }
+  tbody button { visibility: hidden; } tbody tr:hover button { visibility: visible; }
+</style>
 </head>
 <body>
 <h1>Orders</h1>
 <p>Click a row to open the order.</p>
-<!-- Rows are plain: no link or button, so they get no element ref. -->
+<!-- Rows are plain, so they get no element ref. Each has an "Edit" button that shows only under the pointer (and only
+     then gets a ref), with no space before it: the row then reads "… PendingEdit". -->
 <table id="orders" aria-label="Orders">
   <thead><tr><th>Order</th><th>Customer</th><th>Status</th></tr></thead>
   <tbody></tbody>
 </table>
+<!-- Fields named like DOM properties, which hide those properties on the form element. -->
+<form aria-label="Filters" id="filters">
+  <input type="hidden" name="children"><input type="hidden" name="matches"><input type="hidden" name="getAttribute">
+  <input type="hidden" name="hasAttribute"><input type="hidden" name="nodeType"><input type="hidden" name="nodeName">
+  <input type="hidden" name="parentNode"><input type="hidden" name="parentElement"><input type="hidden" name="assignedSlot">
+  <input type="hidden" name="shadowRoot"><input type="hidden" name="innerText"><input type="hidden" name="textContent">
+  <input type="hidden" name="checkVisibility"><input type="hidden" name="getClientRects">
+  <input type="hidden" name="ownerDocument"><input type="hidden" name="getRootNode">
+  <p onclick="this.textContent = 'Archived shown'">Show archived orders</p>
+</form>
 <!-- The open order; an edit form can go in here. -->
 <section id="detail" aria-live="polite"></section>
 <!-- A card that is mostly a link into a new tab: clicking the card would click the link. -->
@@ -27,7 +41,7 @@
   const body = document.querySelector('#orders tbody');
   for (let i = 1; i <= 30; i++) {
     const row = body.insertRow();
-    for (const value of [`ORD-${100 + i}`, `<b>Customer</b> ${i}`, 'Pending']) row.insertCell().innerHTML = value;
+    for (const value of [`ORD-${100 + i}`, `<b>Customer</b> ${i}`, 'Pending<button type="button">Edit</button>']) row.insertCell().innerHTML = value;
     row.addEventListener('click', () => {
       document.getElementById('detail').textContent = `Opened ${row.cells[0].textContent}`;
       document.body.dataset.opens = String(Number(document.body.dataset.opens ?? 0) + 1);
