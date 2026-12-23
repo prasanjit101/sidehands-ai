@@ -176,9 +176,9 @@ Data types (full reasoning in [PRIVACY.md](../PRIVACY.md#chrome-web-store-data-d
 | Authentication information | **Yes** | The user's own provider API key, stored locally, sent only to that provider |
 | Personal communications | **Yes** | The messages the user types are sent to the provider they chose |
 | Location | No | — |
-| Web history | **Yes** | The address and title of the tabs a task works on go to the provider. Google counts [any address the user visits](https://developer.chrome.com/docs/webstore/program-policies/user-data-faq). No other tab, and no browsing history |
+| Web history | **Yes** | The address and title of the tabs a task works on go to the provider, as do the addresses of a tab the user records. Google counts [any address the user visits](https://developer.chrome.com/docs/webstore/program-policies/user-data-faq). No other tab, and no browsing history |
 | User activity | **Yes** | Clicks and typed values on one tab, only while the user records it; sent to the provider they chose when they press Done or send the message |
-| Website content | **Yes** | Text and structure of the tabs a task works on, and a screenshot when the agent takes one |
+| Website content | **Yes** | Text and structure of the tabs a task works on, and a screenshot when the agent takes one. A recording sends text from the recorded tab: names of what was used, row and card text |
 
 ### Privacy policy URL
 

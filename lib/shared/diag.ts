@@ -22,6 +22,11 @@ export function diag(kind: string, data?: Record<string, unknown>): void {
   scheduleSave();
 }
 
+/** A browser's error message with any page address taken out, before it is logged (spec §15). */
+export function withoutAddresses(message: string): string {
+  return message.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"']+/gi, '[address]');
+}
+
 export function diagSnapshot(): DiagEntry[] {
   return ring.slice();
 }

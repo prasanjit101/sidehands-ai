@@ -61,6 +61,10 @@ const h = vi.hoisted(() => ({
   refs: null as null | import('../../lib/cdp/snapshot').RefRegistry,
 }));
 
+vi.mock('../../lib/cdp/recorder', async (orig) => ({
+  ...(await orig<typeof import('../../lib/cdp/recorder')>()),
+  startRecorder: async () => ({ stop: async () => {} }),
+}));
 vi.mock('../../lib/cdp/script', async (orig) => ({
   ...(await orig<typeof import('../../lib/cdp/script')>()),
   runScript: () => h.runScript!(),
@@ -410,6 +414,28 @@ describe('messages while a run is set up (spec §3.6, A47)', () => {
     await vi.waitFor(() => expect(p.state()?.session?.status).toBe('failed'));
     await vi.waitFor(() => expect(p.activity().some((e) => e.kind === 'status' && /not delivered/.test(e.text))).toBe(true));
     expect(h.inputs).toHaveLength(0);
+  });
+});
+
+describe('a queued message that meets a recording', () => {
+  test('is reported in the conversation instead of starting a turn over the recorder', async () => {
+    const p = await sidebar();
+    const sessionId = await p.start('Fill the contact form');
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    // A steer that lands as the turn ends is queued, and sent once the turn has settled.
+    h.steerRefusal = Promise.resolve();
+    expect(await p.send({ type: 'message', sessionId, text: 'Use my work email' })).toMatchObject({ ok: true });
+    let saved!: () => void;
+    const held = new Promise<void>((r) => (saved = r));
+    h.checkpoint = () => held.then(() => new Uint8Array());
+    h.end({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(p.state()?.session?.status).toBe('idle'));
+    const recording = p.send({ type: 'record_start', tabId: p.state()!.tabId });
+    await new Promise((r) => setTimeout(r, 20));
+    saved();
+    expect(await recording).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(p.activity().some((e) => e.kind === 'error' && /recording/.test(e.text))).toBe(true));
+    expect(h.inputs).toHaveLength(1);
   });
 });
 

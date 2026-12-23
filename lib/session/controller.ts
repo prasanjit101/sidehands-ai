@@ -23,7 +23,7 @@ import { aiSdkEngine } from '../engine/ai-sdk';
 import { createGatewayFetch } from '../engine/gateway-fetch';
 import type { AgentEngine, CreateConversationConfig, EngineConversation, EngineEvent, EnginePrompt, EngineTurn, EngineUsage, EngineTurnResult } from '../engine/types';
 import { clearAttentionNotice, showAttentionNotice } from '../shared/attention-notice';
-import { diag, diagRestore, diagSnapshot } from '../shared/diag';
+import { diag, diagRestore, diagSnapshot, withoutAddresses } from '../shared/diag';
 import { imageTypeOf } from '../shared/image-type';
 import { LIMITS } from '../shared/limits';
 import { PANEL_PORT_PREFIX, type PanelCommand, type PanelEvent, type PanelState } from '../shared/protocol';
@@ -1520,6 +1520,8 @@ export class SessionController {
 
   /** `tabId`: the task's main tab, or one of its helper tabs (spec §3.7). Never the active tab (spec §6.4). */
   private async attach(s: SessionRecord, run: Run, tabId = s.ownerTabId): Promise<TabTarget | null> {
+    // A stopped run takes the debugger from nobody: a recording may have started since (record and repeat design, §4).
+    if (this.stale(s, run)) return null;
     let target: TabTarget | null = null;
     try {
       target = await attachTabTarget(
@@ -1532,7 +1534,7 @@ export class SessionController {
       );
     } catch (e) {
       // Spec §14: user terms only; the browser's own message goes to the diagnostics.
-      diag('cdp.attach_refused', { message: errMessage(e).slice(0, 200) });
+      diag('cdp.attach_refused', { message: withoutAddresses(errMessage(e)).slice(0, 200) });
       throw new Failure("This page can't be controlled (a browser page, another debugger, or a closed tab).", 'Make sure the tab shows a normal web page, then Resume.', 'browser');
     }
     run.target = target;

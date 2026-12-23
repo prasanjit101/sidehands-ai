@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
 import { parseCommand, SessionController } from '../../lib/session/controller';
 import type { RecordedEvent } from '../../lib/session/recorded-steps';
+import { store } from '../../lib/session/store';
 import { diagSnapshot } from '../../lib/shared/diag';
 import { LIMITS } from '../../lib/shared/limits';
 import type { PanelEvent, PanelState } from '../../lib/shared/protocol';
@@ -20,6 +21,10 @@ const h = vi.hoisted(() => ({
   /** While set, the task's debugger detach waits for it. */
   detaching: null as null | Promise<void>,
   key: 'vck_test_0123456789abcdef' as string | null,
+  /** The tabs a task's driver attached to, in order. */
+  attaches: [] as number[],
+  /** The latest task attachment's signals. */
+  signal: (_s: import('../../lib/cdp/target').TargetSignal) => {},
 }));
 
 vi.mock('../../lib/cdp/recorder', async (orig) => ({
@@ -33,18 +38,25 @@ vi.mock('../../lib/cdp/recorder', async (orig) => ({
 }));
 vi.mock('../../lib/cdp/driver', async (orig) => ({
   ...(await orig<typeof import('../../lib/cdp/driver')>()),
-  attachTabTarget: async (tabId: number) => {
+  attachTabTarget: async (tabId: number, onSignal: typeof h.signal) => {
+    h.attaches.push(tabId);
+    h.signal = onSignal;
     const t = {
       tabId,
       attached: true,
       documentEpoch: 1,
       mainFrameId: 'MAIN',
       url: 'https://shop.test/',
-      send: async () => ({}),
+      // An ordinary page for the leave-page check: a window with no beforeunload listener.
+      send: async (method: string) =>
+        method === 'Runtime.evaluate' ? { result: { objectId: 'window-1' } } : method === 'DOMDebugger.getEventListeners' ? { listeners: [] } : {},
+      inFront: async () => false,
+      userTouched: false,
       on: () => () => {},
+      // As the driver does: nothing more is sent from the call on, and the browser takes its time to let go.
       detach: async () => {
-        await h.detaching;
         t.attached = false;
+        await h.detaching;
       },
       expectNavigation: () => {},
       consoleEntries: () => [],
@@ -103,6 +115,7 @@ beforeEach(() => {
   h.starting = null;
   h.detaching = null;
   h.key = 'vck_test_0123456789abcdef';
+  h.attaches = [];
   requests = [];
   replies = [];
   vi.spyOn(fakeBrowser.debugger, 'getTargets').mockImplementation((async () => []) as never);
@@ -152,6 +165,7 @@ function connect(c: SessionController, tabId: number, on?: number) {
     return post({ generation: state()?.session?.generation ?? 0, ...body });
   };
   const streamed = () => events.flatMap((e) => (e.type === 'recording' ? [{ steps: e.steps, ended: e.ended }] : []));
+  const activity = () => events.flatMap((e) => (e.type === 'activity' ? e.entries : []));
   const record = () => send({ type: 'record_start', tabId });
   const stop = () => send({ type: 'record_stop', tabId });
   const start = async (task: string, extra: Record<string, unknown> = {}) => {
@@ -161,7 +175,7 @@ function connect(c: SessionController, tabId: number, on?: number) {
   };
   const status = (s: string) => vi.waitFor(() => expect(state()?.session?.status).toBe(s));
   const recording = (on: boolean) => vi.waitFor(() => expect(state()?.recording).toBe(on));
-  return { send, post, state, streamed, record, stop, start, status, recording, close: () => gone() };
+  return { send, post, state, activity, streamed, record, stop, start, status, recording, close: () => gone() };
 }
 
 const click = (name: string): RecordedEvent => ({ kind: 'click', role: 'button', name });
@@ -216,6 +230,18 @@ describe('recording a tab', () => {
     const ring = diagSnapshot().filter((d) => d.kind.startsWith('recording.'));
     expect(ring.slice(-2)).toMatchObject([{ kind: 'recording.start' }, { kind: 'recording.end', data: { reason: 'stopped', steps: 1 } }]);
     expect(JSON.stringify(diagSnapshot())).not.toContain('Zanzibar');
+  });
+
+  test("the browser's refusal is logged without the page address in it", async () => {
+    const p = await sidebar();
+    const g = gate();
+    h.starting = g.wait;
+    const first = p.record();
+    g.fail(new Error('Cannot access contents of url "https://secret.example/invoices?id=7". The extension may not.'));
+    await first;
+    const refused = diagSnapshot().findLast((d) => d.kind === 'recording.refused')!;
+    expect(String(refused.data?.message)).toContain('Cannot access contents of url');
+    expect(JSON.stringify(diagSnapshot())).not.toContain('secret.example');
   });
 
   test('steps and page loads are dropped while the panel is hidden', async () => {
@@ -404,6 +430,44 @@ describe('how a recording ends', () => {
     expect(await p.record()).toMatchObject({ ok: true });
   });
 
+  test('the browser replacing the tab stops the recorder', async () => {
+    const p = await sidebar();
+    await p.record();
+    p.c.onTabReplaced(p.tabId + 1000, p.tabId);
+    await vi.waitFor(() => expect(rec().stopped).toBe(true));
+    await p.recording(false);
+  });
+
+  test('a task stopped before it attaches leaves the debugger to a recording started since', async () => {
+    Object.assign(fakeBrowser.tabs, { group: async () => 7, discard: async () => {} });
+    Object.assign(fakeBrowser.tabGroups, { get: async () => undefined, update: async () => ({}) });
+    const tool = (toolName: string, input: unknown) => {
+      const parts = [
+        { type: 'tool-call', toolCallId: toolName, toolName, input: JSON.stringify(input) },
+        { type: 'finish', finishReason: { unified: 'tool-calls', raw: 'tool-calls' }, usage: { inputTokens: { total: 1 }, outputTokens: { total: 1 } } },
+      ];
+      return new Response(parts.map((x) => `data: ${JSON.stringify(x)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } });
+    };
+    const p = await sidebar();
+    replies.push(() => tool('open_tab', { url: 'https://docs.test/' }), never);
+    const sessionId = await p.start('Look it up');
+    await vi.waitFor(() => expect(requests).toHaveLength(2), { timeout: 4_000 });
+    expect(h.attaches).toHaveLength(2); // the task tab, then the helper
+    // The helper tab goes away; the way back to the task tab is held, and the task is stopped meanwhile.
+    const detach = gate();
+    h.detaching = detach.wait;
+    h.signal({ type: 'detached', reason: 'target_closed' });
+    await tick();
+    await p.send({ type: 'stop', sessionId });
+    await p.status('stopped');
+    const recording = p.record();
+    await tick();
+    detach.open();
+    expect(await recording).toMatchObject({ ok: true });
+    await tick();
+    expect(h.attaches).toHaveLength(2);
+  });
+
   test('it waits for the idle session of the tab to let go of the debugger', async () => {
     const p = await sidebar();
     const g = gate();
@@ -482,17 +546,29 @@ describe('tidy_steps (section 2)', () => {
     expect(requests).toHaveLength(0);
   });
 
-  test("the debugger going away during the request changes nothing", async () => {
-    const p = await sidebar();
-    await p.record();
-    await p.stop();
-    const g = gate();
-    replies.push(async () => (await g.wait, say(TIDY)));
-    const r = p.send({ type: 'tidy_steps', tabId: p.tabId, steps: RECORDED, modelId: MODEL });
-    await vi.waitFor(() => expect(requests).toHaveLength(1));
-    rec().on.ended();
-    g.open();
-    expect(await r).toMatchObject({ ok: true, data: { steps: TIDY } });
+  const CUT = '(Later steps were left out: the recording is too long.)';
+  test.each([
+    ['without the notice', TIDY],
+    ['with it', `${TIDY}\n${CUT}`],
+  ])('a cut recording stays visibly cut when the model replies %s', async (_, reply) => {
+    const { r } = await tidy(() => say(reply), `${RECORDED}\n${CUT}`);
+    expect(r).toMatchObject({ ok: true, data: { steps: `${TIDY}\n${CUT}` } });
+  });
+
+  test('a tidied text that leaves no room for the notice is refused', async () => {
+    const full = `1. Click "Save"\nGoal: ${'x'.repeat(LIMITS.recordedStepsMax - 30)}`;
+    const { r } = await tidy(() => say(full), `${RECORDED}\n${CUT}`);
+    expect(r).toMatchObject({ ok: false, error: expect.stringContaining('changed') });
+  });
+
+  const MARKED = `${HEADER}\n1. (Not recorded: drag)\n2. Type a hidden value in "Password" (ask me)`;
+  test.each([
+    ['a lost "Not recorded" mark', '1. Drag it\n2. Type a hidden value in "Password" (ask me)'],
+    ['a second "ask me" in its place', '1. Drag it (ask me)\n2. Type a hidden value in "Password" (ask me)'],
+    ['a second "Not recorded" in place of "ask me"', '1. (Not recorded: drag)\n2. (Not recorded: typing in "Password")'],
+  ])('%s is refused', async (_, reply) => {
+    const { r } = await tidy(() => say(reply), MARKED);
+    expect(r).toMatchObject({ ok: false, error: expect.stringContaining('changed') });
   });
 });
 
@@ -546,7 +622,22 @@ describe('a recorded message is kept as the routine (section 5, Resume)', () => 
     expect(block(requests[1]!)).toBe(long.slice(0, LIMITS.routineMax));
   });
 
-  test('it goes with its record', async () => {
+  test('it goes with a deleted session and with cleared history', async () => {
+    const p = await sidebar();
+    const kept = async () => (await store.allSessions()).filter((s) => s.ownerTabId === p.tabId && s.routine);
+    for (const remove of ['delete_session', 'clear_history']) {
+      const sessionId = await p.start(ROUTINE, { recorded: true });
+      await p.status('idle');
+      expect(await kept()).toHaveLength(1);
+      if (remove === 'delete_session') {
+        await p.send({ type: 'new_session', tabId: p.tabId });
+        expect(await p.send({ type: 'delete_session', sessionId })).toMatchObject({ ok: true });
+      } else await p.send({ type: 'clear_history', tabId: p.tabId });
+      await vi.waitFor(async () => expect(await kept()).toEqual([]));
+    }
+  });
+
+  test('a new session has none', async () => {
     const p = await sidebar();
     await p.start('Open the contacts');
     await p.status('idle');

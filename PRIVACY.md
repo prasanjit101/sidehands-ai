@@ -55,15 +55,24 @@ Recording happens only when you start it, on the one tab whose sidebar you start
   The step says a hidden value was typed. A secret is recognised by its field and its label only, so one typed into a
   field that does not look secret is recorded like any other text: read the steps before you send them. Parts of an
   address that look secret are removed. Long names and values are cut short.
-- **When it runs:** only while the sidebar with its recording notice is on screen. It ends when you press **Done** or
-  **Cancel**, when the debugger is detached (for example with **Cancel** on the browser's debugging bar), and when you
-  close the sidebar or the tab. No recording code keeps running in the page afterwards.
+- **When it runs:** steps are kept only while the sidebar is on screen. Hiding it does not end the recording: the
+  debugger stays attached and the listener in the page keeps running until the recording is ended, and what happens
+  meanwhile is dropped. It ends when you press **Done** or **Cancel**, when the debugger is detached (for example with
+  **Cancel** on the browser's debugging bar), and when you close the sidebar or the tab.
+- **What stays in the page:** **Done** and **Cancel** remove the listener. When the debugger is cut off instead (**Cancel**
+  on the browser's bar, or the extension's background worker restarting), or a page does not answer in time, the extension
+  cannot reach the page to remove it. The listener then stays until you next do something in that page, and removes itself
+  about 10 seconds after that. What it notices in between goes nowhere.
 - **When it is sent:** pressing **Done** sends the recorded steps, and nothing else from the page, to your model provider
   once, to tidy them up. Sending the message that holds them sends them again, as part of your task. **Cancel** sends
   nothing.
 - **What is stored:** the recording itself is kept in memory only. If you send it in a message, it is stored with the
-  session like any message, and the latest such message (up to 6,000 characters) is also kept with the session, so a
-  resumed task still has all of it. Diagnostics hold only that a recording started and ended and how many steps it had.
+  session like any message. The latest such message (up to 6,000 characters) is also kept with the session, and goes to
+  your model provider with every new conversation of that session, for example when you resume a task or send a
+  follow-up after one has finished.
+- **What diagnostics hold:** that a recording started and ended, the browser's number for the tab, why it ended and how
+  many steps it had; when a page cannot be recorded, the browser's own message with addresses removed; and for the
+  tidy-up request, the provider's address, the status code and the time it took. Never the steps.
 
 ## Where data goes
 
@@ -135,11 +144,12 @@ The store's "Privacy practices" form for this extension should be answered as fo
 - **Personal communications** — Yes, in the sense that the messages you type are sent to the model provider. No email,
   chat, or contacts access.
 - **Location** — No.
-- **Web history** — Yes: the address and title of the task's tabs are sent to the model provider during a task. The
-  browser's history and your other tabs are never read.
+- **Web history** — Yes: the address and title of the task's tabs are sent to the model provider during a task, and the
+  addresses of a recorded tab with its recording. The browser's history and your other tabs are never read.
 - **User activity** — Yes: the clicks and typed values on one tab, only while you record it. They are sent to your own
   model provider when you press **Done** or send the message that holds them. Nothing is monitored at any other time.
-- **Website content** — Yes: text, structure, and (when the agent takes one) a screenshot of the task's tabs.
+- **Website content** — Yes: text, structure, and (when the agent takes one) a screenshot of the task's tabs; and with a
+  recording, text from the recorded tab (the names of what you used, and row, list and card text).
 - **Certification:** the data is not sold to third parties; it is not used or transferred for purposes unrelated to the
   extension's single purpose; it is not used to determine creditworthiness or for lending.
 

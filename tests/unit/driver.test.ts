@@ -1,3 +1,4 @@
+import { diagSnapshot } from '../../lib/shared/diag';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
 import { attachPassiveTarget, attachTabTarget, frameSession } from '../../lib/cdp/driver';
@@ -71,6 +72,14 @@ describe('attachTabTarget', () => {
     await expect(attach()).rejects.toThrow('chrome://');
     expect(dbg.listenerCount()).toBe(0);
     expect(dbg.api.detach).not.toHaveBeenCalled();
+  });
+
+  test('the diagnostics keep the browser\'s refusal without the page address in it', async () => {
+    dbg.api.attach.mockRejectedValueOnce(new Error('Cannot access contents of url "https://secret.example/p?id=7".'));
+    await expect(attach()).rejects.toThrow('secret.example');
+    const logged = diagSnapshot().findLast((d) => d.kind === 'cdp.attach_failed')!;
+    expect(String(logged.data?.error)).toContain('Cannot access contents of url');
+    expect(JSON.stringify(logged)).not.toContain('secret.example');
   });
 });
 

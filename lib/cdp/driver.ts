@@ -2,7 +2,7 @@
 // Everything here is scoped to `{tabId}` (and its flattened OOPIF child sessions): never the active tab,
 // never Page.bringToFront, never tab/window activation (spec §3.2).
 
-import { diag } from '../shared/diag';
+import { diag, withoutAddresses } from '../shared/diag';
 import { LIMITS } from '../shared/limits';
 import { stickyActivation, type CdpListener, type ConsoleEntry, type TabTarget, type TargetSignal } from './target';
 
@@ -340,7 +340,7 @@ async function attachOnce(tabId: number, onSignal: (s: TargetSignal) => void, pa
   } catch (e) {
     release();
     if (didAttach) await browser.debugger.detach(debuggee).catch(() => {});
-    diag('cdp.attach_failed', { error: String((e as Error)?.message ?? e).slice(0, 200) });
+    diag('cdp.attach_failed', { error: withoutAddresses(String((e as Error)?.message ?? e)).slice(0, 200) });
     throw e;
   }
   live.set(tabId, target);

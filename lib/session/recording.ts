@@ -3,9 +3,9 @@
 // it, which is intended.
 
 import { NO_ANSWER, startRecorder, type Recorder } from '../cdp/recorder';
-import { diag } from '../shared/diag';
+import { diag, withoutAddresses } from '../shared/diag';
 import { LIMITS } from '../shared/limits';
-import { isFaithful, RecordedSteps } from './recorded-steps';
+import { CUT, isFaithful, RecordedSteps } from './recorded-steps';
 
 type EndReason = 'stopped' | 'detached' | 'panel_closed' | 'tab_closed' | 'start_failed';
 
@@ -84,7 +84,7 @@ export class Recording {
       diag('recording.start', { tabId: slot.tabId });
       return recorder;
     } catch (e) {
-      diag('recording.refused', { message: String((e as Error | null)?.message).slice(0, 200) });
+      diag('recording.refused', { message: withoutAddresses(String((e as Error | null)?.message)).slice(0, 200) });
       throw new Error((e as Error | null)?.message === NO_ANSWER ? NO_ANSWER : 'This page can’t be recorded (a browser page, another debugger, or a closed tab).');
     }
   }
@@ -138,7 +138,12 @@ export async function tidySteps(recorded: string, request: (signal: AbortSignal)
   } catch (e) {
     throw signal.aborted ? new Error('The model took too long, so the recorded steps were kept.') : e;
   }
-  const text = reply.trim().replace(/^```[^\n]*\n([\s\S]*?)\n\s*```$/, '$1').trim();
-  if (!isFaithful(recorded, text)) throw new Error('The model changed the steps, so the recorded ones were kept.');
+  let text = reply.trim().replace(/^```[^\n]*\n([\s\S]*?)\n\s*```$/, '$1').trim();
+  // The notice of a cut recording is the host's to keep, whatever the model did with it: a cut routine never looks whole.
+  const cut = recorded.trimEnd().endsWith(CUT);
+  if (cut) text = text.split('\n').filter((l) => l.trim() !== CUT).join('\n').trim();
+  const faithful = isFaithful(recorded, text);
+  if (cut) text = `${text}\n${CUT}`;
+  if (!faithful || text.length > LIMITS.recordedStepsMax) throw new Error('The model changed the steps, so the recorded ones were kept.');
   return text;
 }

@@ -139,7 +139,7 @@ interface Step {
 const NEW_TAB = '(Not recorded: what happens in the new tab)';
 const NEW_TAB_LINK = '(Not recorded: open in a new tab)';
 const REST = ' (the rest was left out: ask me)';
-const CUT = '(Later steps were left out: the recording is too long.)';
+export const CUT = '(Later steps were left out: the recording is too long.)';
 
 export class RecordedSteps {
   private steps: Step[] = [];
@@ -290,7 +290,9 @@ function quoted(text: string): { rest: string; inside: string[] } {
 // kana, or every Chinese or Japanese sentence would read as an address; so `例え。中国` passes, which cannot be told apart.
 const addresses = (text: string) =>
   (text.replace(/[．｡]|。(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])/gu, '.').match(ADDRESS) ?? []).map((a) => a.replace(/[.,;:!?]+$/, ''));
-const markers = (text: string) => text.match(/ask me\)/g)?.length ?? 0;
+/** What must survive tidying, each kind counted by itself so that one cannot stand in for the other. */
+const MARKS = [/ask me\)/g, /\(Not recorded:/g];
+const marked = (tidied: string, recorded: string) => MARKS.every((m) => (tidied.match(m)?.length ?? 0) >= (recorded.match(m)?.length ?? 0));
 
 /** True when a tidied text may replace the recorded one (section 2, "The result is checked in code"). */
 export function isFaithful(recorded: string, tidied: string): boolean {
@@ -319,5 +321,5 @@ export function isFaithful(recorded: string, tidied: string): boolean {
     const u = new URL(a);
     seen.add(u.host).add(u.hostname);
   }
-  return addresses(said.rest).every((a) => seen.has(a)) && markers(said.rest) >= markers(was);
+  return addresses(said.rest).every((a) => seen.has(a)) && marked(said.rest, was);
 }
