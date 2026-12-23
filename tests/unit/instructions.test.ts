@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildInstructions, type InstructionContext } from '../../lib/agent/instructions';
-import { buildRecoverySummary, RECOVERY_MAX_CHARS } from '../../lib/session/recovery';
-import { LIMITS } from '../../lib/shared/limits';
+import { buildRecoverySummary } from '../../lib/session/recovery';
+import { LIMITS, RECOVERY_MAX_CHARS } from '../../lib/shared/limits';
 import type { ActionRecord, ActivityEntry } from '../../lib/shared/types';
 
 const base: InstructionContext = {
@@ -181,6 +181,17 @@ describe('buildInstructions', () => {
     expect(text).toMatch(/Do not carry it out unless the current task or message asks/);
     expect(text).toMatch(/example[^.]*current message may refer to/);
     expect(text).toMatch(/comes from web pages/);
+  });
+
+  it('does not call a recording whole, and says a later one replaces it', () => {
+    // It may have been cut at its size limit, and a message sent during the conversation is not put in this block.
+    const block = buildInstructions({ ...base, routine: '1. Click "Save"' }).split('# Latest recording')[1]!.split('<routine>')[0]!;
+    expect(block).not.toMatch(/whole/);
+    expect(block).toMatch(/later recording in this conversation replaces it/);
+  });
+
+  it('says a name cut with "…" is only its start', () => {
+    expect(buildInstructions(base)).toMatch(/name ending in "…" is only the start/);
   });
 
   it('stays under 72 KiB with a recording, which is given in full', () => {

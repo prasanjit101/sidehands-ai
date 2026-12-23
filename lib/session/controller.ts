@@ -14,6 +14,7 @@ import type { Browser } from 'wxt/browser';
 import { appendText, promptInput } from '../agent/attachments';
 import { buildInstructions, TIDY_INSTRUCTIONS } from '../agent/instructions';
 import { CURATED_MODELS, GATEWAY_MODELS_URL, gatewayModelIds, isValidModelId, modelOption, OPENCODE_GO_MODELS_URL, opencodeGoModels, OPENROUTER_MODELS_URL, openRouterModels, PROVIDERS, providerModelId, providerOf } from '../agent/models';
+import { redactSecrets } from '../cdp/actions';
 import { attachTabTarget } from '../cdp/driver';
 import { defang, inspectPage, RefRegistry } from '../cdp/snapshot';
 import type { TabTarget, TargetSignal } from '../cdp/target';
@@ -220,8 +221,9 @@ function buildCommand(m: Record<string, unknown>, id: string): PanelCommand | nu
       // Optional guidance the user typed before pressing Resume. Empty is the same as none.
       const text = m.text == null ? undefined : typeof m.text === 'string' && m.text.length <= LIMITS.messageMax ? m.text.trim() : null;
       const attachments = attachmentsInput(m.attachments);
-      return sessionId && isInt(m.generation) && text !== null && attachments
-        ? { id, type: 'resume', sessionId, generation: m.generation, ...(text && { text }), ...(attachments.length > 0 && { attachments }) }
+      const recorded = recordedInput(m.recorded);
+      return sessionId && isInt(m.generation) && text !== null && attachments && recorded
+        ? { id, type: 'resume', sessionId, generation: m.generation, ...(text && { text }), ...(attachments.length > 0 && { attachments }), ...recorded }
         : null;
     }
     case 'new_session':
@@ -809,7 +811,7 @@ export class SessionController {
         return this.stop(this.fenced(s, cmd.generation), 'Stopped by you.');
       }
       case 'resume':
-        return this.resume(this.fenced(this.own(tabId, cmd.sessionId), cmd.generation), cmd.text, cmd.attachments ?? []);
+        return this.resume(this.fenced(this.own(tabId, cmd.sessionId), cmd.generation), cmd.text, cmd.attachments ?? [], cmd.recorded);
       case 'compact':
         return this.compact(this.fenced(this.own(tabId, cmd.sessionId), cmd.generation));
       case 'close': {
@@ -980,7 +982,7 @@ export class SessionController {
   private assertNoActiveTask(): void {
     if (this.activeSession()) throw new Error('A task is already running. Stop it before starting another.');
     // Its attach would take the recorder's debugger session over without a word.
-    if (this.recording.busy) throw new Error('A recording is running. Stop recording first.');
+    if (this.recording.busy) throw new Error('A tab is being recorded. Press Done or Cancel in its sidebar first.');
   }
 
   private recordStart(port: Browser.runtime.Port, tabId: number, viewTabId: number): Promise<void> {
@@ -1118,7 +1120,7 @@ export class SessionController {
     this.note(s, run.runId, { kind: 'user', text });
   }
 
-  private async resume(s: SessionRecord, text?: string, files: readonly Attachment[] = []): Promise<void> {
+  private async resume(s: SessionRecord, text?: string, files: readonly Attachment[] = [], recorded?: boolean): Promise<void> {
     if (s.status === 'needs_attention') {
       // The sidebar-closed pause only reopens the gate of the live turn (spec §4.1); other pauses need their answer.
       const run = this.runs.get(s.sessionId);
@@ -1137,9 +1139,11 @@ export class SessionController {
     if (!canResume(s.status)) throw new Error('This task cannot be resumed.');
     this.assertNoActiveTask();
     // A line the user typed with Resume guides the fresh run; it never stands in for one (spec §11.2).
-    const guidance = clip(text?.trim() ?? '', 4_000);
-    if (s.routine) s.check = 0; // once more after Resume (section 5)
+    // A recording sent with Resume is kept like any other, and reaches the agent whole.
+    const guidance = clip(text?.trim() ?? '', recorded ? LIMITS.routineMax : 4_000);
     const run = this.claim(s, 'resume');
+    if (recorded && guidance) this.keepRoutine(s, guidance);
+    else if (s.routine) s.check = 0; // once more after Resume (section 5)
     this.note(s, run.runId, { kind: 'status', text: 'Resuming from a fresh look at the page.' });
     if (guidance || files.length) this.note(s, run.runId, { kind: 'user', text: guidance, ...(files.length > 0 && { files: fileRefs(files) }) });
     // Fresh conversation, new observation, recovery summary; nothing is replayed (spec §11.2). Files alone still get a
@@ -1613,6 +1617,7 @@ export class SessionController {
     run.finished = null;
     run.tools.clear();
     run.unread = null; // whatever was not delivered as steering is part of this turn's input
+    if (s.check !== undefined) s.check = 0; // the backstop counts this turn's actions; the check stays due
     // Before the turn starts: the engine asks beforeStep() synchronously inside startTurn.
     this.restartClock(s, run);
     // Messages sent while the run was set up or reattached had no turn to steer: they belong to this one (spec §3.6, A47).
@@ -1742,6 +1747,10 @@ export class SessionController {
       return out;
     }
     const reason = p.done === 1 ? FIRST_DONE : `${p.done}${p.total === undefined ? '' : ` of ${p.total}`} are done. Check them before the agent does the rest.`;
+    // Saved as done before the card: the task may end on it, and Resume reads this row (spec §11.2). Tools run one at a
+    // time, so it is the running one; what settles the call later finds it gone and changes nothing.
+    const row = [...run.tools.values()].find((e) => e.tool === 'update_progress' && e.status === 'running');
+    if (row) this.updateRow(run, row.id, { status: 'success', summary: clip(redactSecrets(out.summary), 500) });
     // The note is the agent's, so it may quote the page: kept to one line, and shown as untrusted.
     const note = `“${p.note.replace(/[\t\n\r\u2028\u2029]+/g, ' ')}”`;
     const a = await this.firstCheck(s, run, reason, p.done === 1 && p.total !== undefined ? `1 of ${p.total}: ${note}` : note);
@@ -2095,15 +2104,7 @@ export class SessionController {
       journalPrepare: (e) => this.journalPrepare(s, run, e),
       journalSettle: (id, patch) => this.journalSettle(run, id, patch),
       activityStart: (a) => this.toolActivity(s, run, a),
-      activityUpdate: (id, patch) => {
-        const e = run.tools.get(id);
-        if (!e) return;
-        Object.assign(e, Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)), { at: Date.now() });
-        e.summary = clip(e.summary, 500);
-        this.activity({ ...e });
-        // Terminal rows are never patched again; drop them so screenshots (bounded per row) do not pile up in memory.
-        if (e.status !== 'running') run.tools.delete(id);
-      },
+      activityUpdate: (id, patch) => this.updateRow(run, id, patch),
       requestAttention: (req) => this.raise(s, run, req),
       grants: () => s.grants.slice(),
       addGrant: (g) => {
@@ -2470,6 +2471,16 @@ export class SessionController {
     run.tools.set(id, e);
     this.activity({ ...e });
     return id;
+  }
+
+  private updateRow(run: Run, id: string, patch: Parameters<ToolContext['activityUpdate']>[1]): void {
+    const e = run.tools.get(id);
+    if (!e) return;
+    Object.assign(e, Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)), { at: Date.now() });
+    e.summary = clip(e.summary, 500);
+    this.activity({ ...e });
+    // Terminal rows are never patched again; drop them so screenshots (bounded per row) do not pile up in memory.
+    if (e.status !== 'running') run.tools.delete(id);
   }
 
   /** Every grant ends (spec §10.1), logged like a revocation (spec §15). */

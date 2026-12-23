@@ -67,6 +67,18 @@ describe('attachTabTarget', () => {
     expect(t).toMatchObject({ tabId: TAB, attached: true, mainFrameId: 'MAIN', url: 'https://a.test/start' });
   });
 
+  test('a refused frame attach is logged without the page address', async () => {
+    const base = dbg.api.sendCommand.getMockImplementation()!;
+    dbg.api.sendCommand.mockImplementation(async (target: any, method: string, params?: any): Promise<any> => {
+      if (method === 'Target.setAutoAttach') throw new Error('Cannot access "https://secret.example/o\'brien?id=7"');
+      return base(target, method, params);
+    });
+    await attach();
+    const logged = diagSnapshot().findLast((d) => d.kind === 'cdp.auto_attach_failed')!;
+    expect(String(logged.data?.error)).toContain('Cannot access');
+    expect(String(logged.data?.error)).not.toMatch(/secret|brien/);
+  });
+
   test('a failed attach throws and leaves no listeners behind', async () => {
     dbg.api.attach.mockRejectedValueOnce(new Error('Cannot access a chrome:// URL'));
     await expect(attach()).rejects.toThrow('chrome://');

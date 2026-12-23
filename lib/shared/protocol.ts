@@ -36,7 +36,7 @@ export type PanelCommandBody =
   /** Drop older screenshots and page observations from this session's live conversation (spec §7.2). */
   | { type: 'compact'; sessionId: string; generation: number }
   /** Resume a stopped, failed or interrupted task: a fresh run from a fresh observation (spec §11.2). */
-  | { type: 'resume'; sessionId: string; generation: number; text?: string; attachments?: Attachment[] }
+  | { type: 'resume'; sessionId: string; generation: number; text?: string; attachments?: Attachment[]; recorded?: true }
   /** Stop and close this sidebar: an extension-owned explicit close (spec §4.1). */
   | { type: 'close'; sessionId: string; generation: number }
   /** Begin a new session on this tab (e.g. a different model; spec §7.2). */

@@ -1107,6 +1107,7 @@ describe('aiSdkEngine compaction inside a turn', () => {
   type Body = Record<string, unknown> & { messages?: { role: string; content: unknown }[] };
   it.each<[string, ModelRoute, ((parts: Part[]) => string) | undefined, unknown, string]>([
     ['the Gateway', GATEWAY, undefined, { type: 'none' }, 'maxOutputTokens'],
+    ['a model that writes less than 16,000', { ...GATEWAY, maxOutputTokens: 8_192 }, undefined, { type: 'none' }, 'maxOutputTokens'],
     ['chat completions (OpenRouter)', { provider: 'openrouter', model: 'acme/agent' }, chatSse, 'none', 'max_tokens'],
     ['chat completions (OpenCode Go)', { provider: 'opencode-go', model: 'kimi-k3', api: 'chat-completions' }, chatSse, 'none', 'max_tokens'],
     ['Anthropic messages', { provider: 'opencode-go', model: 'qwen3.8-flash', api: 'messages', maxOutputTokens: 32_768 }, anthropicSse, { type: 'none' }, 'max_tokens'],
@@ -1120,7 +1121,8 @@ describe('aiSdkEngine compaction inside a turn', () => {
     expect(summary.toolChoice ?? summary.tool_choice).toEqual(choice);
     expect(summary.tools).toEqual(step.tools);
     expect((summary.tools as unknown[]).length).toBe(1);
-    expect(summary[cap]).toBe(4_000);
+    // Thinking counts against it, so it is well above the summary's own size.
+    expect(summary[cap]).toBe(Math.min(16_000, route.maxOutputTokens ?? 16_000));
     expect(requests[8]!.raw).toContain('INSTRUCTION-MARKER');
     const messages = (summary.messages ?? summary.prompt) as { role: string; content: unknown }[];
     expect(messages.at(-1)!.role).toBe('user');

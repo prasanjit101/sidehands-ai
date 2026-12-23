@@ -101,6 +101,9 @@ export const LIMITS = {
   gatewayIdleTimeoutMs: 60_000,
 } as const;
 
+/** The recovery summary a new conversation gets (spec §11.2). */
+export const RECOVERY_MAX_CHARS = 5_000;
+
 /** The only network destination the extension contacts (spec §13). */
 export const GATEWAY_ORIGIN = 'https://ai-gateway.vercel.sh';
 

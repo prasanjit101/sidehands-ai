@@ -336,7 +336,7 @@ async function attachOnce(tabId: number, onSignal: (s: TargetSignal) => void, pa
     const active = passive ? true : await Promise.race([stickyActivation(target), new Promise<undefined>((r) => setTimeout(r, ACTIVATION_READ_MS))]);
     touchedEpoch = active === false && epoch === read ? -1 : epoch;
     // OOPIF child sessions (spec §9.3). Best effort: same-process frames work without it.
-    await send('Target.setAutoAttach', AUTO_ATTACH).catch((e) => diag('cdp.auto_attach_failed', { error: String(e).slice(0, 200) }));
+    await send('Target.setAutoAttach', AUTO_ATTACH).catch((e) => diag('cdp.auto_attach_failed', { error: withoutAddresses(String((e as Error)?.message ?? e)).slice(0, 200) }));
   } catch (e) {
     release();
     if (didAttach) await browser.debugger.detach(debuggee).catch(() => {});

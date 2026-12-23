@@ -39,7 +39,7 @@ const IMAGE_NOTE = 'Attached image(s) from the tool result.';
 // Compaction (spec §7.2), between two steps of a turn or on `/compact`: one model call turns the older steps into a
 // summary the model continues from. The task, what the user wrote and the last KEEP_STEPS steps stay as they are.
 const KEEP_STEPS = 6;
-const SUMMARY_MAX_TOKENS = 4_000;
+const SUMMARY_MAX_TOKENS = 16_000;
 const SUMMARY_NOTE = 'Summary of the earlier work (the conversation was compacted):';
 const USER_HEADER = 'Host note: the messages below are from the user. They were sent during the work summarized after them.';
 const SUMMARY_INSTRUCTIONS = `Summarize the conversation above now, so the work can carry on from your summary. Do not call any tool; reply with the summary only.
@@ -176,7 +176,7 @@ function conversation(config: CreateConversationConfig): EngineConversation {
       messages: [...history, { role: 'user', content: SUMMARY_INSTRUCTIONS }],
       tools: definitions,
       toolChoice: 'none',
-      maxOutputTokens: SUMMARY_MAX_TOKENS,
+      maxOutputTokens: Math.min(SUMMARY_MAX_TOKENS, config.route.maxOutputTokens ?? SUMMARY_MAX_TOKENS),
       maxRetries: MAX_RETRIES,
       abortSignal: signal,
       // Reported once, redacted, by the caller; the default handler would log raw provider bodies.

@@ -6,9 +6,9 @@
 // and the run that finished was itself told about every earlier open action. Earlier ones are history. So are actions
 // before the user's answer to a recovery card (a `reconciled` status entry): the user checked the page for them.
 
+import { RECOVERY_MAX_CHARS } from '../shared/limits';
 import type { ActionRecord, ActivityEntry } from '../shared/types';
 
-export const RECOVERY_MAX_CHARS = 5_000;
 const TASK_MAX = 800;
 const LINE_MAX = 280;
 const PROGRESS_MAX = 450;

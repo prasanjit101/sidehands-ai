@@ -2782,7 +2782,7 @@ test('J36 recording a tab streams its steps, the tidy-up sends only them, and no
   const other = track(await sidebarFor(ext, b.tabId));
   for (const [panel, tabId] of [[sb, a.tabId], [other, b.tabId]] as const) {
     const reply = await sendRaw(panel, tabId, { id: `start-${tabId}`, type: 'start', tabId, task: 'Do it.', modelId: 'openai/gpt-6.1-sol' });
-    expect(reply).toMatchObject({ ok: false, error: expect.stringContaining('recording') });
+    expect(reply).toMatchObject({ ok: false, error: expect.stringContaining('being recorded') });
   }
 
   await a.page.bringToFront();

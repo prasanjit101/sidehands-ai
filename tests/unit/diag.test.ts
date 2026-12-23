@@ -84,6 +84,15 @@ test('a malformed entry is dropped, the intact ones around it are kept', async (
   expect(kindsOf(diagModule.diagSnapshot())).toEqual(['kept', 'kept-too']);
 });
 
+test('a page address is taken out of an error whole, its apostrophes too; its scheme stays', () => {
+  const message = `Cannot access contents of url "https://crm.example/o'brien/invoices?id=7". Then file:///Users/me/a%20b.html, and 'chrome-extension://abc/x.html'.`;
+  const out = diagModule.withoutAddresses(message);
+  expect(out).not.toMatch(/brien|invoices|crm|Users|abc/);
+  expect(out).toContain('"https://[address]');
+  expect(out).toContain('file://[address]');
+  expect(out).toContain('chrome-extension://[address]');
+});
+
 test('a burst of entries costs one write', async () => {
   await diagModule.diagRestore();
   const write = vi.spyOn(fakeBrowser.storage.session, 'set');

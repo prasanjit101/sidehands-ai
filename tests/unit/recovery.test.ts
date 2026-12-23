@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
-import { buildRecoverySummary, RECOVERY_MAX_CHARS, unfinishedActions } from '../../lib/session/recovery';
+import { buildRecoverySummary, unfinishedActions } from '../../lib/session/recovery';
+import { RECOVERY_MAX_CHARS } from '../../lib/shared/limits';
 import type { ActionRecord, ActivityEntry } from '../../lib/shared/types';
 
 let n = 0;

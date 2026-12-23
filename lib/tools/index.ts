@@ -767,14 +767,14 @@ export function buildHostTools(ctx: ToolContext, startTools: PageToolRecord[]): 
       description: "Make another of this task's tabs the working tab: the main tab, or a helper tab from open_tab. It only changes which tab the tools act on; the user's view never changes. Refs from the other tab no longer work: call inspect_page.",
       inputSchema: obj({ tab: TAB }, ['tab']),
       label: (i) => `Switching to tab ${i.tab}`,
-      run: async (i, s) => ((await ctx.gate(s)) ? ctx.switchTab(i.tab, s) : cancelled()),
+      run: async (i, s) => ((await ctx.gate(s)) ? (ctx.unread() ?? ctx.switchTab(i.tab, s)) : cancelled()),
     },
     {
       name: 'close_tab',
       description: "Close a helper tab this task opened, once you are done with it. A helper tab the user has looked at is left open for them instead, and leaves this task's tabs. The main tab is never closed. Closing the working tab goes back to the main tab.",
       inputSchema: obj({ tab: TAB }, ['tab']),
       label: (i) => `Closing tab ${i.tab}`,
-      run: async (i, s) => ((await ctx.gate(s)) ? ctx.closeTab(i.tab, s) : cancelled()),
+      run: async (i, s) => ((await ctx.gate(s)) ? (ctx.unread() ?? ctx.closeTab(i.tab, s)) : cancelled()),
     },
     {
       name: 'navigate_history',

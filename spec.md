@@ -478,7 +478,7 @@ The rebuilt history is, in order:
 
 On a Claude model the reasoning (thinking) is removed from the kept assistant messages, and likewise after old screenshots or tool results are dropped: Claude refuses a thinking block once anything before it has changed. The host also forgets its last page snapshot, so the next report is a whole one.
 
-The summary request sends the whole history with the same instructions and tool definitions, tool use switched off and a final request to summarize, with at most 4,000 output tokens. An empty, cut-off or failed summary leaves the history as it was, and the task carries on. Stop cancels a summary. Its tokens count toward the session's usage. A message the user sends while it is written is read before the next action. The activity log says that the conversation was compacted and how many messages the summary replaced.
+The summary request sends the whole history with the same instructions and tool definitions, tool use switched off and a final request to summarize, with at most 16,000 output tokens, never more than the model's own limit, since models that think count their thinking against it. An empty, cut-off or failed summary leaves the history as it was, and the task carries on. Stop cancels a summary. Its tokens count toward the session's usage. A message the user sends while it is written is read before the next action. The activity log says that the conversation was compacted and how many messages the summary replaced.
 
 `/compact` runs the same compaction between turns, without the host note and without the growth rule. A conversation with nothing older than the last six steps is left alone and the sidebar says there is nothing to summarize yet.
 

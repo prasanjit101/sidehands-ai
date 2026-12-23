@@ -196,7 +196,8 @@ Screenshots and page observations make up most of the context (spec §7.2).
     `steer()` without `host` count as the user's. An earlier note is removed.
   - With nothing older than the last 6 steps to summarize, nothing changes and no request is made.
   - The request sends the whole history with the same instructions and tool definitions (no `execute`),
-    `toolChoice: 'none'`, and at most 4,000 output tokens, so the cached prefix is reused. Anything but a clean `stop`
+    `toolChoice: 'none'`, so the cached prefix is reused. At most 16,000 output tokens, and never more than the model's
+    own limit: thinking counts against it. Anything but a clean `stop`
     with text is a failure.
   - Success emits `{type:'compacted', replaced}` (`engine.compacted {kind:'summary', messages}`). A failure inside a turn
     leaves the history as it was and the turn carries on (`engine.compaction_failed {error, status}`); `compact()`

@@ -434,7 +434,7 @@ describe('a queued message that meets a recording', () => {
     await new Promise((r) => setTimeout(r, 20));
     saved();
     expect(await recording).toMatchObject({ ok: true });
-    await vi.waitFor(() => expect(p.activity().some((e) => e.kind === 'error' && /recording/.test(e.text))).toBe(true));
+    await vi.waitFor(() => expect(p.activity().some((e) => e.kind === 'error' && /being recorded/.test(e.text))).toBe(true));
     expect(h.inputs).toHaveLength(1);
   });
 });
@@ -2586,6 +2586,71 @@ describe('the first-entry check (record and repeat design, section 5)', { timeou
     await vi.waitFor(() => expect(h.inputs).toHaveLength(2));
     void report(2, 120);
     await p.card();
+    await p.send({ type: 'stop', sessionId: p.sessionId });
+  });
+
+  test('Stop on the card keeps the progress: Resume reads it (the first entry is not done again)', async () => {
+    const p = await running();
+    void report(1, 120, 'done: Acme Ltd, next: Globex');
+    await p.answer('stop');
+    await vi.waitFor(() => expect(p.state()?.session?.status).toBe('stopped'));
+    await p.send({ type: 'resume', sessionId: p.sessionId });
+    await vi.waitFor(() => expect(h.instructions).toHaveLength(2));
+    expect(h.instructions[1]).toContain('Latest progress the agent reported: 1 of 120 done: done: Acme Ltd, next: Globex');
+    await p.send({ type: 'stop', sessionId: p.sessionId });
+  });
+
+  test('a worker that restarts with the card up keeps the progress too, with tokens redacted', async () => {
+    const p = await running();
+    void report(1, 120, 'done: Acme Ltd, token=abc123def456ghi789');
+    await p.card();
+    await vi.waitFor(async () => expect(await store.activity(p.sessionId, 50)).toContainEqual(expect.objectContaining({ tool: 'update_progress' })));
+    const restarted = new SessionController();
+    await restarted.ready;
+    const again = connect(restarted, p.tabId);
+    await vi.waitFor(() => expect(again.state()?.session?.status).toBe('interrupted'));
+    expect(await again.send({ type: 'resume', sessionId: p.sessionId })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(h.instructions).toHaveLength(2));
+    expect(h.instructions[1]).toContain('Latest progress the agent reported: 1 of 120 done: done: Acme Ltd');
+    expect(h.instructions[1]).not.toContain('abc123def456ghi789');
+    await again.send({ type: 'stop', sessionId: p.sessionId });
+  });
+
+  test('a check still due does not carry the old action count into the next turn', async () => {
+    const p = await running();
+    for (let i = 0; i < 20; i++) await press();
+    h.end({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(p.state()?.session?.status).toBe('idle'));
+    await p.send({ type: 'message', sessionId: p.sessionId, text: 'and the next page' });
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(2));
+    for (let i = 0; i < 30; i++) expect(await press()).toMatchObject({ status: 'success' });
+    await p.noCard();
+    void press();
+    await p.card();
+    await p.send({ type: 'stop', sessionId: p.sessionId });
+  });
+
+  test('switch_tab and close_tab wait for the message to be read, like open_tab', async () => {
+    const p = await running();
+    void report(1, 120);
+    await p.answer('provide_info', 'Stay on this page.');
+    for (const name of ['switch_tab', 'close_tab']) {
+      expect(await run(name, { tab: p.tabId })).toMatchObject({ status: 'rejected', summary: UNREAD });
+    }
+    await p.send({ type: 'stop', sessionId: p.sessionId });
+  });
+
+  test('an action script held behind a message is refused and asks for no approval', async () => {
+    const p = await running();
+    let ran = 0;
+    h.runScript = async () => (ran++, { outcome: { status: 'success', summary: 'ran' }, observed: { navigated: false, network: false, dialog: false } }) as never;
+    void report(1, 120);
+    await p.card();
+    const script = run('run_script', { mode: 'action', purpose: 'p', code: '() => 1', effects: ['ui_state'] });
+    await p.answer('provide_info', 'Stop there.');
+    expect(await script).toMatchObject({ status: 'rejected', summary: UNREAD });
+    await p.noCard();
+    expect(ran).toBe(0);
     await p.send({ type: 'stop', sessionId: p.sessionId });
   });
 

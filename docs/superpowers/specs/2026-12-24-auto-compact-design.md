@@ -89,7 +89,7 @@ lowering them is the main way to make long runs cheaper. Decide after the first 
 
 **The summary request** sends the whole history with the same instructions and tools, tool use switched off, and a final
 "summarize now" message. That keeps the cached prefix and avoids histories some providers refuse. Raise the output cap from
-1,500 to 4,000 tokens, and reject an empty or cut-off summary. On failure, keep the history and carry on.
+1,500 to 16,000 tokens (never more than the model's own limit): models that think count their thinking against it. Reject an empty or cut-off summary. On failure, keep the history and carry on.
 
 ### 3. Progress
 

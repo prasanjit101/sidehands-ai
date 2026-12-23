@@ -191,6 +191,19 @@ const gate = () => {
 };
 const tick = () => new Promise((r) => setTimeout(r, 20));
 
+/** A model step that calls tools, in the Gateway's stream format. */
+const calls = (...list: [name: string, input: object][]) => () => {
+  const parts = [
+    ...list.map(([toolName, input], i) => ({ type: 'tool-call', toolCallId: `${toolName}-${requests.length}-${i}`, toolName, input: JSON.stringify(input) })),
+    {
+      type: 'finish',
+      finishReason: { unified: 'tool-calls', raw: 'tool-calls' },
+      usage: { inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 4, text: 4, reasoning: 0 } },
+    },
+  ];
+  return new Response(parts.map((p) => `data: ${JSON.stringify(p)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } });
+};
+
 // --- Start, stream, stop ----------------------------------------------------------------------------------------------
 
 describe('recording a tab', () => {
@@ -328,7 +341,7 @@ describe('when a recording is refused', () => {
     await p.send({ type: 'stop', sessionId: stopped });
     await p.status('stopped');
     expect(await q.record()).toMatchObject({ ok: true });
-    const error = expect.stringContaining('recording');
+    const error = expect.stringContaining('A tab is being recorded. Press Done or Cancel in its sidebar first.');
     expect(await p.send({ type: 'resume', sessionId: stopped })).toMatchObject({ ok: false, error });
     expect(await idle.send({ type: 'message', sessionId: followUp, text: 'again' })).toMatchObject({ ok: false, error });
     expect(await idle.send({ type: 'start', tabId: idle.tabId, task: 'again', modelId: MODEL })).toMatchObject({ ok: false, error });
@@ -348,6 +361,7 @@ describe('when a recording is refused', () => {
       { type: 'tidy_steps', tabId: 1, steps: SAVE },
       { type: 'start', tabId: 1, task: 't', modelId: MODEL, recorded: 'yes' },
       { type: 'message', sessionId: 's', generation: 1, text: 't', recorded: 1 },
+      { type: 'resume', sessionId: 's', generation: 1, text: 't', recorded: 'yes' },
     ]) {
       expect(parseCommand({ id: 'c', ...bad }), JSON.stringify(bad).slice(0, 80)).toEqual({ ok: false, id: 'c', error: 'Invalid command.' });
     }
@@ -358,6 +372,7 @@ describe('when a recording is refused', () => {
       { type: 'tidy_steps', tabId: 1, steps: SAVE, modelId: MODEL },
       { type: 'start', tabId: 1, task: 't', modelId: MODEL, recorded: true },
       { type: 'message', sessionId: 's', generation: 1, text: 't', recorded: true },
+      { type: 'resume', sessionId: 's', generation: 1, text: 't', recorded: true },
     ]) {
       expect(parseCommand({ id: 'c', ...ok })).toEqual({ ok: true, cmd: { id: 'c', ...ok } });
     }
@@ -593,6 +608,23 @@ describe('a recorded message is kept as the routine (section 5, Resume)', () => 
     expect(block(requests[2]!)).toBe(ROUTINE);
   });
 
+  test('steps left in the box and sent with Resume are kept whole, and the check is due', async () => {
+    const p = await sidebar();
+    replies.push(never);
+    const sessionId = await p.start('Open the contacts');
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    await p.send({ type: 'stop', sessionId });
+    await p.status('stopped');
+    const long = `${HEADER}\n${'x'.repeat(4_400)} END`;
+    replies.push(calls(['update_progress', { done: 1, total: 120, note: 'Acme Ltd' }]));
+    expect(await p.send({ type: 'resume', sessionId, text: long, recorded: true })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(requests.length).toBeGreaterThan(1));
+    expect(block(requests[1]!)).toBe(long);
+    expect(JSON.stringify(requests[1]!.body.prompt.at(-1))).toContain(' END');
+    await vi.waitFor(() => expect(p.state()?.session?.pendingAttention?.category).toBe('first_entry'));
+    await p.send({ type: 'stop', sessionId });
+  });
+
   test('a recording that is the task itself is not repeated; a message without the mark is no routine', async () => {
     const p = await sidebar();
     const sessionId = await p.start(ROUTINE, { recorded: true });
@@ -654,18 +686,6 @@ describe('a recorded message is kept as the routine (section 5, Resume)', () => 
 // --- The first-entry check against the real engine (section 5) --------------------------------------------------------
 
 describe('a correction from the first-entry card (section 5)', () => {
-  /** A model step that calls tools, in the Gateway's stream format. */
-  const calls = (...list: [name: string, input: object][]) => () => {
-    const parts = [
-      ...list.map(([toolName, input], i) => ({ type: 'tool-call', toolCallId: `${toolName}-${requests.length}-${i}`, toolName, input: JSON.stringify(input) })),
-      {
-        type: 'finish',
-        finishReason: { unified: 'tool-calls', raw: 'tool-calls' },
-        usage: { inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 4, text: 4, reasoning: 0 } },
-      },
-    ];
-    return new Response(parts.map((p) => `data: ${JSON.stringify(p)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } });
-  };
   const results = (r: ModelRequest, name: string) =>
     r.body.prompt.filter((m) => m.role === 'tool').flatMap((m) => m.content).filter((c: any) => c.toolName === name).map((c: any) => JSON.stringify(c.output));
 

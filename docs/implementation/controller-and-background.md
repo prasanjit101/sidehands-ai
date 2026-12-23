@@ -53,8 +53,7 @@ export function panelPortTabId(port, extensionId, panelUrl): number | null;
 export function parseCommand(raw): { ok: true; cmd: PanelCommand } | { ok: false; id: string; error: string };
 export class TurnBudget { started(tool); action(tool, args); request(); toolEnded(isError) }
 
-// lib/session/recovery.ts
-export const RECOVERY_MAX_CHARS = 5_000;
+// lib/session/recovery.ts (RECOVERY_MAX_CHARS, 5,000, is in lib/shared/limits.ts)
 export function buildRecoverySummary(input: { task; activity; actions }, maxChars?): string;
 export function unfinishedActions(activity, actions): ActionRecord[];   // open (prepared/dispatched/uncertain) after the latest finish or answered recovery card
 export function actionLine(a: ActionRecord): string;                     // one sanitized line, for the recovery card
