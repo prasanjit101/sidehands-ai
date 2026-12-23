@@ -286,10 +286,10 @@ function quoted(text: string): { rest: string; inside: string[] } {
   return { rest, inside };
 }
 
-// Ideographic and full-width full stops work as dots in a host name. Only before a Latin letter or a digit, or every
-// Chinese or Japanese sentence would read as one.
+// Ideographic and full-width full stops work as dots in a host name. The ideographic one does not count before Han or
+// kana, or every Chinese or Japanese sentence would read as an address; so `例え。中国` passes, which cannot be told apart.
 const addresses = (text: string) =>
-  (text.replace(/[。．｡](?=[\p{Script=Latin}\p{N}])/gu, '.').match(ADDRESS) ?? []).map((a) => a.replace(/[.,;:!?]+$/, ''));
+  (text.replace(/[．｡]|。(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])/gu, '.').match(ADDRESS) ?? []).map((a) => a.replace(/[.,;:!?]+$/, ''));
 const markers = (text: string) => text.match(/ask me\)/g)?.length ?? 0;
 
 /** True when a tidied text may replace the recorded one (section 2, "The result is checked in code"). */

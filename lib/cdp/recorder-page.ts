@@ -67,6 +67,7 @@ const SOURCE = String.raw`(function () {
     return out;
   };
   var tidy = function (s) { return String(s || '').replace(/\s+/g, ' ').trim(); };
+  // Its second argument is a length: never hand it to map() as it is, which would pass the index there.
   var text = function (e, max) { return tidy(parts(e, max).join('')); };
   var cut = function (s) { return String(s || '').slice(0, 300); };
 
@@ -88,7 +89,7 @@ const SOURCE = String.raw`(function () {
       return t ? text(t) || hiddenCaption(t) : '';
     }).join(' '));
   };
-  var labels = function (e) { return tidy(list(prop(e, 'labels')).map(text).join(' ')); };
+  var labels = function (e) { return tidy(list(prop(e, 'labels')).map(function (l) { return text(l); }).join(' ')); };
   // The text before a field, nearest first, back to another field's words, the row or the form; visit() returns true
   // to end it. Not for editable areas: what stands before a chat box is usually the last message.
   var backwards = function (e, visit) {
@@ -220,7 +221,7 @@ const SOURCE = String.raw`(function () {
         // Header rows have no data cells and are not counted.
         all = list(tag(box) === 'TABLE' ? prop(box, 'rows') : call(box, 'querySelectorAll', '[role="row"]'))
           .filter(function (r) { return call(r, 'querySelector', cellsOf); });
-        first = list(prop(e, 'children')).map(text).filter(Boolean)[0];
+        first = list(prop(e, 'children')).map(function (c) { return text(c); }).filter(Boolean)[0];
       } else {
         if (!box) return undefined;
         all = list(prop(box, 'children')).filter(kind === 'item' ? isItem : isCard);

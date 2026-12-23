@@ -337,6 +337,7 @@ describe('isFaithful: ways around the check', () => {
   test.each([
     '203.0.113.9', '203.0.113.9/steal', '[2001:db8::1]/x', '//[::1]/x', 'localhost', 'localhost:8080/x', 'intranet:8080', '//intranet/x',
     'evil。com/x', 'evil．com', 'пример.рф/x', '例え.テスト',
+    'пример。рф', '例え．中国', '例え｡中国',
   ])('refuses the new address %s', (address) => {
     expect(isFaithful(recorded, `1. Open ${address}`)).toBe(false);
   });
@@ -382,6 +383,8 @@ describe('isFaithful: quote marks by class, and what it must still accept', () =
     ['apostrophes', `Goal: it's the contact’s turn, don't skip [any] (one)\n${one}`],
     ['Japanese', `Goal: 連絡先の状態を更新する。次に保存する。（全員）\n${one}`],
     ['German', `Goal: Ändere den Status. Speichere danach die Änderung für jeden Kontakt.\n${one}`],
+    // Cannot be told from a sentence.
+    ['an ideographic full stop between Han characters', `Goal: 例え。中国\n${one}`],
     ['a recorded name with marks of its own', '1. Click "Bob\'s 【VIP】 files"'],
   ])('accepts %s', (_what, tidied) => {
     expect(isFaithful(recorded, tidied)).toBe(true);

@@ -524,3 +524,24 @@ test('modifier clicks say which key; mouse back and forward are no step', async 
     '(Not recorded: Shift+click on "Edit") (row 2, "Initech", table "Contacts")',
   ]);
 });
+
+// Task re-review, fix round 3.
+
+test('every label of a field is read in full, and every cell of a row', async ({ page }) => {
+  await page.goto(fixtureUrl('recorder.html'));
+  await page.evaluate(() => {
+    const div = document.createElement('div');
+    div.innerHTML =
+      '<label for="twice">Value</label> <label for="twice"><b>Paste</b> the <i>one</i> from your <span>API key</span></label> <input id="twice">' +
+      '<table aria-label="Accounts"><tr><td><input type="checkbox"></td><td><b>Acme</b> Ltd</td><td><button id="open-acme">Open</button></td></tr></table>';
+    document.getElementById('worded')!.append(div);
+  });
+  const r = await record(page);
+  await page.fill('#twice', 'zq7x');
+  await page.click('#open-acme');
+  await expect.poll(() => r.messages.length).toBe(2);
+  const [typed, click] = r.messages.map((m) => JSON.parse(m));
+  expect(r.messages.join('\n')).not.toContain('zq7x');
+  expect(typed).toMatchObject({ secret: true, name: 'Value Paste the one from your API key' });
+  expect(click.place).toMatchObject({ kind: 'row', text: 'Acme Ltd' });
+});
