@@ -2711,6 +2711,17 @@ test('J35 a table row is clicked by the text of a cell; an ambiguous text is ref
   expect(await tabs()).toBe(before);
 });
 
+/** Whether the extension holds a debugger session on the tab (Playwright's own sessions don't count). */
+const attached = (ext: ExtensionBrowser, tabId: number) =>
+  ext.sw.evaluate(
+    (tabId) =>
+      chrome.debugger.sendCommand({ tabId }, 'Runtime.evaluate', { expression: '1' }).then(
+        () => true,
+        () => false,
+      ),
+    tabId,
+  );
+
 // J36 — record and repeat §2, §4, §6: the worker records a real tab, a cross-origin frame and a page load included,
 // streams the numbered steps, has them tidied from nothing but the steps, and leaves the page's own dialogs to the user.
 test('J36 recording a tab streams its steps, the tidy-up sends only them, and nothing stays attached', async ({ ext }) => {
@@ -2735,19 +2746,8 @@ test('J36 recording a tab streams its steps, the tidy-up sends only them, and no
   const streamed = () =>
     sb.evaluate(() => ((window as any).__rec.got as any[]).filter((m) => m.type === 'recording').at(-1)?.steps ?? '') as Promise<string>;
   const step = (line: string | RegExp) => expect.poll(streamed).toMatch(line);
-  /** Whether the extension holds a debugger session on A (Playwright's own sessions don't count). */
-  const attached = () =>
-    ext.sw.evaluate(
-      (tabId) =>
-        chrome.debugger.sendCommand({ tabId }, 'Runtime.evaluate', { expression: '1' }).then(
-          () => true,
-          () => false,
-        ),
-      a.tabId,
-    );
-
   expect(await command({ type: 'record_start', tabId: a.tabId })).toMatchObject({ ok: true });
-  expect(await attached()).toBe(true);
+  expect(await attached(ext, a.tabId)).toBe(true);
   await a.page.bringToFront();
   await a.page.locator('#add').click();
   await step('1. Click button "Add note"');
@@ -2798,7 +2798,7 @@ test('J36 recording a tab streams its steps, the tidy-up sends only them, and no
   const steps = stopped.data!.steps;
   expect(steps).toBe(await streamed());
   expect(steps.split('\n')[0]).toBe(`Recorded steps, starting at ${fixtureUrl('routine.html')}:`);
-  expect(await attached()).toBe(false);
+  expect(await attached(ext, a.tabId)).toBe(false);
 
   const tidied = 'Goal: add a note.\n1. Click "Add note"\n2. Type "Acme" in "Company"';
   let request: ModelRequest | undefined;
@@ -2813,7 +2813,7 @@ test('J36 recording a tab streams its steps, the tidy-up sends only them, and no
   expect(userTexts(request!)).toEqual([steps]);
   expect(offeredTools(request!)).toEqual([]);
   expect(request!.raw).not.toContain('page_observation');
-  expect(await attached()).toBe(false);
+  expect(await attached(ext, a.tabId)).toBe(false);
   await sb.evaluate(() => (window as any).__rec.port.disconnect());
 });
 
@@ -3125,8 +3125,10 @@ test('J39b a recording that ends by itself keeps its steps, and so does a restar
   await addNote(a, sb, 1);
   const both = await box(sb).inputValue();
   expect(both.startsWith(first)).toBe(true);
-  // The sidebar reconnects to a worker that knows nothing of the recording.
+  // The sidebar reconnects to a worker that knows nothing of the recording, and lets go of the tab it was left with.
+  expect(await attached(ext, a.tabId)).toBe(true);
   await restartWorker(ext);
+  await expect.poll(() => attached(ext, a.tabId)).toBe(false);
   await expect(box(sb)).not.toHaveAttribute('readonly', { timeout: 20_000 });
   await expect(box(sb)).toHaveValue(both);
   await expect(sb.getByText('Recording stopped. The steps are as recorded.')).toBeVisible();
@@ -3360,4 +3362,176 @@ test('J43 a sidebar shown over another tab takes no steps and holds the tidy tex
   await box(sb).focus();
   await sb.keyboard.press('ControlOrMeta+z');
   await expect(box(sb)).toHaveValue(recorded);
+});
+
+// --- Repeating a recording (record and repeat §5) -------------------------------------------------------------------
+
+/** How often each row of entries.html was saved. */
+const saves = (page: Page) => page.locator('#orders tbody tr').evaluateAll((rows) => rows.map((r) => Number((r as HTMLElement).dataset.saves)));
+// CSS selectors: the role and label ones trip over the fixture's form with fields named like DOM properties.
+const openFirstOrder = (a: Tab) => a.page.locator('#orders tbody tr:first-child td:first-child').click();
+
+// J44 — the whole feature: one order is changed by hand while recording, the tidied steps are sent "for every contact",
+// and the scripted model does the 30 rows from what it is sent: the values from the recording, the next row from the
+// page. It reports each one, so the first-entry card comes up after the first, and 6 requests a row pass the request
+// limit, so the conversation is compacted on the way.
+test('J44 one recorded change is repeated on all 30 rows, each once, with the first checked and across a compaction', async ({ ext }) => {
+  const a = await tab(ext, 'entries.html');
+  const sb = await sidebarWindow(ext, a.tabId);
+  await record(sb);
+  await openFirstOrder(a);
+  await a.page.locator('#status').click();
+  await a.page.keyboard.type('Paid');
+  await a.page.locator('#edit button').click();
+  await expect(box(sb)).toHaveValue(/1\. Click "ORD-101" \(row 1, "ORD-101", table "Orders"\)\n2\. Type "Paid" in "Status"\n3\. Click button "Save"/);
+  stub!.script((req) => {
+    const steps = userTexts(req)[0]!.split('\n').filter((l) => /^\d+\. /.test(l));
+    return done(['Goal: change an order.', 'For each order:', ...steps, 'Changes each time: the order.'].join('\n'));
+  });
+  await press(sb, 'Done');
+  await expect(box(sb)).toHaveValue(/For each order:/);
+  await sb.keyboard.type('Do this for every contact.');
+  await a.page.reload(); // the hand-made change is gone: every row is the agent's to do
+
+  let summaries = 0;
+  let reported = 0;
+  const model = (req: ModelRequest) => {
+    if (isSummaryRequest(req)) {
+      summaries++;
+      return done('The orders that already show the new status are verified. Carry on with the first that does not.');
+    }
+    const task = userTexts(req)[0]!;
+    expect(task).toContain('Do this for every contact.');
+    const [, value, field] = /Type "([^"]*)" in "([^"]*)"/.exec(task)!;
+    const button = /Click button "([^"]*)"/.exec(task)![1];
+    const look = () => callTool('inspect_page', {});
+    const read = () => callTool('extract', { ref: ref(req, /table "Orders"/) });
+    // At the start, and after a compaction, the last word is the host's: look before anything else.
+    if (req.body.prompt.at(-1)!.role === 'user') return look();
+    const results = toolResults(req);
+    switch (results.at(-1)!.toolName) {
+      case 'inspect_page':
+        return snapshotText(req).includes(`textbox "${field}"`) ? callTool('fill', { ref: ref(req, new RegExp(`textbox "${field}"`)), value }) : read();
+      case 'fill':
+        return callTool('click', { ref: ref(req, new RegExp(`button "${button}"`)) });
+      case 'click':
+        return lastOutcome(req)!.summary.includes('text match') ? look() : read();
+      case 'finish':
+        return done();
+    }
+    // After a read or a report: what the page showed last says which rows are left.
+    const table = lastOutcome({ ...req, body: { prompt: [{ role: 'tool', content: [results.findLast((r) => r.toolName === 'extract')] }] } })!.data.text as string;
+    const rows = [...table.matchAll(/(ORD-\d+)\s+Customer \d+\s+(\w+)/g)];
+    expect(rows).toHaveLength(30);
+    const changed = rows.filter((r) => r[2] === value).length;
+    const next = rows.find((r) => r[2] !== value)?.[1];
+    const click = () => callTool('click', { ref: ref(req, /table "Orders"/), text: next });
+    if (changed > reported) {
+      reported = changed;
+      const report = callTool('update_progress', { done: changed, total: 30, note: `Changed ${changed}.` });
+      // The first time the model carries on in the same response, as a real one may: the card has to hold that click.
+      return changed === 1 ? [report[0]!, ...click()] : report;
+    }
+    return next ? click() : callTool('finish', { status: 'success', summary: 'Changed every order.', evidence: 'All 30 rows show Paid.' });
+  };
+  stub!.script(...Array.from({ length: 260 }, () => model));
+  await sb.getByRole('button', { name: 'Start', exact: true }).click();
+
+  const c = card(sb);
+  await expect(c.getByRole('heading', { name: 'Check the first one' })).toBeVisible({ timeout: 30_000 });
+  stub!.rethrow();
+  await expect(c).toContainText('1 of 30');
+  const asked = stub!.requests.length;
+  await sleep(500); // nothing to wait for: this is the time a held click would have had to go out
+  expect(await saves(a.page)).toEqual([1, ...Array(29).fill(0)]);
+  await expect(a.page.locator('body')).toHaveAttribute('data-opens', '1');
+  expect(stub!.requests).toHaveLength(asked);
+  await c.getByRole('button', { name: 'Continue' }).click();
+
+  await expect(statusOf(sb)).toHaveText(/Completed/, { timeout: 90_000 });
+  stub!.rethrow();
+  expect(await saves(a.page)).toEqual(Array(30).fill(1));
+  await expect(a.page.locator('body')).toHaveAttribute('data-opens', '30');
+  expect(summaries).toBeGreaterThanOrEqual(1);
+  await openSteps(sb);
+  await expect(activityLog(sb).getByText(COMPACTED).first()).toBeVisible();
+});
+
+// J45 — the backstop: a message with a recording, and a model that never says how far it is.
+test('J45 a model that never reports is paused after 30 actions, and Stop ends the task there', async ({ ext }) => {
+  const a = await tab(ext, 'entries.html');
+  const sb = await sidebarWindow(ext, a.tabId);
+  await record(sb);
+  await openFirstOrder(a);
+  await expect(box(sb)).toHaveValue(/1\. Click "ORD-101"/);
+  stub!.script(400); // the steps stay as recorded
+  await press(sb, 'Done');
+  await expect(sb.getByText('The steps couldn’t be tidied up')).toBeVisible({ timeout: 15_000 });
+  await a.page.reload();
+
+  let n = 0;
+  let table = '';
+  const model = () => callTool('click', { ref: table, text: `ORD-${101 + (n++ % 30)}` });
+  stub!.script(
+    callTool('inspect_page', {}),
+    (req) => {
+      table = ref(req, /table "Orders"/);
+      return model();
+    },
+    ...Array.from({ length: 40 }, () => model),
+  );
+  await sb.getByRole('button', { name: 'Start', exact: true }).click();
+  const c = card(sb);
+  await expect(c).toContainText('30 steps without saying how far it is', { timeout: 40_000 });
+  stub!.rethrow();
+  await expect(a.page.locator('body')).toHaveAttribute('data-opens', '30');
+  await c.getByRole('button', { name: 'Stop task' }).click();
+  await expect(statusOf(sb)).toHaveText(/Stopped/);
+  await expect(a.page.locator('body')).toHaveAttribute('data-opens', '30'); // the 31st click never went out
+  expect(n).toBe(31);
+});
+
+// J46 — Resume: a new conversation cuts the earlier messages short, but gets the recording whole, and checks its first
+// entry once more.
+test('J46 Stop and Resume after a recording sent as a follow-up: the model still gets all of it', async ({ ext }) => {
+  const a = await tab(ext, 'routine.html');
+  const sb = await sidebarWindow(ext, a.tabId);
+  stub!.script(done('Looked.'));
+  await startTask(sb, 'Look at this page.');
+  await expect(sb.getByText('Looked.')).toBeVisible({ timeout: 30_000 });
+  await expect(statusOf(sb)).toHaveText(/Idle/);
+  await record(sb);
+  await addNote(a, sb, 1);
+  await a.page.locator('#company').click();
+  await a.page.keyboard.type('Acme');
+  await expect(box(sb)).toHaveValue(/2\. Type "Acme" in "Company"/);
+  stub!.script(400);
+  await press(sb, 'Done');
+  await expect(sb.getByText('The steps couldn’t be tidied up')).toBeVisible({ timeout: 15_000 });
+  await sb.keyboard.type('Do this for every company I named before, one at a time, check each one before you go on, leave the archived ones as they are, and tell me at the end which ones you skipped and why you did.');
+  const message = (await box(sb).inputValue()).trim();
+  expect(message.length).toBeGreaterThan(280); // more than the summary of earlier work keeps of a later message
+
+  // The first entry is checked, then the task is stopped with the next request on its way.
+  const first = card(sb).getByRole('heading', { name: 'Check the first one' });
+  stub!.script(callTool('update_progress', { done: 1, total: 10, note: 'first' }));
+  const running = hold('Too late.');
+  await sb.getByRole('button', { name: 'Send', exact: true }).click();
+  await card(sb).getByRole('button', { name: 'Continue' }).click();
+  await expect.poll(() => running.request()).toBeDefined();
+  await sb.getByRole('button', { name: 'Stop', exact: true }).click();
+  await expect(statusOf(sb)).toHaveText(/Stopped/, { timeout: 20_000 });
+  running.release();
+
+  let resumed: ModelRequest | undefined;
+  stub!.script((req) => {
+    resumed = req;
+    return callTool('update_progress', { done: 1, total: 10, note: 'first' });
+  });
+  await sb.getByRole('button', { name: 'Resume', exact: true }).click();
+  await expect(first).toBeVisible({ timeout: 30_000 });
+  const system = resumed!.body.prompt.find((m) => m.role === 'system')!.content as string;
+  expect(system).toContain(`<routine>\n${message}\n</routine>`);
+  await card(sb).getByRole('button', { name: 'Stop task' }).click();
+  await expect(statusOf(sb)).toHaveText(/Stopped/);
 });

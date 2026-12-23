@@ -37,7 +37,7 @@
     <button type="button" onclick="document.body.dataset.deleted = '1'">Delete</button>
   </div>
 </section>
-<!-- The open order; an edit form can go in here. -->
+<!-- The open order. -->
 <section id="detail" aria-live="polite"></section>
 <!-- A card that is mostly a link into a new tab: clicking the card would click the link. -->
 <section aria-label="Offers">
@@ -47,12 +47,22 @@
     <p>Ends soon</p>
   </div>
 </section>
+<!-- The open order's edit form. Each row counts its saves, so a journey can tell that it was changed exactly once. -->
+<section aria-label="Edit order" id="edit"></section>
 <script>
   const body = document.querySelector('#orders tbody');
   for (let i = 1; i <= 30; i++) {
     const row = body.insertRow();
     for (const value of [`ORD-${100 + i}`, `<b>Customer</b> ${i}`, 'Pending<button type="button">Edit</button>']) row.insertCell().innerHTML = value;
+    row.dataset.saves = '0';
     row.addEventListener('click', () => {
+      const edit = document.getElementById('edit');
+      edit.innerHTML = '<p><label for="status">Status</label> <input id="status" autocomplete="off"></p><button type="button">Save</button>';
+      edit.querySelector('button').addEventListener('click', () => {
+        row.cells[2].firstChild.textContent = edit.querySelector('input').value;
+        row.dataset.saves = String(Number(row.dataset.saves) + 1);
+        edit.innerHTML = '';
+      });
       document.getElementById('detail').textContent = `Opened ${row.cells[0].textContent}`;
       document.body.dataset.opens = String(Number(document.body.dataset.opens ?? 0) + 1);
     });

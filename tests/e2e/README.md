@@ -84,6 +84,8 @@ for manual checks.
 
 | Page | Purpose |
 | --- | --- |
+| `entries.html` | 30 orders opened by clicking the row (no row has a ref), with an edit form that counts each row's saves; cards and a form that `click` with `text` has to refuse or see through |
+| `routine.html`, `recorder.html` | Recording: a button, a field, a cross-origin frame, an alert, a file input, a link; every kind of step and secret field |
 | `user-tab.html` | Tab B, the user's own work: fixed textarea `#notes`, tall page, solid blue |
 | `form.html` | text, email, password, textarea, select, checkbox, radio, submit → `#confirmation` (never echoes the password); hover target (a button, so it gets a ref); last-key log; page-world global `fixtureMarker` |
 | `controlled.html` | React-like controlled input: state changes only through `input` events, a value tracker swallows events after a bare `.value =`, and blur re-renders |
@@ -244,6 +246,18 @@ messages stream events. Such a request's body (`messages`) is also given a `prom
 | J32 | A54 | A step reports 450,000 input tokens: compacted between two steps, and the task completes. |
 | J33 | A55 | Stop while the summary request is held: it is aborted, the task is Stopped, nothing more is sent. |
 | J34 | A55 | A summary that fails with HTTP 500 on every attempt: nothing is dropped and the task completes. A short `retry-after-ms` on the scripted error keeps the SDK's retries quick. |
+| J35 | record and repeat | `click` with `text`: a table row is clicked by a cell's or its own text; a text that matches several elements is refused; so is a card whose centre is a new-tab link or shows a button on hover. |
+| J36 | A56 A57 A58 | The worker records a real tab, a cross-origin frame and a page load: numbered steps arrive as they happen. The page's alert and file picker stay the user's, no task starts anywhere meanwhile, nothing stays attached, and the tidy-up request holds only the steps and offers no tools. |
+| J37 / b / c | A57 | The sidebar: Record, live steps, Done, the tidied text below the cursor, Cmd/Ctrl+Z back to the recorded steps. A failed tidy-up keeps them; Cancel removes them and asks the model nothing; an edited step and an input method in use are not overwritten. |
+| J38 / b | A58 A61 | A hidden sidebar takes no steps and leaving the chat view ends the recording; the sent message is checked on its first entry. Sending during a tidy-up sends the steps as recorded. |
+| J39 / b / c | A58 | A page that does not answer; a recording ended by the browser or by a restarted worker (which lets go of the tab) keeps its steps; a 4,500-character recording. |
+| J40–J43 | A57 A58 | Steps brought back by paste or undo are still sent as a recording; a tidied text waits while the box is out of sight or over another tab, where no step is taken either. |
+| J44 | A59 A60 | One order of 30 is changed while recording; the steps are sent "for every contact" and the scripted model works from what it is sent. The first-entry card holds the next click; each row is saved exactly once, across a compaction. |
+| J45 | A62 | A model that never reports is paused after 30 actions; Stop ends the task and the 31st click never goes out. |
+| J46 | A63 | A recording sent as a follow-up, Stop, Resume: the new conversation gets the whole message, and its first entry is checked again. |
+
+`recorder.spec.ts` runs the recorder's own page script on real pages without the extension: each kind of step, the secret
+rules, and that scripted events add nothing (A56).
 
 Latest (2026-10-21, Phase 1 leftovers): Chromium 156, both projects: 53 passed, 5 skipped. Chrome for Testing
 142.0.7444.175, `default`: 48 passed, 5 skipped, P3 included (see the harness notes on P3 and `openSidePanel`). Edge
