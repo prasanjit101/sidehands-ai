@@ -597,6 +597,23 @@ describe('click by text (record and repeat §5)', () => {
     expect(tab.mouse).toEqual(['mouseMoved']);
   });
 
+  test('a control that hover swaps for another one under the point is not pressed', async () => {
+    const link = new El('A', { text: 'Open', href: '/open' });
+    const button = new El('BUTTON', { text: 'Delete', type: 'button', hidden: '' });
+    const row = tr(td('Acme'), td('Ltd'), new El('TD', {}, link, button));
+    const doc = new FakeDoc(new El('TABLE', {}, row));
+    doc.hit = link;
+    const tab = pageTab(doc, { 9: doc.body.children[0]! });
+    tab.page.onMouse = () => {
+      link.attrs.hidden = '';
+      delete button.attrs.hidden;
+      doc.hit = button;
+    };
+    const out = await click(tab.t, tab.refs, { ref: tab.ref(9, 'table', 'Orders'), text: 'Acme Ltd Open' }, live());
+    expect(out).toMatchObject({ status: 'not_interactable', summary: expect.stringContaining('a control appeared under the pointer') });
+    expect(tab.mouse).toEqual(['mouseMoved']);
+  });
+
   test('a control that was under the point before the hover, or appears away from it, does not stop the click', async () => {
     const button = () => new El('BUTTON', { text: 'Delete', type: 'button' });
     for (const r of [await hovering(button(), { before: true }), await hovering(button(), { under: false })]) {

@@ -12,6 +12,8 @@ const ACK_TIMEOUT_MS = 10_000;
 /** A multi-line box may take 20 looks, 2 seconds, to empty for its Enter to count as sending it. */
 const SENT_LOOK_MS = 100;
 const SENT_LOOKS = 20;
+/** A page that starts to leave this soon after such an Enter was sent by it. */
+const LEFT_AT_ONCE_MS = 500;
 /** The most text before a field that the secret rule reads. */
 const BEFORE_MAX = 5_000;
 export const RECORDER_ACK = 'globalThis.__shRecorder && globalThis.__shRecorder.ack()';
@@ -44,7 +46,7 @@ const SOURCE = String.raw`(function () {
   };
 
   // Visible text, without what is in form fields: a value the user typed is never part of a name.
-  var parts = function (node, max) {
+  var parts = function (node, max, fromEnd) {
     var out = [], length = 0;
     (function walk(n, shown) {
       if (length > (max || 400)) return;
@@ -59,16 +61,18 @@ const SOURCE = String.raw`(function () {
       var visible = style.visibility === 'visible', block = style.display !== 'inline' && style.display !== 'contents';
       if (tag(n) === 'IMG') { if (visible) out.push(' ' + (attr(n, 'alt') || '') + ' '); return; }
       var shadow = prop(n, 'shadowRoot');
-      var kids = shadow ? prop(shadow, 'childNodes') : tag(n) === 'SLOT' && call(n, 'assignedNodes').length ? call(n, 'assignedNodes') : prop(n, 'childNodes');
+      var kids = list(shadow ? prop(shadow, 'childNodes') : tag(n) === 'SLOT' && call(n, 'assignedNodes').length ? call(n, 'assignedNodes') : prop(n, 'childNodes'));
+      if (fromEnd) kids.reverse();
       if (block) out.push(' ');
-      list(kids).forEach(function (k) { walk(k, visible); });
+      kids.forEach(function (k) { walk(k, visible); });
       if (block) out.push(' ');
     })(node, true);
-    return out;
+    return fromEnd ? out.reverse() : out;
   };
   var tidy = function (s) { return String(s || '').replace(/\s+/g, ' ').trim(); };
-  // Its second argument is a length: never hand it to map() as it is, which would pass the index there.
-  var text = function (e, max) { return tidy(parts(e, max).join('')); };
+  // Its second argument is a length: never hand it to map() as it is, which would pass the index there. With fromEnd
+  // a text over that length keeps its end, not its start.
+  var text = function (e, max, fromEnd) { return tidy(parts(e, max, fromEnd).join('')); };
   var cut = function (s) { return String(s || '').slice(0, 300); };
 
   // --- Names ---------------------------------------------------------------------------------------------------------
@@ -99,7 +103,7 @@ const SOURCE = String.raw`(function () {
         var kind = prop(s, 'nodeType');
         if (kind === 1 && call(s, 'matches', holds + ', button')) continue; // the box before it, in a row of boxes
         if (kind === 1 && call(s, 'querySelector', holds)) return; // those words belong to another field
-        var t = kind === 3 ? tidy(prop(s, 'nodeValue')) : kind === 1 ? text(s, ${BEFORE_MAX}) : '';
+        var t = kind === 3 ? tidy(prop(s, 'nodeValue')) : kind === 1 ? text(s, ${BEFORE_MAX}, true) : ''; // its end is what stands next to the field
         if (t && visit(t)) return;
       }
     }
@@ -162,10 +166,23 @@ const SOURCE = String.raw`(function () {
     observer.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ['type'], attributeOldValue: true });
     list(call(root, 'querySelectorAll', 'input')).forEach(note);
   };
+  var rawOf = function (e) { return String(prop(e, editable(e) ? 'innerText' : 'value') || ''); };
+  var contentOf = function (e) { return rawOf(e).trim(); };
+  // A card number, wherever it was typed: 13 to 19 digits, spaces and dashes aside, from 2 to 6, with its check digit.
+  var isCardNumber = function (value) {
+    var digits = value.replace(/[\s-]/g, '');
+    if (!/^[2-6]\d{12,18}$/.test(digits)) return false;
+    return digits.split('').reverse().reduce(function (sum, d, i) { return sum + (i % 2 ? (d * 2) % 10 + (d > 4 ? 1 : 0) : +d); }, 0) % 10 === 0;
+  };
+  // A code split over boxes of one character each.
+  var isCodeBox = function (e) {
+    var one = 'input[maxlength="1"]';
+    return tag(e) === 'INPUT' && call(e, 'matches', one) && call(call(e, 'getRootNode'), 'querySelectorAll', one).length >= 4;
+  };
   var isSecret = function (e) {
     changes(observer.takeRecords());
     note(e);
-    if (pageIsSecret(e) || wasPassword.has(e) || passwordNames.has(key(e))) return true;
+    if (pageIsSecret(e) || wasPassword.has(e) || passwordNames.has(key(e)) || isCodeBox(e)) return true;
     var masked = getComputedStyle(e).webkitTextSecurity;
     if (masked && masked !== 'none') return true;
     var named = [labelledBy(e), attr(e, 'aria-label'), labels(e)];
@@ -262,11 +279,12 @@ const SOURCE = String.raw`(function () {
   var done = false, timer = 0, press = null, listening = [];
   // The pointer or key target of the user's last action, and the field they are editing: what a change may be theirs.
   var acted = [], typing = null, sending = null;
-  var contentOf = function (e) { return String(prop(e, editable(e) ? 'innerText' : 'value') || '').trim(); };
   // Enter in a multi-line box with text: it sent the text if the box is then empty or gone, at once or after a request.
   var settle = function (leaving) {
     var waiting = sending;
-    if (!waiting || !(leaving || !prop(waiting.field, 'isConnected') || !contentOf(waiting.field))) return;
+    // A page that leaves at once after the Enter was sent by it, whatever the box still holds.
+    var left = leaving && waiting && Date.now() - waiting.at < ${LEFT_AT_ONCE_MS};
+    if (!waiting || !(left || !prop(waiting.field, 'isConnected') || !contentOf(waiting.field))) return;
     sending = null;
     send(waiting.message);
   };
@@ -329,6 +347,7 @@ const SOURCE = String.raw`(function () {
 
   // A click is described when the pointer goes down, while its target is still there, and sent when it comes up.
   on('pointerdown', function (e, path) {
+    lookNow();
     decide();
     if (!path.length) return;
     acted = path;
@@ -337,7 +356,8 @@ const SOURCE = String.raw`(function () {
     finish();
     if (e.button) return send({ kind: 'unrecorded', what: e.button === 2 ? 'right click' : 'middle click', place: placeOf(path) });
     var t = path[0], width = prop(t, 'clientWidth'), height = prop(t, 'clientHeight');
-    if (width && height && (e.offsetX > width || e.offsetY > height)) return; // a scrollbar: scrolling leaves no trace
+    // The offsets are from the event's target: in a shadow root that is the host, and says nothing about what is pressed.
+    if (e.target === t && width && height && (e.offsetX > width || e.offsetY > height)) return; // a scrollbar: scrolling leaves no trace
     var c = control(path), inField = !!c && isField(c);
     var keys = [e.ctrlKey && 'Ctrl', e.metaKey && 'Cmd', e.shiftKey && 'Shift'].filter(Boolean).join('+');
     // With a modifier a click selects, or opens elsewhere: not something to repeat as a click. In a field it is editing.
@@ -356,6 +376,7 @@ const SOURCE = String.raw`(function () {
   // The page is leaving under the pointer. Not pagehide: what is sent from there does not arrive. Nothing is prevented,
   // so no leave-page prompt comes of it.
   on('beforeunload', function () {
+    lookNow();
     settle(true);
     finish();
   });
@@ -372,8 +393,46 @@ const SOURCE = String.raw`(function () {
     if (!/^insert(LineBreak|Paragraph)$/.test(e.inputType)) decide();
     if (!path.length) return;
     typing = hostOf(path[0]);
+    lookAgain(path[0], path);
     setTimeout(function () { typing = null; }, 0); // the input event it announces comes at once, or not at all
   });
+
+  // The field typed in last: one that the page replaces on every key keeps its identity, under the same name and in the
+  // same place, once the old one is gone.
+  var typedLast = null;
+  var typed = function (t, path) {
+    // Emptied by the Enter that sent it: the value to keep is the one that was sent.
+    if (sending && sending.field === t && !contentOf(t)) return;
+    // A press that set a slider or a spinner is that value, not a click as well.
+    if (press && press.control === t) press.event = null;
+    var name = cut(nameOf(t)), place = placeOf(path), where = name + JSON.stringify(place), last = typedLast;
+    if (last && !ids.has(t) && last.where === where && !prop(last.field, 'isConnected')) {
+      ids.set(t, idOf(last.field));
+      if (wasPassword.has(last.field)) remember(t);
+    }
+    typedLast = { field: t, where: where };
+    if (isCardNumber(contentOf(t))) remember(t);
+    var secret = isSecret(t), value = secret ? '' : rawOf(t);
+    send({ kind: 'typed', field: idOf(t), name: name, secret: secret || undefined, value: cut(value),
+      cut: value.length > 300 || undefined, place: place });
+  };
+  // Some pages cancel a key or an edit and write the field themselves, and no input event says so: the field is looked
+  // at again just after, or when the next key or press arrives, whichever is first (timers wait for a burst of keys to
+  // end, and the next one may empty the box). An input event, when one comes, comes before either.
+  var looking = null;
+  var lookNow = function () {
+    var l = looking;
+    looking = null;
+    if (l && !l.heard && prop(l.field, 'isConnected') && rawOf(l.field) !== l.before) typed(l.field, l.path);
+  };
+  var lookAgain = function (t, path) {
+    if (!isField(t)) return;
+    var field = hostOf(t);
+    if (looking && looking.field === field) return;
+    lookNow();
+    var mine = looking = { field: field, path: path, before: rawOf(field), heard: false };
+    setTimeout(function () { if (looking === mine) lookNow(); }, 0);
+  };
 
   on('input', function (e, path) {
     var t = path[0];
@@ -382,14 +441,9 @@ const SOURCE = String.raw`(function () {
     if (/^(checkbox|radio|file)$/.test(inputType(t)) || tag(t) === 'SELECT') return chosen(t, path);
     if (!isField(t)) return;
     t = hostOf(t);
-    // Emptied by the Enter that sent it: the value to keep is the one that was sent.
-    if (sending && sending.field === t && !contentOf(t)) return;
+    if (looking && looking.field === t) looking.heard = true;
     if (typing !== t && !theirs(t)) return;
-    // A press that set a slider or a spinner is that value, not a click as well.
-    if (press && press.control === t) press.event = null;
-    var secret = isSecret(t), value = secret ? '' : String(prop(t, editable(t) ? 'innerText' : 'value'));
-    send({ kind: 'typed', field: idOf(t), name: cut(nameOf(t)), secret: secret || undefined, value: cut(value),
-      cut: value.length > 300 || undefined, place: placeOf(path) });
+    typed(t, path);
   });
 
   var chosen = function (t, path) {
@@ -411,12 +465,14 @@ const SOURCE = String.raw`(function () {
 
   // Ordinary characters are never sent: only Enter, Escape, the arrows and shortcuts.
   on('keydown', function (e, path) {
+    lookNow();
     acted = path;
     var k = e.key, t = path[0];
     if (!t || e.isComposing || e.keyCode === 229 || /^(Control|Shift|Alt|AltGraph|Meta|CapsLock|Dead|Process|Unidentified)$/.test(k)) return;
-    decide();
+    if (!e.repeat) decide(); // a held key is the same action
     note(t);
     var field = isField(t);
+    if (e.getModifierState('AltGraph') || (!e.ctrlKey && !e.metaKey && (k.length === 1 || k === 'Backspace' || k === 'Delete'))) lookAgain(t, path);
     if (e.ctrlKey || e.metaKey || e.altKey) {
       // AltGr and Option type characters, which are typing.
       if (e.getModifierState('AltGraph') || (e.altKey && k.length === 1)) return;
@@ -437,7 +493,7 @@ const SOURCE = String.raw`(function () {
         // Unless it sends: many chat boxes do, and are empty or gone right after.
         var box = hostOf(t);
         if (e.shiftKey || !contentOf(box)) return;
-        var waiting = sending = { field: box, message: { kind: 'key', key: 'Enter', place: placeOf(path) } }, looks = ${SENT_LOOKS};
+        var waiting = sending = { field: box, at: Date.now(), message: { kind: 'key', key: 'Enter', place: placeOf(path) } }, looks = ${SENT_LOOKS};
         var look = function () {
           if (sending !== waiting) return;
           settle();

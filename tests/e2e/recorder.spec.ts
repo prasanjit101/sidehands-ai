@@ -10,7 +10,8 @@ import { fixtureUrl } from './harness';
 test.use({
   channel: 'chromium',
   // Playwright turns the back/forward cache off; one test needs it.
-  launchOptions: { args: ['--site-per-process'], ignoreDefaultArgs: ['--disable-back-forward-cache'] },
+  // Nor does it show scrollbars; one test presses on one.
+  launchOptions: { args: ['--site-per-process'], ignoreDefaultArgs: ['--disable-back-forward-cache', '--hide-scrollbars'] },
 });
 
 async function record(target: Page | Frame, { acknowledge = true } = {}) {
@@ -544,4 +545,217 @@ test('every label of a field is read in full, and every cell of a row', async ({
   expect(r.messages.join('\n')).not.toContain('zq7x');
   expect(typed).toMatchObject({ secret: true, name: 'Value Paste the one from your API key' });
   expect(click.place).toMatchObject({ kind: 'row', text: 'Acme Ltd' });
+});
+
+// Final review.
+
+/** The recorder page with `html` in place of its body, and `script` run on it. */
+async function custom(page: Page, html: string, script?: () => void) {
+  await page.goto(fixtureUrl('recorder.html'));
+  await page.evaluate((html) => (document.body.innerHTML = html), html);
+  if (script) await page.evaluate(script);
+  return record(page);
+}
+
+test('a press inside a shadow root is recorded wherever it is; one on a scrollbar is not', async ({ page }) => {
+  const r = await custom(page, '<div id="host"></div><style>#scroll::-webkit-scrollbar { width: 16px }</style><div id="scroll" style="width:200px;height:80px;overflow:scroll"><div style="height:400px">tall</div></div>', () => {
+    const root = document.getElementById('host')!.attachShadow({ mode: 'open' });
+    root.innerHTML = '<div style="padding:60px 0 0 300px"><button>Far</button></div><div id="nest"></div>';
+    root.getElementById('nest')!.attachShadow({ mode: 'open' }).innerHTML = '<div style="padding:60px 0 0 400px"><button>Deep</button></div>';
+  });
+  await page.click('button:text("Far")');
+  await page.click('button:text("Deep")');
+  const scroll = page.locator('#scroll');
+  expect(await scroll.evaluate((e) => (e as HTMLElement).offsetWidth - e.clientWidth)).toBeGreaterThan(8);
+  const box = (await scroll.boundingBox())!;
+  await page.mouse.click(box.x + box.width - 8, box.y + 40);
+  expect(await r.settled()).toEqual(['Click button "Far"', 'Click button "Deep"']);
+});
+
+test('typing that the page cancels and writes itself is recorded from the field', async ({ page }) => {
+  const r = await custom(
+    page,
+    '<div id="editor" contenteditable="true" aria-label="Editor"></div><input aria-label="Mask"><input type="password" aria-label="Vault">' +
+      '<input aria-label="Source"><input aria-label="Other"><input aria-label="Leaving">' +
+      '<div id="chat" contenteditable="true" aria-label="Chat box"></div><div id="para" contenteditable="true" aria-label="Para box"></div>',
+    () => {
+      const by = (label: string) => document.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;
+      // As editors do: beforeinput is cancelled and the text written by the page.
+      const editor = (box: HTMLElement) =>
+        box.addEventListener('beforeinput', (e) => {
+          e.preventDefault();
+          const text = e.data ?? e.dataTransfer?.getData('text/plain') ?? '';
+          if (e.inputType === 'insertParagraph') box.textContent = '';
+          else box.textContent = e.inputType.startsWith('delete') ? box.textContent!.slice(0, -1) : box.textContent + text;
+          getSelection()!.collapse(box, box.childNodes.length);
+        });
+      ['Editor', 'Chat box', 'Para box'].forEach((label) => editor(by(label)));
+      // As masks do: keydown is cancelled, so no beforeinput and no input follow.
+      for (const label of ['Mask', 'Vault']) {
+        by(label).addEventListener('keydown', (e) => {
+          if (e.key.length !== 1 && e.key !== 'Backspace') return;
+          e.preventDefault();
+          const field = e.target as HTMLInputElement;
+          field.value = e.key === 'Backspace' ? field.value.slice(0, -1) : field.value + e.key.toUpperCase();
+        });
+      }
+      by('Chat box').addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        by('Chat box').textContent = '';
+      });
+      by('Source').addEventListener('keydown', () => (by('Other').value += '!'));
+      by('Leaving').addEventListener('keydown', (e) => (e.preventDefault(), by('Leaving').remove()));
+    },
+  );
+  await page.locator('[aria-label="Editor"]').pressSequentially('hello');
+  await page.keyboard.press('Backspace');
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.evaluate(() => navigator.clipboard.writeText(' there'));
+  await r.cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', commands: ['paste'] });
+  await page.locator('[aria-label="Mask"]').pressSequentially('ab1');
+  // A held key.
+  await page.keyboard.down('x');
+  await page.keyboard.down('x');
+  await page.keyboard.up('x');
+  await page.locator('[aria-label="Vault"]').pressSequentially('zq7x');
+  await page.locator('[aria-label="Source"]').pressSequentially('s');
+  await page.locator('[aria-label="Leaving"]').press('a');
+  for (const box of ['Chat box', 'Para box']) {
+    await page.locator(`[aria-label="${box}"]`).pressSequentially('hi');
+    await page.keyboard.press('Enter');
+  }
+  await page.waitForTimeout(300);
+  const steps = await r.settled();
+  expect(r.messages.join('\n')).not.toMatch(/zq7x/i);
+  expect(steps).toEqual([
+    'Type "hell there" in "Editor"',
+    'Type "AB1XX" in "Mask"',
+    'Type a hidden value in "Vault" (ask me)',
+    'Type "s" in "Source"',
+    'Type "hi" in "Chat box"',
+    'Press Enter',
+    'Type "hi" in "Para box"',
+    'Press Enter',
+  ]);
+});
+
+/** Makes each named field replace itself with a copy on every key, as some frameworks render. */
+const replacing = () => {
+  const arm = (field: HTMLInputElement) =>
+    field.addEventListener('input', () => {
+      const next = field.cloneNode() as HTMLInputElement;
+      next.value = field.value;
+      arm(next);
+      field.replaceWith(next);
+      next.focus();
+      next.setSelectionRange(next.value.length, next.value.length);
+    });
+  document.querySelectorAll<HTMLInputElement>('input').forEach(arm);
+};
+
+test('a field the page replaces on every key is one step; the same name in another row is another', async ({ page }) => {
+  const r = await custom(
+    page,
+    '<table aria-label="Orders"><tr id="a"><td>Alpha</td><td><input aria-label="Note"></td></tr><tr><td>Beta</td><td><input aria-label="Note"></td></tr></table>',
+    replacing,
+  );
+  await page.locator('input').first().pressSequentially('abc');
+  await page.evaluate(() => document.getElementById('a')!.remove());
+  // Now row 1, as the removed one was, with another entry in it.
+  await page.locator('input').pressSequentially('xyz');
+  expect(await r.settled()).toEqual([
+    'Type "abc" in "Note" (row 1, "Alpha", table "Orders")',
+    'Type "xyz" in "Note" (row 1, "Beta", table "Orders")',
+  ]);
+});
+
+test('a card number is hidden wherever it is typed, and its field stays hidden', async ({ page }) => {
+  const r = await custom(
+    page,
+    '<label>Card details <input id="card" placeholder="1234 1234 1234 1234"></label><label>Order <input id="order"></label>' +
+      '<textarea aria-label="Message"></textarea><div contenteditable="true" aria-label="Rich" style="border:1px solid"></div><label>Swapped card <input id="swapped"></label>',
+  );
+  await page.locator('#card').pressSequentially('4242 4242 4242 4242');
+  // The rest of the number is not shown by deleting from it, nor after another step came between.
+  await page.locator('[aria-label="Message"]').fill('my 4 ideas for order 4242 4242 4242 4242 today');
+  await page.locator('#card').press('End');
+  await page.keyboard.press('Backspace');
+  await page.locator('#order').fill('4242 4242 4242 4241');
+  await page.locator('[aria-label="Rich"]').fill('call 2 people about 5555 5555');
+  await page.evaluate(replacing);
+  await page.locator('#swapped').pressSequentially('5555-5555-5555-4444');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Backspace');
+  const steps = await r.settled();
+  expect(steps).toEqual([
+    'Type a hidden value in "Card details" (ask me)',
+    'Type "my 4 ideas for order 4242 4242 4242 4242 today" in "Message"',
+    'Type a hidden value in "Card details" (ask me)',
+    'Type "4242 4242 4242 4241" in "Order"',
+    'Type "call 2 people about 5555 5555" in "Rich"',
+    'Type a hidden value in "Swapped card" (ask me)',
+  ]);
+  const card = r.messages.map((m) => JSON.parse(m)).filter((m) => /card/i.test(m.name ?? ''));
+  for (const field of ['Card details', 'Swapped card']) {
+    const sent = card.filter((m) => m.name === field);
+    const from = sent.findIndex((m) => m.secret);
+    expect(from).toBeGreaterThan(-1);
+    expect(sent.slice(from).every((m) => m.secret && m.value === '')).toBe(true);
+    expect(sent.map((m) => m.value).join()).not.toMatch(/(\d[ -]?){16}/);
+  }
+});
+
+test('a code typed over single boxes is hidden; one box for one character is not', async ({ page }) => {
+  const r = await custom(page, '<div>Enter the digits <input maxlength="1"><input maxlength="1"><input maxlength="1"><input maxlength="1"></div><div id="host"></div><div id="lone"></div>', () => {
+    document.getElementById('host')!.attachShadow({ mode: 'open' }).innerHTML = '<input maxlength="1" aria-label="d">'.repeat(6);
+    document.getElementById('lone')!.attachShadow({ mode: 'open' }).innerHTML = '<label>Middle initial <input maxlength="1"></label>';
+  });
+  for (const [i, digit] of ['8', '3', '1', '9'].entries()) await page.locator('input[maxlength="1"]').nth(i).pressSequentially(digit);
+  await page.locator('#host input').first().pressSequentially('7');
+  await page.locator('#lone input').pressSequentially('Q');
+  const steps = await r.settled();
+  expect(r.messages.map((m) => JSON.parse(m).value).filter(Boolean)).toEqual(['Q']);
+  expect(steps.at(-1)).toBe('Type "Q" in "Middle initial"');
+  expect(steps.slice(0, -1).every((s) => s.startsWith('Type a hidden value'))).toBe(true);
+});
+
+test('the secret rule reads the end of a very long block before a field', async ({ page }) => {
+  const long = 'Read all of this before you go on. '.repeat(200);
+  const r = await custom(page, `<div><p>${long}</p><p><span>Your passphrase</span></p></div><input id="f">`);
+  await page.fill('#f', 'zq8x');
+  await expect.poll(() => r.messages.length).toBe(1);
+  expect(JSON.parse(r.messages[0]!)).toMatchObject({ secret: true, value: '' });
+});
+
+test('a page leaving after Enter for a new line adds no Press Enter', async ({ page }) => {
+  const r = await open(page);
+  await page.locator('#lines').pressSequentially('a');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(700);
+  await page.evaluate(() => location.assign('table.html'));
+  await page.waitForURL('**/table.html');
+  expect(await r.settled()).toEqual(['Type "a" in "Lines"']);
+});
+
+test('Enter in a multi-line box that leaves the page at once is a step', async ({ page }) => {
+  const r = await open(page);
+  await page.evaluate(() =>
+    document.getElementById('lines')!.addEventListener('keydown', (e) => e.key === 'Enter' && (e.preventDefault(), location.assign('table.html'))),
+  );
+  await page.locator('#lines').pressSequentially('a');
+  await page.keyboard.press('Enter');
+  await page.waitForURL('**/table.html');
+  expect(await r.settled()).toEqual(['Type "a" in "Lines"', 'Press Enter']);
+});
+
+test('a held Enter that sends is one step', async ({ page }) => {
+  const r = await open(page);
+  await page.locator('#slow').pressSequentially('one');
+  await page.keyboard.down('Enter');
+  await page.keyboard.down('Enter');
+  await page.keyboard.up('Enter');
+  await expect(page.locator('#slow')).toHaveValue('');
+  await page.waitForTimeout(200);
+  expect(await r.settled()).toEqual(['Type "one" in "Slow send"', 'Press Enter']);
 });

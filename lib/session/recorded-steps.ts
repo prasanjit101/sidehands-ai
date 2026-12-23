@@ -179,6 +179,8 @@ export class RecordedSteps {
           ? `Type a hidden value in ${named(e.name)} (ask me)`
           : `Type "${clean(e.value, LIMITS.recordedValueMax)}" in ${named(e.name)}`;
         const note = !e.secret && (e.cut || longer(e.value)) ? REST : undefined;
+        // Known to be secret only now (a card number complete at last): what it showed before goes too.
+        if (e.secret) for (const s of this.steps) if (s.field === e.field) Object.assign(s, { action, note });
         const previous = last();
         if (previous?.field === e.field) return void Object.assign(previous, { action, place, note });
         return push(action, { field: e.field, note });

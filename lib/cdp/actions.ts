@@ -667,10 +667,12 @@ const HIT_FN = `function (x, y, forClick) {
   if (!hit) return { ok: false, reason: 'nothing is rendered at its position' };
   var reached = false;
   for (var n = hit; n && !reached; n = up(n)) reached = n === el;
-  // Is the point in a control strictly inside the target? Through slots too: a shadow root may put its button around one.
-  var control = false, roles = ${JSON.stringify([...INTERACTIVE])};
-  for (var c = hit; reached && c && c !== el; c = prop(c, 'assignedSlot') || up(c))
-    if (prop(c, 'nodeType') === 1 && (is(c, 'a[href], area[href], button, input, select, textarea, label, summary') || roles.indexOf(attr(c, 'role')) !== -1)) control = true;
+  // The innermost control strictly inside the target that the point is in, described, or ''. Through slots too: a shadow
+  // root may put its button around one.
+  var control = '', roles = ${JSON.stringify([...INTERACTIVE])};
+  for (var c = hit; reached && !control && c && c !== el; c = prop(c, 'assignedSlot') || up(c))
+    if (prop(c, 'nodeType') === 1 && (is(c, 'a[href], area[href], button, input, select, textarea, label, summary') || roles.indexOf(attr(c, 'role')) !== -1))
+      control = [prop(c, 'nodeName'), String(prop(c, 'textContent') || '').trim().slice(0, 100), attr(c, 'href') || ''].join('\\n');
   var near = !reached && prop(hit, 'closest'), label = near ? near.call(hit, 'label') : null;
   if (reached || (label && label.control === el)) {
     if (!forClick) return own;
@@ -713,8 +715,8 @@ async function frameOffset(t: CdpTarget, el: ElementRef): Promise<{ dx: number; 
  * In top-level viewport coordinates. `navigates`: a click here likely leaves the top-level document (link or submit), so
  * the leave guard applies. `frame`: the point is in an OOPIF, whose own session gets the input (see sendMouse).
  */
-/** `control`: the point is in a control inside the element. */
-type Point = { x: number; y: number; navigates?: boolean; control?: boolean; frame?: { sessionId: string; dx: number; dy: number }; local?: [number, number] };
+/** `control`: the control inside the element that the point is in, described; '' for none. */
+type Point = { x: number; y: number; navigates?: boolean; control?: string; frame?: { sessionId: string; dx: number; dy: number }; local?: [number, number] };
 type HitFailure = { error: string; covered?: boolean; href?: string; newTab?: boolean };
 type PointResult = Point | HitFailure;
 
@@ -738,9 +740,9 @@ async function pointerAt(t: CdpTarget, el: ElementRef, objectId: string, forClic
   const pt = visibleCenter(quads, sid ? off.dx : 0, sid ? off.dy : 0, Number(vp.clientWidth ?? 0), Number(vp.clientHeight ?? 0));
   if (!pt) return { error: 'it has no visible area in the viewport' };
   const local: [number, number] = [pt.x - off.dx, pt.y - off.dy];
-  const hit = await call<{ ok: boolean; reason?: string; navigates?: boolean; control?: boolean } & Omit<HitFailure, 'error'>>(t, objectId, HIT_FN, [...local, forClick], sid);
+  const hit = await call<{ ok: boolean; reason?: string; navigates?: boolean; control?: string } & Omit<HitFailure, 'error'>>(t, objectId, HIT_FN, [...local, forClick], sid);
   if (!hit?.ok) return { error: defang(String(hit?.reason ?? 'the hit test failed')), covered: hit?.covered, href: hit?.href, newTab: hit?.newTab };
-  const found = { ...pt, local, navigates: hit.navigates === true, control: hit.control === true };
+  const found = { ...pt, local, navigates: hit.navigates === true, control: String(hit.control ?? '') };
   if (!sid) return found;
   // The frame can't see what the page around it puts on top, and input sent to the frame would go straight through it.
   const { object } = await ask(t, 'DOM.resolveNode', { backendNodeId: off.owner });
@@ -870,7 +872,7 @@ const STILL_THERE_FN = `function (want, before, x, y, control, navigates) {
   }
   if (!prop(this, 'isConnected') || !same) return 'changed';
   var hit = (${HIT_FN}).call(this, x, y, true);
-  if ((hit.control && !control) || (hit.navigates && !navigates)) return 'control';
+  if ((hit.control && hit.control !== control) || (hit.navigates && !navigates)) return 'control';
   return hit.ok ? '' : 'changed';
 }`;
 

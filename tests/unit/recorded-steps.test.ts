@@ -19,6 +19,16 @@ const key = (k: 'Enter' | 'Escape' | 'ArrowDown' | 'ArrowUp'): RecordedEvent => 
 const row = { kind: 'row' as const, index: 3, text: 'Acme Ltd', in: 'Contacts' };
 
 describe('the text of each action', () => {
+  test('a field that turns out secret hides its earlier steps too, with a step between them', () => {
+    const r = record(typed('a', 'Card details', '4242 4242 424'), click('Help'), typed('a', 'Card details', '', { secret: true }));
+    expect(r.text()).not.toContain('4242');
+    expect(steps(r)).toEqual([
+      '1. Type a hidden value in "Card details" (ask me)',
+      '2. Click button "Help"',
+      '3. Type a hidden value in "Card details" (ask me)',
+    ]);
+  });
+
   test('click, typing, select, checkbox, radio, keys and unsupported actions read as in the table of section 3', () => {
     const r = record(
       click('Save'),
