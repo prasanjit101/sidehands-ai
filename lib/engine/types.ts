@@ -29,6 +29,8 @@ export type EngineEvent =
   | { type: 'tool_end'; callId: string; name: string; isError: boolean }
   /** Accepted steering entered the turn (spec §3.6). */
   | { type: 'steering_applied'; text: string }
+  /** The history was compacted between two steps of the turn (spec §7.2); `replaced` messages went into the summary. */
+  | { type: 'compacted'; replaced: number }
   /** The model request failed and is sent again after a wait. `discardText`: the text it streamed is void. */
   | { type: 'retry'; attempt: number; of: number; discardText: boolean };
 
@@ -52,7 +54,8 @@ export interface EngineTurn {
   /** Rejects on transport/provider failure; resolves `{stopReason:'cancelled'}` on cancel. */
   result: Promise<EngineTurnResult>;
   /** Present only when capabilities.steer. */
-  steer?(text: string): Promise<void>;
+  /** `host`: a note from the extension, not the user, so compaction does not keep it word for word. */
+  steer?(text: string, opts?: { host?: boolean }): Promise<void>;
   cancel(): void;
 }
 
@@ -95,6 +98,11 @@ export interface CreateConversationConfig {
   fetch: typeof fetch;
   /** Names the provider in transport errors; default "AI Gateway". */
   providerLabel?: string;
+  /**
+   * Called once before every model request of a turn (spec §7.2). `contextTokens`: input + output tokens of the last
+   * step, 0 when unknown. A returned note means: compact now and end with this note.
+   */
+  beforeStep?: (info: { contextTokens: number }) => string | undefined;
   onDiagnostic?(d: EngineDiagnostic): void;
 }
 

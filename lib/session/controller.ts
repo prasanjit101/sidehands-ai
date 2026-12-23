@@ -1537,6 +1537,7 @@ export class SessionController {
       if (i >= 0) run.steered.splice(i, 1);
       return;
     }
+    if (ev.type === 'compacted') return;
     // Tools write their own activity rows; the engine's tool events are diagnostics only.
     diag(`engine.${ev.type}`, { tool: ev.name, isError: ev.type === 'tool_end' ? ev.isError : undefined });
     if (ev.type !== 'tool_end') return;

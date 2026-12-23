@@ -106,6 +106,23 @@ async function runOut(turn: EngineTurn) {
   for (let i = 0; i < 100 && !over; i++) await vi.advanceTimersByTimeAsync(1_000);
   return { events: await events, outcome: await outcome };
 }
+/** `n` model responses that each ask for one inspect_page call: `n` steps of a turn. */
+const looks = (n: number, from = 0): Step[] => Array.from({ length: n }, (_, i) => callTool(`c${from + i}`, 'inspect_page', {}));
+const NOTE = 'Host note: call inspect_page before the next action.';
+/** A beforeStep that asks for compaction before the model requests with these 1-based numbers. */
+function compactBefore(...at: number[]) {
+  const seen: number[] = [];
+  return { seen, beforeStep: ({ contextTokens }: { contextTokens: number }) => (seen.push(contextTokens), at.includes(seen.length) ? NOTE : undefined) };
+}
+/** Every tool call in the request is answered by the tool message right after it. */
+function expectPaired(messages: Msg[]) {
+  const ids = (m: Msg | undefined, type: string) =>
+    Array.isArray(m?.content) ? (m.content as { type: string; toolCallId?: string }[]).filter((p) => p.type === type).map((p) => p.toolCallId) : [];
+  messages.forEach((m, i) => {
+    if (m.role === 'assistant' && ids(m, 'tool-call').length) expect(ids(messages[i + 1], 'tool-result')).toEqual(ids(m, 'tool-call'));
+    if (m.role === 'tool') expect(messages[i - 1]!.role).toBe('assistant');
+  });
+}
 const fakeTimers = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 
 type Msg = { role: string; content: unknown };
@@ -584,58 +601,59 @@ describe('aiSdkEngine on the AI Gateway', () => {
     expect(text).not.toContain(API_KEY);
   });
 
-  it('compact() replaces the conversation with a model-written summary, between turns only', async () => {
-    const requests = provider([
-      callTool('c1', 'inspect_page', {}),
-      done('The page says 42.'),
-      done('TASK-SUMMARY-MARKER'),
-      done('Carrying on.'),
-    ]);
-    const { conversation, diagnostics } = await converse([tool('inspect_page', async () => ok('observed'))]);
+  it('compact() replaces the older steps with a model-written summary, between turns only', async () => {
+    const requests = provider([...looks(7), done('The page says 42.'), done('TASK-SUMMARY-MARKER'), done('Carrying on.')]);
+    let n = 0;
+    const { conversation, diagnostics } = await converse([tool('inspect_page', async () => ok(`observed-${n++}`))]);
     const turn = conversation.startTurn('Look', new AbortController().signal);
     await expect(conversation.compact!()).rejects.toThrow(/between turns/);
     await drain(turn);
     await turn.result;
+    // Eight steps: the two oldest (a call and its result each) are replaced.
     expect(await conversation.compact!()).toEqual({ summarized: true, replaced: 4 });
     expect(diagnostics).toContainEqual({ kind: 'engine.compacted', data: { kind: 'summary', messages: 4 } });
     // The summary costs one call, and the conversation it was written from is what that call carried.
-    expect(requests[2]!.raw).toContain('observed');
-    // The next turn starts from the summary, not from the transcript.
+    expect(requests[8]!.raw).toContain('observed-0');
+    // The next turn starts from the summary and the latest steps, not from the whole transcript.
     await drain(conversation.startTurn('Again', new AbortController().signal));
     const sent = requests.at(-1)!.raw;
     expect(sent).toContain('TASK-SUMMARY-MARKER');
-    expect(sent).not.toContain('The page says 42.');
+    expect(sent).not.toContain('observed-1');
+    expect(sent).toContain('observed-2');
+    expect(sent).toContain('The page says 42.');
+    expect(sent).not.toContain(NOTE);
   });
 
   it('compact() refuses overlapping turns and compactions, and checkpoints wait for it', async () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
-    const requests = provider([done('First.'), async () => (await gate, done('SUMMARY-MARKER')), done('After.')]);
-    const { conversation } = await converse([]);
+    const requests = provider([...looks(7), done('First.'), async () => (await gate, done('SUMMARY-MARKER')), done('After.')]);
+    const { conversation } = await converse([tool('inspect_page', async () => ok())]);
     await drain(conversation.startTurn('Hi', new AbortController().signal));
     const summarizing = conversation.compact!();
-    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    await vi.waitFor(() => expect(requests).toHaveLength(9));
     expect(() => conversation.startTurn('Too soon', new AbortController().signal)).toThrow(/being compacted/);
     await expect(conversation.compact!()).rejects.toThrow(/already being compacted/);
     await expect(conversation.checkpoint!()).rejects.toThrow(/between turns/);
     release();
-    expect(await summarizing).toEqual({ summarized: true, replaced: 2 });
+    expect(await summarizing).toEqual({ summarized: true, replaced: 4 });
     await drain(conversation.startTurn('After', new AbortController().signal));
     expect(requests.at(-1)!.raw).toContain('SUMMARY-MARKER');
   });
 
-  it('compact() summarizes nothing before the first turn, and keeps the history when the model returns no summary', async () => {
-    const requests = provider([done('First answer.'), done(''), done('Still here.')]);
-    const { conversation } = await converse([tool('inspect_page', async () => ok())]);
-    // Nothing has been said yet: no model call is spent, and there is nothing to lose.
+  it('compact() summarizes nothing in a short conversation, and keeps the history when the model returns no summary', async () => {
+    const requests = provider([done('Short.'), ...looks(7), done('First answer.'), done(''), done('Still here.')]);
+    const { conversation } = await converse([tool('inspect_page', async () => ok('observed-first'))]);
+    // Nothing has been said yet, then nothing older than the last six steps: no model call is spent.
     expect(await conversation.compact!()).toEqual({ summarized: false, replaced: 0 });
-    expect(requests).toHaveLength(0);
     await drain(conversation.startTurn('Look', new AbortController().signal));
+    expect(await conversation.compact!()).toEqual({ summarized: false, replaced: 0 });
+    expect(requests).toHaveLength(1);
+    await drain(conversation.startTurn('Look closer', new AbortController().signal));
     // An empty summary is a failure, not a conversation wiped for nothing.
     await expect(conversation.compact!()).rejects.toThrow(/no summary/);
     await drain(conversation.startTurn('Again', new AbortController().signal));
-    expect(requests.at(-1)!.raw).toContain('First answer.');
-    expect(requests.at(-1)!.raw).toContain('Look');
+    expect(prompt(requests.at(-1)!).slice(0, -1)).toEqual(prompt(requests.at(-2)!).slice(0, -1));
   });
 
   it('close() cancels the running turn and is idempotent', async () => {
@@ -653,6 +671,291 @@ describe('aiSdkEngine on the AI Gateway', () => {
     await drained;
     expect(await turn.result).toMatchObject({ stopReason: 'cancelled' });
     expect(() => conversation.startTurn('Again', new AbortController().signal)).toThrow(/closed/);
+  });
+});
+
+// --- Compaction between two steps of a turn (spec §7.2) --------------------------------------------------------------
+
+describe('aiSdkEngine compaction inside a turn', () => {
+  const HEADER = /messages below are from the user/;
+  const SUMMARY = /^Summary of the earlier work/;
+  const inspect = () => {
+    let n = 0;
+    return tool('inspect_page', async () => ok(`observed-${n++}`));
+  };
+  const run = async (conversation: EngineConversation, input = 'THE TASK') => {
+    const turn = conversation.startTurn(input, new AbortController().signal);
+    const events = await drain(turn);
+    return { events, result: await turn.result };
+  };
+
+  it("keeps the first message and the user's messages word for word, drops host steering, and ends with the note", async () => {
+    let turn!: EngineTurn;
+    const requests = provider([...looks(8), done('SUMMARY-ONE'), done()]);
+    let n = 0;
+    const { beforeStep } = compactBefore(9);
+    const { conversation, diagnostics } = await converse(
+      [
+        tool('inspect_page', async () => {
+          if (n === 0) {
+            await turn.steer!('Skip the third one');
+            await turn.steer!('HOST-STEER', { host: true });
+          }
+          return ok(`observed-${n++}`);
+        }),
+      ],
+      { beforeStep },
+    );
+    turn = conversation.startTurn('THE TASK', new AbortController().signal);
+    const events = await drain(turn);
+    await turn.result;
+
+    const rebuilt = prompt(requests[9]!).filter((m) => m.role !== 'system');
+    expect(rebuilt[0]).toEqual(prompt(requests[0]!).find((m) => m.role === 'user'));
+    const texts = userTexts(requests[9]!);
+    expect(texts).toHaveLength(5);
+    expect(texts[0]).toBe('THE TASK');
+    expect(texts[1]).toMatch(HEADER);
+    expect(texts[2]).toBe('Skip the third one');
+    expect(texts[3]).toMatch(SUMMARY);
+    expect(texts[3]).toContain('SUMMARY-ONE');
+    expect(texts[4]).toBe(NOTE);
+    expect(rebuilt.at(-1)!.role).toBe('user');
+    expect(requests[9]!.raw).not.toContain('HOST-STEER');
+    // The last six steps are kept as they were, each call with its result.
+    expect(toolResults(requests[9]!).map((p) => p.toolCallId)).toEqual(['c2', 'c3', 'c4', 'c5', 'c6', 'c7']);
+    expectPaired(prompt(requests[9]!));
+    expect(events.filter((e) => e.type === 'compacted')).toEqual([{ type: 'compacted', replaced: 5 }]);
+    expect(diagnostics).toContainEqual({ kind: 'engine.compacted', data: { kind: 'summary', messages: 5 } });
+    expect(JSON.stringify(diagnostics)).not.toMatch(/SUMMARY-ONE|THE TASK|Skip the third/);
+  });
+
+  it('a second compaction folds the first summary in, keeps the same user messages, and leaves one note', async () => {
+    let turn!: EngineTurn;
+    // Requests 9 (summary) and 10..: the second compaction comes after two more steps, with the first note still recent.
+    const requests = provider([...looks(8), done('SUMMARY-ONE'), ...looks(2, 8), done('SUMMARY-TWO'), done()]);
+    let n = 0;
+    const { beforeStep } = compactBefore(9, 11);
+    const { conversation } = await converse(
+      [
+        tool('inspect_page', async () => {
+          if (n === 0) await turn.steer!('Skip the third one');
+          return ok(`observed-${n++}`);
+        }),
+      ],
+      { beforeStep },
+    );
+    turn = conversation.startTurn('THE TASK', new AbortController().signal);
+    const events = await drain(turn);
+    await turn.result;
+
+    expect(requests[11]!.raw).toContain('SUMMARY-ONE');
+    const texts = userTexts(requests[12]!);
+    expect(texts.filter((t) => t === NOTE)).toHaveLength(1);
+    expect(texts.at(-1)).toBe(NOTE);
+    expect(texts.filter((t) => HEADER.test(t))).toHaveLength(1);
+    expect(texts.filter((t) => t === 'Skip the third one')).toHaveLength(1);
+    expect(texts.filter((t) => SUMMARY.test(t))).toEqual([expect.stringContaining('SUMMARY-TWO')]);
+    expect(requests[12]!.raw).not.toContain('SUMMARY-ONE');
+    expectPaired(prompt(requests[12]!));
+    expect(events.filter((e) => e.type === 'compacted')).toHaveLength(2);
+  });
+
+  it('keeps a user message inside the last six steps where it was, and attachments of later messages', async () => {
+    let turn!: EngineTurn;
+    const requests = provider([...looks(8), done('First.'), ...looks(1, 8), done('SUMMARY'), done()]);
+    let n = 0;
+    const { beforeStep } = compactBefore(11);
+    const { conversation } = await converse(
+      [
+        tool('inspect_page', async () => {
+          if (n === 8) await turn.steer!('RECENT STEER');
+          return ok(`observed-${n++}`);
+        }),
+      ],
+      { beforeStep },
+    );
+    await run(conversation);
+    turn = conversation.startTurn(
+      [
+        { type: 'text', text: 'Like this picture' },
+        { type: 'image', data: PNG_1PX, mimeType: 'image/png' },
+      ],
+      new AbortController().signal,
+    );
+    await drain(turn);
+    await turn.result;
+    const sent = prompt(requests.at(-1)!);
+    // Delivered right before the compaction: still after the step it followed, before the note.
+    expect(userTexts(requests.at(-1)!).slice(-2)).toEqual(['RECENT STEER', NOTE]);
+    expect(sent.filter((m) => m.role === 'user' && hasImage(m))).toHaveLength(1);
+    expect(userTexts(requests.at(-1)!).filter((t) => t === 'Like this picture')).toHaveLength(1);
+  });
+
+  it('never splits a step with several tool calls from its results', async () => {
+    const two = (i: number): Part[] => [
+      { type: 'tool-call', toolCallId: `a${i}`, toolName: 'inspect_page', input: '{}' },
+      ...callTool(`b${i}`, 'inspect_page', {}),
+    ];
+    const requests = provider([...Array.from({ length: 8 }, (_, i) => two(i)), done('SUMMARY'), done()]);
+    const { conversation } = await converse([inspect()], { beforeStep: compactBefore(9).beforeStep });
+    await run(conversation);
+    expect(toolResults(requests[9]!)).toHaveLength(12);
+    expectPaired(prompt(requests[9]!));
+  });
+
+  it.each<[string, Step]>([
+    ['fails', 400],
+    ['is empty', done('  ')],
+    ['is cut off', [...say('s', 'Half a summ'), finish('length')]],
+    ['is filtered', [...say('s', 'Half'), finish('content-filter')]],
+    ['is a tool call', callTool('evil', 'inspect_page', {})],
+  ])('a summary that %s leaves the history as it was, runs no tool, and the turn carries on', async (_what, summary) => {
+    const requests = provider([...looks(8), summary, done('Carried on.')]);
+    let calls = 0;
+    const { conversation, diagnostics } = await converse([tool('inspect_page', async () => ok(`observed-${calls++}`))], {
+      beforeStep: compactBefore(9).beforeStep,
+    });
+    const { events, result } = await run(conversation);
+    expect(result.stopReason).toBe('end_turn');
+    expect(requests).toHaveLength(10);
+    // What the summary request carried, minus its own instructions: nothing removed, no note added.
+    expect(prompt(requests[9]!)).toEqual(prompt(requests[8]!).slice(0, -1));
+    expect(calls).toBe(8);
+    expect(events.filter((e) => e.type === 'compacted')).toEqual([]);
+    expect(events.filter((e) => e.type === 'text')).toEqual([{ type: 'text', delta: 'Carried on.' }]);
+    expect(diagnostics.filter((d) => d.kind === 'engine.compaction_failed')).toHaveLength(1);
+    expect(JSON.stringify(diagnostics)).not.toMatch(/SECRET|PROVIDER-BODY|Half/);
+  });
+
+  it('Stop during a summary ends the turn as cancelled and keeps the history', async () => {
+    let turn!: EngineTurn;
+    const requests = provider([
+      ...looks(8),
+      async () => {
+        turn.cancel();
+        return done('LATE-SUMMARY');
+      },
+      done(),
+    ]);
+    const { conversation } = await converse([inspect()], { beforeStep: compactBefore(9).beforeStep });
+    turn = conversation.startTurn('THE TASK', new AbortController().signal);
+    const events = await drain(turn);
+    expect(await turn.result).toMatchObject({ stopReason: 'cancelled' });
+    expect(events.filter((e) => e.type === 'compacted')).toEqual([]);
+    expect(requests).toHaveLength(9);
+    await run(conversation, 'Again');
+    expect(requests[9]!.raw).not.toContain('LATE-SUMMARY');
+    expect(toolResults(requests[9]!)).toHaveLength(8);
+  });
+
+  it('asks nothing of the model when there is nothing older than the last six steps', async () => {
+    const requests = provider([...looks(6), done()]);
+    const { conversation } = await converse([inspect()], { beforeStep: () => NOTE });
+    const { events } = await run(conversation);
+    expect(requests).toHaveLength(7);
+    expect(requests.at(-1)!.raw).not.toContain(NOTE);
+    expect(events.filter((e) => e.type === 'compacted')).toEqual([]);
+  });
+
+  it("counts the summary's tokens in the turn's usage", async () => {
+    provider([...looks(8), done('SUMMARY'), done()]);
+    const { conversation } = await converse([inspect()], { beforeStep: compactBefore(9).beforeStep });
+    const { result } = await run(conversation);
+    expect(result.usage).toMatchObject({ inputTokens: 100, outputTokens: 40 });
+  });
+
+  it("reports the last step's tokens across turns, and 0 after a compaction", async () => {
+    provider([...looks(7), done(), done(), done('SUMMARY'), done()]);
+    const { seen, beforeStep } = compactBefore(10);
+    const { conversation } = await converse([inspect()], { beforeStep });
+    await run(conversation);
+    await run(conversation, 'Next');
+    await run(conversation, 'Last');
+    expect(seen).toEqual([0, ...Array(8).fill(14), 14]);
+    provider([done()]);
+    await run(conversation, 'After');
+    expect(seen.at(-1)).toBe(14);
+  });
+
+  it('gives 0 tokens to the step after a compaction', async () => {
+    provider([...looks(8), done('SUMMARY'), done(), done()]);
+    const seen: number[] = [];
+    // Asked before request 9 only; the value passed to the next call is what the step after the compaction left.
+    const { conversation } = await converse([inspect()], {
+      beforeStep: ({ contextTokens }) => (seen.push(contextTokens), seen.length === 9 ? NOTE : undefined),
+    });
+    await run(conversation);
+    await conversation.compact!();
+    await run(conversation, 'Next');
+    expect(seen.at(-1)).toBe(0);
+  });
+
+  it('does not call beforeStep again for the retry of a step', async () => {
+    fakeTimers();
+    const requests = provider([{ drop: [] }, done()]);
+    const { seen, beforeStep } = compactBefore();
+    const { conversation } = await converse([], { beforeStep });
+    await runOut(conversation.startTurn('Go', new AbortController().signal));
+    expect(requests).toHaveLength(2);
+    expect(seen).toEqual([0]);
+  });
+
+  it('a checkpoint holds no answer the user gave; the live conversation keeps it', async () => {
+    const requests = provider([callTool('c1', 'request_user_input', {}), done(), done()]);
+    const { conversation } = await converse([
+      tool('request_user_input', async () => ({ status: 'success', summary: 'The user answered.', data: { answer: 'hunter2-SECRET-CODE' } })),
+    ]);
+    await run(conversation);
+    const saved = new TextDecoder().decode(await conversation.checkpoint!());
+    expect(saved).not.toContain('hunter2');
+    expect(saved).toContain("[the user's answer is not saved]");
+    expect(saved).toContain('The user answered.');
+    await run(conversation, 'Next');
+    expect(requests[2]!.raw).toContain('hunter2-SECRET-CODE');
+  });
+
+  type Body = Record<string, unknown> & { messages?: { role: string; content: unknown }[] };
+  it.each<[string, ModelRoute, ((parts: Part[]) => string) | undefined, unknown, string]>([
+    ['the Gateway', GATEWAY, undefined, { type: 'none' }, 'maxOutputTokens'],
+    ['chat completions (OpenRouter)', { provider: 'openrouter', model: 'acme/agent' }, chatSse, 'none', 'max_tokens'],
+    ['chat completions (OpenCode Go)', { provider: 'opencode-go', model: 'kimi-k3', api: 'chat-completions' }, chatSse, 'none', 'max_tokens'],
+    ['Anthropic messages', { provider: 'opencode-go', model: 'qwen3.8-flash', api: 'messages', maxOutputTokens: 32_768 }, anthropicSse, { type: 'none' }, 'max_tokens'],
+  ])('%s: the summary request keeps the instructions and tools, switches tool use off and caps the output', async (_what, route, encode, choice, cap) => {
+    const requests = provider([...looks(8), done('SUMMARY-MARKER'), done()], encode);
+    const { conversation } = await converse([inspect()], { route, beforeStep: compactBefore(9).beforeStep });
+    const { events } = await run(conversation);
+    expect(events.filter((e) => e.type === 'compacted')).toHaveLength(1);
+    const step = requests[8 - 1]!.body as Body;
+    const summary = requests[8]!.body as Body;
+    expect(summary.toolChoice ?? summary.tool_choice).toEqual(choice);
+    expect(summary.tools).toEqual(step.tools);
+    expect((summary.tools as unknown[]).length).toBe(1);
+    expect(summary[cap]).toBe(4_000);
+    expect(requests[8]!.raw).toContain('INSTRUCTION-MARKER');
+    const messages = (summary.messages ?? summary.prompt) as { role: string; content: unknown }[];
+    expect(messages.at(-1)!.role).toBe('user');
+    expect(JSON.stringify(messages.at(-1)!.content)).toContain('Summarize');
+    expect(requests[9]!.raw).toContain('SUMMARY-MARKER');
+  });
+
+  // Claude binds thinking blocks to the history before them: replayed after that history changed, the request is refused.
+  it.each<[string, boolean]>([
+    ['anthropic/claude-sonnet-5.5', false],
+    ['acme/thinker', true],
+  ])('%s: thinking in the kept steps is sent back after a compaction: %s', async (model, kept) => {
+    const thought = (i: number): Part[] => [
+      { type: 'reasoning-start', id: `r${i}` },
+      { type: 'reasoning-delta', id: `r${i}`, delta: `THOUGHT-${i}` },
+      { type: 'reasoning-end', id: `r${i}` },
+      ...callTool(`c${i}`, 'inspect_page', {}),
+    ];
+    const requests = provider([...Array.from({ length: 8 }, (_, i) => thought(i)), done('SUMMARY'), done()]);
+    const { conversation } = await converse([inspect()], { route: { provider: 'gateway', model }, beforeStep: compactBefore(9).beforeStep });
+    await run(conversation);
+    expect(requests[8]!.raw).toContain('THOUGHT-7');
+    expect(requests[9]!.raw.includes('THOUGHT-7')).toBe(kept);
+    expect(toolResults(requests[9]!)).toHaveLength(6);
   });
 });
 
