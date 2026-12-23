@@ -52,7 +52,7 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
     }
     return { kind: 'run', command: { type: 'resume', sessionId: ctx.session.sessionId, generation: ctx.session.generation } };
   }),
-  command('compact', 'Summarize the conversation so far, so a long task costs less.', (ctx) => {
+  command('compact', 'Summarize the older steps of the conversation, so the next message costs less.', (ctx) => {
     // Compaction needs a live conversation: with no task on this tab there is nothing the engine could shrink.
     if (!ctx.session) return { kind: 'error', message: 'There is no conversation to compact. Start a task first.' };
     return { kind: 'run', command: { type: 'compact', sessionId: ctx.session.sessionId, generation: ctx.session.generation } };

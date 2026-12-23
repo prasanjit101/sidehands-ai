@@ -311,7 +311,7 @@ of two reasons, and never after `finish`:
   (`budget.continued`). A new turn or a message from the user restarts the count of continues.
 - **Context.** The last step's tokens reach `compactContextShare` (40%) of the model's window (`unknownContextWindow`,
   200,000, when it states none), at most `compactContextMaxTokens` (400,000), and have grown by half of that since the
-  last attempt. `/compact` counts as an attempt.
+  last attempt. `/compact` counts as an attempt only when it made a summary.
 
 The note quotes the latest progress and up to 10 actions whose outcome is unclear (`run.journal` keeps those), one line
 each, and asks for `inspect_page` first. `run.refs.last` is cleared, so the next snapshot is reported whole. The engine's

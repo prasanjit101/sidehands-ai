@@ -68,9 +68,9 @@ export interface EngineConversation {
   /**
    * Replaces the history with a model-written summary of it, now (spec §7.2). Idle only: this is the on-demand
    * `/compact`. Reports what happened, so the host can tell the user; a false `summarized` means there was nothing to
-   * summarize and the history is untouched.
+   * summarize and the history is untouched. `usage`: what the summary cost; a rejection carries it as `usage` too.
    */
-  compact?(): Promise<{ summarized: boolean; replaced: number }>;
+  compact?(): Promise<{ summarized: boolean; replaced: number; usage?: EngineUsage }>;
   close(): Promise<void>;
 }
 

@@ -611,7 +611,7 @@ describe('aiSdkEngine on the AI Gateway', () => {
     await drain(turn);
     await turn.result;
     // Eight steps: the two oldest (a call and its result each) are replaced.
-    expect(await conversation.compact!()).toEqual({ summarized: true, replaced: 4 });
+    expect(await conversation.compact!()).toMatchObject({ summarized: true, replaced: 4, usage: { inputTokens: 10, outputTokens: 4 } });
     expect(diagnostics).toContainEqual({ kind: 'engine.compacted', data: { kind: 'summary', messages: 4 } });
     // The summary costs one call, and the conversation it was written from is what that call carried.
     expect(requests[8]!.raw).toContain('observed-0');
@@ -637,7 +637,7 @@ describe('aiSdkEngine on the AI Gateway', () => {
     await expect(conversation.compact!()).rejects.toThrow(/already being compacted/);
     await expect(conversation.checkpoint!()).rejects.toThrow(/between turns/);
     release();
-    expect(await summarizing).toEqual({ summarized: true, replaced: 4 });
+    expect(await summarizing).toMatchObject({ summarized: true, replaced: 4 });
     await drain(conversation.startTurn('After', new AbortController().signal));
     expect(requests.at(-1)!.raw).toContain('SUMMARY-MARKER');
   });
@@ -652,7 +652,8 @@ describe('aiSdkEngine on the AI Gateway', () => {
     expect(requests).toHaveLength(1);
     await drain(conversation.startTurn('Look closer', new AbortController().signal));
     // An empty summary is a failure, not a conversation wiped for nothing.
-    await expect(conversation.compact!()).rejects.toThrow(/no summary/);
+    // Refused, but paid for.
+    await expect(conversation.compact!()).rejects.toMatchObject({ message: expect.stringMatching(/no summary/), usage: { inputTokens: 10, outputTokens: 4 } });
     await drain(conversation.startTurn('Again', new AbortController().signal));
     expect(prompt(requests.at(-1)!).slice(0, -1)).toEqual(prompt(requests.at(-2)!).slice(0, -1));
   });

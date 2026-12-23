@@ -19,7 +19,7 @@ modules, the UI, and testing.
 | 10 | [persistence-and-credentials.md](persistence-and-credentials.md) | IndexedDB store, prefs, the browser-lifetime id, the diagnostics ring in `storage.session`, and the Gateway key vault (session-only and passkey-encrypted) |
 | 11 | [sidepanel-ui.md](sidepanel-ui.md) | The React sidebar: port client, composer (attachments and slash commands), markdown rendering, attention and approval cards, datasets, earlier sessions, settings (including the notifications toggle), and debug |
 | 12 | [testing-and-phase0.md](testing-and-phase0.md) | Playwright harness, fixture site, and the Phase 0 platform probes (P1–P12) |
-| 13 | [acceptance-matrix.md](acceptance-matrix.md) | Status of A01–A50 with test evidence, the Phase 0 compatibility summary, and the manual checks before release |
+| 13 | [acceptance-matrix.md](acceptance-matrix.md) | Status of A01–A55 with test evidence, the Phase 0 compatibility summary, and the manual checks before release |
 | 14 | [edge-support.md](edge-support.md) | Microsoft Edge: what runs unchanged, the measured sidebar differences (no close events, one panel per window), the "belongs to another tab" notice, Edge test runs, and manual checks |
 | 15 | [providers.md](providers.md) | AI Gateway, OpenRouter and OpenCode Go: the AI SDK package and settings per provider, which models are offered and why (OpenRouter: image + text in, tools; Go: tools, zero data retention, no training, chat completions or Anthropic messages), keys and network isolation per provider, error mapping, tests, and what needs a real key |
 

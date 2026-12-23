@@ -57,6 +57,7 @@ interface CreateConversationConfig {
   imageInput: boolean;            // whether the model reads images; screenshots are withheld otherwise
   fetch: typeof fetch;            // createGatewayFetch({ origin }) for the route's provider
   providerLabel?: string;         // names the provider in errors; default "AI Gateway"
+  beforeStep?(info: { contextTokens: number }): string | undefined; // a note means: compact now (Compaction, below)
   onDiagnostic?(d: EngineDiagnostic): void;
 }
 // EnginePromptBlock = {type:'text'; text} | {type:'image'; data: string; mimeType: string}  (data: canonical base64)
@@ -254,7 +255,7 @@ Screenshots and page observations make up most of the context (spec §7.2).
   input is saved as a placeholder, because an answer travels in inputs in shapes no text match finds. `ponytail:` an
   answer the model rewrites in its own words can still be there. Nothing restores this copy yet (Phase 2).
 - **`compact()`.** Idle only. The same compaction as inside a turn, without a note (see Compaction). Resolves
-  `{summarized: false}` when there is nothing older than the last 6 steps; rejects on a provider failure or an unusable
+  with the summary's `usage` (a rejection carries it too), or `{summarized: false}` when there is nothing older than the last 6 steps; rejects on a provider failure or an unusable
   summary, leaving the history untouched.
 - **`close()`.** Idempotent; cancels a running turn.
 

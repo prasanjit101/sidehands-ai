@@ -55,6 +55,8 @@ const h = vi.hoisted(() => ({
   hostSteers: [] as string[],
   /** What the real engine does synchronously inside startTurn: asks the hook before the first request. */
   duringStart: null as null | (() => void),
+  /** What `/compact` does in the engine. */
+  compact: null as null | (() => ReturnType<NonNullable<import('../../lib/engine/types').EngineConversation['compact']>>),
   /** The latest run's ref registry, as its tools get it. */
   refs: null as null | import('../../lib/cdp/snapshot').RefRegistry,
 }));
@@ -124,7 +126,7 @@ vi.mock('../../lib/engine/ai-sdk', () => ({
       return {
         close: async () => void h.closed++,
         checkpoint: () => h.checkpoint!(),
-        compact: async () => ({ summarized: true, replaced: 2 }),
+        compact: () => h.compact?.() ?? Promise.resolve({ summarized: true, replaced: 2 }),
         startTurn: (input: string) => {
           h.inputs.push(input);
           let end!: (r: EngineTurnResult) => void;
@@ -2138,6 +2140,20 @@ describe('the task continues past its limits (auto-compact §1, §3)', () => {
   });
 
   describe('/compact', () => {
+    test("adds the summary's tokens to the session's usage, also when the summary is refused", async () => {
+      const { p, sessionId } = await running();
+      h.end({ stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 4 } });
+      await vi.waitFor(() => expect(p.state()?.session?.status).toBe('idle'));
+      const compact = () => p.send({ type: 'compact', sessionId, generation: p.state()!.session!.generation });
+      h.compact = async () => ({ summarized: true, replaced: 2, usage: { inputTokens: 100, outputTokens: 40 } });
+      expect(await compact()).toMatchObject({ ok: true });
+      await vi.waitFor(() => expect(p.state()!.session!.usage).toMatchObject({ inputTokens: 110, outputTokens: 44 }));
+      h.compact = () => Promise.reject(Object.assign(new Error('The model returned no summary.'), { usage: { inputTokens: 5, outputTokens: 1 } }));
+      expect(await compact()).toMatchObject({ ok: false });
+      await vi.waitFor(() => expect(p.state()!.session!.usage).toMatchObject({ inputTokens: 115, outputTokens: 45 }));
+      h.compact = null;
+    });
+
     test('counts as an attempt: the size reported after it is the new baseline', async () => {
       const { p, sessionId } = await running();
       expect(step(410_000)).toBeDefined();

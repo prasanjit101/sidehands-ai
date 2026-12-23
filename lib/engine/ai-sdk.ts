@@ -410,17 +410,19 @@ function conversation(config: CreateConversationConfig): EngineConversation {
       if (compacting) throw new Error('The conversation is already being compacted.');
       const abort = new AbortController();
       compacting = abort;
+      const usage: EngineUsage = {};
       let replaced: number;
       try {
-        replaced = await compactHistory(abort.signal);
+        replaced = await compactHistory(abort.signal, undefined, usage);
       } catch (error) {
         if (closed) throw new Error('The conversation is closed.');
-        throw engineError(error, label, redact);
+        // A refused summary (empty, cut off) is paid for too: its tokens travel with the error.
+        throw Object.assign(engineError(error, label, redact), { usage });
       } finally {
         if (compacting === abort) compacting = null;
       }
       if (closed) throw new Error('The conversation is closed.');
-      return { summarized: replaced > 0, replaced };
+      return { summarized: replaced > 0, replaced, ...(replaced > 0 && { usage }) };
     },
 
     async close() {

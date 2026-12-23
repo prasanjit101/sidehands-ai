@@ -338,7 +338,7 @@ interface AgentEngine {
 interface EngineConversation {
   startTurn(input: EnginePrompt, signal: AbortSignal): EngineTurn;
   checkpoint?(): Promise<Uint8Array>;
-  compact?(): Promise<{ summarized: boolean; replaced: number }>;  // on request, idle only
+  compact?(): Promise<{ summarized: boolean; replaced: number; usage?: EngineUsage }>;  // on request, idle only
   close(): Promise<void>;
 }
 

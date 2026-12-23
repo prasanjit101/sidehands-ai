@@ -367,7 +367,7 @@ coverage.
 - [spec.md](spec.md): product and technical specification (the source of truth).
 - [docs/implementation/README.md](docs/implementation/README.md): index of the implementation docs, in reading order.
 - [docs/implementation/acceptance-matrix.md](docs/implementation/acceptance-matrix.md): status of acceptance criteria
-  A01–A50, the Phase 0 summary, and the manual checks before release.
+  A01–A55, the Phase 0 summary, and the manual checks before release.
 - [PRIVACY.md](PRIVACY.md): what the extension handles, where it goes, and the Chrome Web Store disclosure answers.
 - [SECURITY.md](SECURITY.md): how to report a vulnerability, and the threat model.
 - [status.md](status.md): what is done, what is next, and what is deliberately out of scope.

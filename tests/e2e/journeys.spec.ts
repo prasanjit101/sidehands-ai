@@ -2492,8 +2492,8 @@ test('J31 a long task passes the request limit, is compacted, keeps its approval
   const looked = gate();
   let summary: ModelRequest | undefined;
   let after: ModelRequest | undefined;
-  let done_ = 0;
-  const progress = () => callTool('update_progress', { done: ++done_, total: 500, note: `Last: entry ${done_}. Next: entry ${done_ + 1}.` });
+  let itemsDone = 0;
+  const progress = () => callTool('update_progress', { done: ++itemsDone, total: 500, note: `Last: entry ${itemsDone}. Next: entry ${itemsDone + 1}.` });
 
   const model = async (req: ModelRequest) => {
     if (isSummaryRequest(req)) {

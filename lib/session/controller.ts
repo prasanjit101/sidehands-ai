@@ -21,7 +21,7 @@ import { keyVault } from '../credentials/vault';
 import { FIELDS_MAX, inferFields, mergeRows, toCsv, toJson } from '../data/export';
 import { aiSdkEngine } from '../engine/ai-sdk';
 import { createGatewayFetch } from '../engine/gateway-fetch';
-import type { AgentEngine, EngineConversation, EngineEvent, EnginePrompt, EngineTurn, EngineTurnResult } from '../engine/types';
+import type { AgentEngine, EngineConversation, EngineEvent, EnginePrompt, EngineTurn, EngineUsage, EngineTurnResult } from '../engine/types';
 import { clearAttentionNotice, showAttentionNotice } from '../shared/attention-notice';
 import { diag, diagRestore, diagSnapshot } from '../shared/diag';
 import { imageTypeOf } from '../shared/image-type';
@@ -1064,12 +1064,16 @@ export class SessionController {
     if (isActive(s.status)) throw new Error('The task is running; compaction happens between steps.');
     const pending = c.compact();
     run.compaction = pending.then(() => {}, () => {});
-    let result: { summarized: boolean; replaced: number };
+    let result: Awaited<typeof pending>;
     try {
       result = await pending;
+    } catch (error) {
+      this.addUsage(s, (error as { usage?: EngineUsage }).usage);
+      throw error;
     } finally {
       run.compaction = undefined;
     }
+    this.addUsage(s, result.usage);
     // An attempt like the automatic ones: the next size reported is the new baseline (spec §7.2).
     if (result.summarized) run.compactedSize = null;
     this.note(s, run.runId, {
@@ -1079,6 +1083,12 @@ export class SessionController {
         : 'The conversation is already compact: there is nothing to summarize yet.',
     });
     return result;
+  }
+
+  private addUsage(s: SessionRecord, usage: EngineUsage | undefined): void {
+    s.usage.inputTokens += usage?.inputTokens ?? 0;
+    s.usage.outputTokens += usage?.outputTokens ?? 0;
+    this.changed(s);
   }
 
   private async newSession(tabId: number): Promise<{ sessionId: string }> {
@@ -1540,8 +1550,7 @@ export class SessionController {
     this.stopClock(run);
     run.turn = null;
     run.text = null;
-    s.usage.inputTokens += result?.usage?.inputTokens ?? 0;
-    s.usage.outputTokens += result?.usage?.outputTokens ?? 0;
+    this.addUsage(s, result?.usage);
     const status = (error as { status?: unknown } | null)?.status;
     diag('engine.turn_end', { sessionId: s.sessionId, stopReason: result?.stopReason, error: failed ? errName(error) : undefined, status });
     if (run.dead) return this.finalize(s, run);
