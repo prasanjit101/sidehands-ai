@@ -14,6 +14,14 @@ const base: InstructionContext = {
 const bytes = (s: string) => new TextEncoder().encode(s).length;
 
 describe('buildInstructions', () => {
+  it('asks for progress on long tasks, a check before acting, and a fresh look after a summary (auto-compact §3)', () => {
+    const text = buildInstructions(base);
+    expect(text).toMatch(/call update_progress after each item or part you have verified/);
+    expect(text).toMatch(/check on the page that it is not already done/);
+    expect(text).toMatch(/Do not end your turn while items remain/);
+    expect(text).toMatch(/summarized, inspect the page again and continue from the progress note/);
+  });
+
   it('names the assigned tab and every browser tool (spec §9)', () => {
     const text = buildInstructions(base);
     expect(text).toContain('id 42');

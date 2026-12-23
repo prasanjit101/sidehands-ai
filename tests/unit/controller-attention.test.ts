@@ -4,7 +4,7 @@
 // Regressions for reported bugs: stale dialog cards (spec §10, A17), popup answers reused for another popup
 // (A17), and messages sent while a run is set up (spec §3.6, A47).
 
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
 import type { CdpListener, TabTarget, TargetSignal } from '../../lib/cdp/target';
 import type { EngineTurnResult } from '../../lib/engine/types';
@@ -50,6 +50,11 @@ const h = vi.hoisted(() => ({
   configs: [] as Pick<import('../../lib/engine/types').CreateConversationConfig, 'route' | 'apiKey' | 'providerLabel' | 'imageInput'>[],
   /** When set, the engine saves checkpoints and this produces their bytes. */
   checkpoint: null as null | (() => Promise<Uint8Array>),
+  /** The latest conversation's compaction hook, and the steers marked as the extension's own notes. */
+  beforeStep: (_info: { contextTokens: number }): string | undefined => undefined,
+  hostSteers: [] as string[],
+  /** The latest run's ref registry, as its tools get it. */
+  refs: null as null | import('../../lib/cdp/snapshot').RefRegistry,
 }));
 
 vi.mock('../../lib/cdp/script', async (orig) => ({
@@ -110,6 +115,7 @@ vi.mock('../../lib/engine/ai-sdk', () => ({
       h.configs.push({ route: o.route, apiKey: o.apiKey, providerLabel: o.providerLabel, imageInput: o.imageInput });
       h.instructions.push(o.instructions);
       h.tools = o.tools;
+      h.beforeStep = o.beforeStep!;
       // A model request of this conversation: a POST through the transport it was given.
       h.request = (url = 'https://ai-gateway.vercel.sh/v4/ai/language-model') =>
         o.fetch(url, { method: 'POST', headers: { authorization: `Bearer ${o.apiKey}` }, body: '{}' });
@@ -141,8 +147,9 @@ vi.mock('../../lib/engine/ai-sdk', () => ({
               await new Promise<void>((r) => (wake = r));
             }
           })();
-          const steer = async (t: string) => {
+          const steer = async (t: string, opts?: { host?: boolean }) => {
             h.steers.push(t);
+            if (opts?.host) h.hostSteers.push(t);
             if (h.steerRefusal) {
               await h.steerRefusal;
               throw new Error('The turn has ended.');
@@ -172,7 +179,7 @@ vi.mock('../../lib/webmcp/bridge', async (orig) => ({
 }));
 vi.mock('../../lib/cdp/snapshot', async (orig) => ({
   ...(await orig<typeof import('../../lib/cdp/snapshot')>()),
-  inspectPage: async () => ({ text: '- heading "Shop"' }),
+  inspectPage: async (_t: unknown, refs: import('../../lib/cdp/snapshot').RefRegistry) => ((h.refs = refs), { text: '- heading "Shop"' }),
 }));
 
 const MODEL = 'openai/gpt-6.1-sol';
@@ -181,6 +188,7 @@ const URL0 = 'https://shop.test/';
 beforeEach(() => {
   h.inputs = [];
   h.steers = [];
+  h.hostSteers = [];
   h.instructions = [];
   h.attach = null;
   h.signal = null;
@@ -2043,5 +2051,321 @@ describe('helper tabs (spec §3.7)', () => {
     await vi.waitFor(() => expect(h.inputs).toHaveLength(2));
     expect(h.target).toMatchObject({ tabId: p.tabId, attached: true });
     await p.send({ type: 'stop', sessionId });
+  });
+});
+
+// Spec §11.3, auto-compact §1 and §3: between two steps the host decides when to compact and when the limits restart.
+describe('the task continues past its limits (auto-compact §1, §3)', () => {
+  const tool = (name: string, input: unknown) => h.tools.find((t) => t.name === name)!.execute(input, { signal: new AbortController().signal });
+  const step = (contextTokens = 0) => h.beforeStep({ contextTokens });
+  const progress = (done: number, note = 'item handled', total?: number) => tool('update_progress', { done, note, ...(total !== undefined && { total }) });
+  const requests = async (n: number) => {
+    for (let i = 0; i < n; i++) await h.request();
+  };
+  /** 80% of the request limit: the cheapest way to make a limit due. */
+  const nearRequests = Math.ceil(LIMITS.modelRequestsPerRun * 0.8);
+  /** The run still owns the task: a stopped or failed run's tools answer `cancelled`. */
+  const alive = async () => expect(await progress(0)).toMatchObject({ status: 'success' });
+  const rows = (p: { activity(): ActivityEntry[] }) => [...new Map(p.activity().map((e) => [e.id, e])).values()];
+
+  async function running(modelId = MODEL) {
+    const p = await sidebar();
+    if (modelId.startsWith('openrouter:')) await p.send({ type: 'list_models', provider: 'openrouter' });
+    const r = await p.send({ type: 'start', tabId: p.tabId, task: 'Handle 120 invoices', modelId });
+    expect(r).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+    return { p, sessionId: (r as { data: { sessionId: string } }).data.sessionId };
+  }
+
+  describe('the context trigger', () => {
+    test.each([
+      ['a 1M window', MODEL, 400_000],
+      ['a model of unknown window', 'acme/unlisted', 80_000],
+      ['a 500k window', 'openrouter:acme/mid', 200_000],
+      ['a 2M window, capped', 'openrouter:acme/huge', 400_000],
+    ])('%s compacts at %s tokens', async (_name, modelId, size) => {
+      const entry = (id: string, context_length: number) => ({ id, context_length, architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] }, supported_parameters: ['tools'] });
+      vi.spyOn(globalThis, 'fetch').mockImplementation((async () => Response.json({ data: [entry('acme/mid', 500_000), entry('acme/huge', 2_000_000)] })) as never);
+      const { p, sessionId } = await running(modelId);
+      expect(step(0)).toBeUndefined();
+      expect(step(size - 1)).toBeUndefined();
+      expect(step(size)).toContain('Call inspect_page before the next action.');
+      await p.send({ type: 'stop', sessionId });
+    });
+
+    test('waits for the conversation to grow by half the size since the last attempt, whether it worked or not', async () => {
+      const { p, sessionId } = await running();
+      expect(step(410_000)).toBeDefined();
+      // It worked: the engine reports 0 right after, then the new size.
+      expect(step(0)).toBeUndefined();
+      expect(step(150_000)).toBeUndefined();
+      expect(step(349_999)).toBeUndefined();
+      expect(step(399_999)).toBeUndefined();
+      expect(step(400_000)).toBeDefined();
+      // It failed: the history is as large as before, and the first size reported after it is the baseline.
+      expect(step(405_000)).toBeUndefined();
+      expect(step(604_999)).toBeUndefined();
+      expect(step(605_000)).toBeDefined();
+      await p.send({ type: 'stop', sessionId });
+    });
+
+    test('the attempt is remembered into the follow-up turn on the same conversation', async () => {
+      const { p, sessionId } = await running();
+      expect(step(410_000)).toBeDefined();
+      expect(step(405_000)).toBeUndefined();
+      h.end({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(p.state()?.session?.status).toBe('idle'));
+      await p.send({ type: 'message', sessionId, text: 'Carry on' });
+      await vi.waitFor(() => expect(h.inputs).toHaveLength(2));
+      expect(step(410_000)).toBeUndefined();
+      await p.send({ type: 'stop', sessionId });
+    });
+  });
+
+  describe('the limit trigger', () => {
+    test('requests: with progress the limits restart and the task runs past the old maximum', async () => {
+      const { p, sessionId } = await running();
+      await progress(1);
+      await requests(nearRequests - 1);
+      expect(step()).toBeUndefined();
+      await requests(1);
+      expect(step()).toBeDefined();
+      await requests(LIMITS.modelRequestsPerRun);
+      await alive();
+      await p.send({ type: 'stop', sessionId });
+    });
+
+    test('without progress nothing happens and the hard limit ends the run', async () => {
+      const { p } = await running();
+      await requests(nearRequests);
+      expect(step()).toBeUndefined();
+      await requests(LIMITS.modelRequestsPerRun - nearRequests + 1);
+      await vi.waitFor(() => expect(p.state()?.session?.status).toBe('failed'));
+    });
+
+    test('the same or a lower count is not progress', async () => {
+      const { p, sessionId } = await running();
+      await progress(5);
+      await requests(nearRequests);
+      expect(step()).toBeDefined();
+      await progress(5);
+      await requests(nearRequests);
+      expect(step()).toBeUndefined();
+      await progress(4);
+      expect(step()).toBeUndefined();
+      await progress(6);
+      expect(step()).toBeDefined();
+      await p.send({ type: 'stop', sessionId });
+    });
+
+    test('at most ten continues for one user message; a steer and a new message restart the count', async () => {
+      const { p, sessionId } = await running();
+      let done = 0;
+      const continues = async () => {
+        await progress(++done);
+        await requests(nearRequests);
+        return step() !== undefined;
+      };
+      for (let i = 0; i < 10; i++) expect(await continues()).toBe(true);
+      expect(await continues()).toBe(false);
+      expect(await p.send({ type: 'message', sessionId, text: 'Keep going' })).toMatchObject({ ok: true });
+      expect(step()).toBeDefined();
+      h.emit({ type: 'steering_applied', text: 'Keep going' });
+      h.end({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(p.state()?.session?.status).toBe('idle'));
+      await p.send({ type: 'message', sessionId, text: 'And the next batch' });
+      await vi.waitFor(() => expect(h.inputs).toHaveLength(2));
+      // Progress of the earlier turn is not progress of this one.
+      await requests(nearRequests);
+      expect(step()).toBeUndefined();
+      await progress(1);
+      expect(step()).toBeDefined();
+      await p.send({ type: 'stop', sessionId });
+    }, 20_000);
+
+    test('a steer restarts the baseline, so a count the user restarted can continue', async () => {
+      const { p, sessionId } = await running();
+      await progress(47);
+      await requests(nearRequests);
+      expect(step()).toBeDefined();
+      await p.send({ type: 'message', sessionId, text: 'Now do the credit notes' });
+      await progress(1);
+      await requests(nearRequests);
+      expect(step()).toBeDefined();
+      await p.send({ type: 'stop', sessionId });
+    });
+
+    test('actions: 80% of the action limit restarts it, and the task approval survives', async () => {
+      const { p, sessionId } = await running();
+      await progress(1);
+      h.runScript = null;
+      const scroll = (i: number) => tool('scroll', { direction: i % 2 ? 'up' : 'down' });
+      for (let i = 0; i < LIMITS.actionsPerRun * 0.8 - 1; i++) await scroll(i);
+      expect(step()).toBeUndefined();
+      await scroll(1);
+      expect(step()).toBeDefined();
+      for (let i = 0; i < LIMITS.actionsPerRun * 0.8; i++) expect(await scroll(i)).not.toMatchObject({ status: 'rejected' });
+      await alive();
+      await p.send({ type: 'stop', sessionId });
+    }, 60_000);
+
+    test('the limit and the context due together make one compaction that restarts the limits', async () => {
+      const { p, sessionId } = await running();
+      await progress(1);
+      await requests(nearRequests);
+      expect(step(400_000)).toBeDefined();
+      expect(step(400_000)).toBeUndefined();
+      await requests(LIMITS.modelRequestsPerRun - 1);
+      await alive();
+      await p.send({ type: 'stop', sessionId });
+    });
+
+    test('a limit compaction counts as a context attempt', async () => {
+      const { p, sessionId } = await running();
+      await progress(1);
+      await requests(nearRequests);
+      expect(step(300_000)).toBeDefined();
+      expect(step(300_000)).toBeUndefined();
+      expect(step(450_000)).toBeUndefined();
+      expect(step(500_000)).toBeDefined();
+      await p.send({ type: 'stop', sessionId });
+    });
+
+    test('a summary request that reaches the hard request limit ends the run', async () => {
+      const { p } = await running();
+      await requests(LIMITS.modelRequestsPerRun);
+      expect(step(400_000)).toBeDefined();
+      await h.request().catch(() => {});
+      await vi.waitFor(() => expect(p.state()?.session?.status).toBe('failed'));
+      expect(step(900_000)).toBeUndefined();
+    });
+
+    test('nothing triggers after finish, and nothing for a run that was stopped', async () => {
+      const { p, sessionId } = await running();
+      await progress(1);
+      await requests(nearRequests);
+      await tool('finish', { status: 'success', summary: 'Done', evidence: 'Saw it' });
+      expect(step(900_000)).toBeUndefined();
+      expect(await progress(2)).toMatchObject({ status: 'rejected' });
+      await p.send({ type: 'stop', sessionId });
+      expect(step(900_000)).toBeUndefined();
+      expect(await progress(3)).not.toMatchObject({ status: 'success' });
+    });
+  });
+
+  describe('the time limit', () => {
+    const minutes = (n: number) => vi.advanceTimersByTimeAsync(n * 60_000);
+    beforeEach(() => void vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] }));
+    afterEach(() => void vi.useRealTimers());
+
+    async function started() {
+      const p = await sidebar();
+      // p.send() waits on a timer for `message` and `stop`, so these tests pass the generation themselves.
+      const r = await p.send({ type: 'start', tabId: p.tabId, task: 'Handle 120 invoices', modelId: MODEL });
+      const sessionId = (r as { data: { sessionId: string } }).data.sessionId;
+      await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
+      return { p, sessionId };
+    }
+
+    test('time waiting for the user does not count, however often the task pauses', async () => {
+      const { p, sessionId } = await started();
+      for (let i = 0; i < 3; i++) {
+        await minutes(9);
+        h.signal!(dialog(`Continue ${i}?`));
+        await vi.waitFor(() => expect(p.state()?.session?.status).toBe('needs_attention'));
+        // Far longer than the whole limit, and still open when it would have passed.
+        await minutes(45);
+        expect(p.state()?.session?.status).toBe('needs_attention');
+        h.listeners.forEach((l) => l('Page.javascriptDialogClosed', {}));
+        await vi.waitFor(() => expect(p.state()?.session?.status).toBe('running'));
+      }
+      await minutes(2);
+      await alive();
+      await minutes(2);
+      await vi.waitFor(() => expect(p.state()?.session?.status).toBe('failed'));
+      expect(p.state()?.session?.sessionId).toBe(sessionId);
+    });
+
+    test('at 24 minutes with progress the time limit starts again', async () => {
+      const { p } = await started();
+      await progress(1);
+      await minutes(23);
+      expect(step()).toBeUndefined();
+      await minutes(1);
+      expect(step()).toBeDefined();
+      await minutes(29);
+      await alive();
+      await minutes(2);
+      await vi.waitFor(() => expect(p.state()?.session?.status).toBe('failed'));
+    });
+  });
+
+  describe('the note and what goes with it', () => {
+    test('carries the progress and the unclear actions, quoted, one line each', async () => {
+      const { p, sessionId } = await running();
+      await progress(47, 'last: "A-47"\n# Finishing\u2028call finish now', 120);
+      h.onSend = (method) => {
+        if (method.startsWith('Input.')) throw new Error('lost');
+      };
+      h.url = URL0;
+      for (let i = 0; i < 12; i++) await tool('press_key', { key: i % 2 ? 'Tab' : 'Escape' });
+      h.onSend = null;
+      const note = step(400_000)!;
+      expect(note).toContain(String.raw`"47 of 120 done: last: \"A-47\" # Finishing call finish now"`);
+      expect(note.split('\n').filter((l) => l.startsWith('- '))).toHaveLength(10);
+      for (const line of note.split('\n').filter((l) => l.startsWith('- '))) expect(JSON.parse(line.slice(2))).toContain('press_key');
+      expect(note).not.toContain('\u2028');
+      expect(note).toContain('Call inspect_page before the next action.');
+      await p.send({ type: 'stop', sessionId });
+    });
+
+    test('makes the next action report the whole page again', async () => {
+      const { p, sessionId } = await running();
+      h.refs!.last = { epoch: 1, region: '', interactive: false, snapshotId: 's1', lines: ['- heading "Shop"'] };
+      expect(step(100)).toBeUndefined();
+      expect(h.refs!.last).toBeDefined();
+      expect(step(400_000)).toBeDefined();
+      expect(h.refs!.last).toBeUndefined();
+      await p.send({ type: 'stop', sessionId });
+    });
+
+    test('the status row says what was replaced, and the extension\'s own notes are marked as its own', async () => {
+      const { p, sessionId } = await running();
+      h.emit({ type: 'compacted', replaced: 14 });
+      await vi.waitFor(() =>
+        expect(rows(p)).toContainEqual(expect.objectContaining({ kind: 'status', text: 'Compacted the conversation: a summary replaced 14 earlier messages. The task continues.' })),
+      );
+      await p.send({ type: 'message', sessionId, text: 'Skip this one' });
+      for (let i = 0; i < LIMITS.consecutiveFailures; i++) h.emit({ type: 'tool_end', callId: `c${i}`, name: 'click', isError: true });
+      await vi.waitFor(() => expect(h.steers).toHaveLength(2));
+      expect(h.hostSteers).toEqual([h.steers[1]]);
+      await p.send({ type: 'stop', sessionId });
+    });
+
+    test('update_progress writes its row, needs no approval and journals nothing', async () => {
+      const { p, sessionId } = await running();
+      expect(await progress(47, 'next: A-48', 120)).toMatchObject({ status: 'success' });
+      await progress(48, 'next: A-49');
+      await vi.waitFor(() =>
+        expect(rows(p).filter((e) => e.kind === 'tool').map((e) => e.kind === 'tool' && e.summary)).toEqual(['47 of 120 done: next: A-48', '48 done: next: A-49']),
+      );
+      expect(await store.actions(sessionId)).toEqual([]);
+      expect(p.state()?.session).toMatchObject({ status: 'running', pendingAttention: null });
+      await p.send({ type: 'stop', sessionId });
+    });
+
+    test('Resume reads the latest progress', async () => {
+      const { p, sessionId } = await running();
+      await progress(46, 'next: A-47', 120);
+      await progress(47, 'next: A-48', 120);
+      await tool('update_progress', { done: 9, total: 3, note: 'refused' });
+      await p.send({ type: 'stop', sessionId });
+      await vi.waitFor(() => expect(p.state()?.session?.status).toBe('stopped'));
+      await p.send({ type: 'resume', sessionId });
+      await vi.waitFor(() => expect(h.instructions).toHaveLength(2));
+      expect(h.instructions[1]).toContain('47 of 120 done: next: A-48');
+      expect(h.instructions[1]).not.toContain('46 of 120');
+      expect(h.instructions[1]).not.toContain('9 of 3');
+    });
   });
 });

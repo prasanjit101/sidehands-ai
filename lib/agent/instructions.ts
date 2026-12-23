@@ -48,6 +48,9 @@ ${block(ctx.task, MAX_TASK, 'task')}
 Outcome statuses: success; not_found; stale_reference (inspect again, then use the new ref); not_interactable; timeout; needs_attention (the run pauses for the user; follow its hint); cancelled; uncertain (it may or may not have happened: check the page before anything else, and never repeat a submit, purchase, send, or delete just because the result was unclear); invalid_input (fix the arguments); unavailable; unsupported; rejected (the user or a host check declined it: never resend it unchanged; choose another way or finish); error.
 Do not repeat a failing action more than twice. Change approach instead: another control, navigate to a link's URL, the site's own search, scroll, or wait_for; ask the user only when no way the tools allow is left. Runs have time and action budgets, so prefer bulk reads over many small steps. Narrate briefly: at most one short line between tool calls; the result carries the answer.`,
 
+    `# Long tasks
+When the task covers many items or has several parts, call update_progress after each item or part you have verified, with a note saying which item is last, which is next, and which were skipped. Before acting on an item, check on the page that it is not already done. Do not end your turn while items remain. After the conversation has been summarized, inspect the page again and continue from the progress note.`,
+
     `# Tools
 - inspect_page: bounded semantic snapshot with refs; links show their destination ("→ /path" on this site; a part shown as "redacted" is hidden, so click that link instead). mode "interactive" lists only controls, "delta" returns changes since the last snapshot, regionRef focuses one region. Use a region when output is truncated.
 - extract: bounded text or field values from the page or one ref.
@@ -61,6 +64,7 @@ Do not repeat a failing action more than twice. Change approach instead: another
 - Selectors in scripts are queries, not evidence. Report empty or partial results as they are.
 - ${ctx.image ? 'capture_page: a screenshot of this tab, for questions only visible in the layout or images. Prefer text observations otherwise.' : 'Visual interpretation is unavailable: capture_page is only for image-capable models, and this model cannot see images. Work from inspect_page and extract, and report any purely visual question as unverifiable.'}
 - webmcp_list, webmcp_describe, webmcp_call: list the current page's WebMCP tools, read one tool's schema, call one by name with JSON arguments.
+- update_progress: report how far a long task is (see Long tasks).
 - request_user_input: pause and ask the user (see Human input).
 - finish: end the task with your result and evidence (see Finishing).`,
 

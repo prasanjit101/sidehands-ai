@@ -24,6 +24,13 @@ export interface ToolActivity {
   shot?: string;
 }
 
+/** What `update_progress` carries: items handled and verified so far, and where to go on from (spec §11.3). */
+export interface ProgressReport {
+  done: number;
+  total?: number;
+  note: string;
+}
+
 export interface ToolContext {
   readonly fence: RunFence;
   readonly target: TabTarget;
@@ -100,6 +107,9 @@ export interface ToolContext {
   switchTab(tabId: number, signal: AbortSignal): Promise<ToolOutcome>;
   closeTab(tabId: number, signal: AbortSignal): Promise<ToolOutcome>;
   tabs(): Promise<{ tab: number; main: boolean; current: boolean; url: string; title: string }[]>;
+
+  /** update_progress tool: held for the compaction note and the limit restart. Touches nothing on the page. */
+  reportProgress(p: ProgressReport): Promise<ToolOutcome>;
 
   /** finish tool: proposes completion; the controller validates and records it (spec §9 finish). */
   finish(result: { status: 'success' | 'partial' | 'failed'; summary: string; evidence: string }): ToolOutcome;

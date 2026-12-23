@@ -1004,6 +1004,26 @@ export function buildHostTools(ctx: ToolContext, startTools: PageToolRecord[]): 
       },
     },
     {
+      name: 'update_progress',
+      description:
+        'Report progress on a task over many items or with several parts, after each item or part you verified. The user sees it, the task may continue past its limits only while done rises, and after the conversation is summarized the note is what you continue from.',
+      inputSchema: obj(
+        {
+          done: { type: 'integer', minimum: 0, description: 'Items or parts handled and verified so far, including ones found already done. Skipped ones do not count.' },
+          total: { type: 'integer', minimum: 0, description: 'How many there are in all, when known.' },
+          note: text(LIMITS.progressNoteChars, 'The last item, the next item, and the names of any skipped.'),
+        },
+        ['done', 'note'],
+      ),
+      label: () => 'Reporting progress',
+      // Not a browser action: no budget, gate, approval or journal (spec §11.3).
+      run: async (i, signal) => {
+        if (signal.aborted) return cancelled();
+        if (i.total !== undefined && i.total < i.done) return { status: 'invalid_input', summary: 'total must be at least done.' };
+        return ctx.reportProgress({ done: i.done, ...(i.total !== undefined && { total: i.total }), note: i.note });
+      },
+    },
+    {
       name: 'finish',
       description:
         'End the task: status success, partial, or failed, a short summary of the result, and the evidence you observed (values, confirmation text, final URL, datasetId and row counts). The summary is what the user reads: at most 4 short lines in total, a bullet counting as one line, outcome first (what is done or what is missing). No preamble, no restating the task, no headings, no long quotations from the page; supporting detail belongs in evidence. Never claim what you did not observe.',

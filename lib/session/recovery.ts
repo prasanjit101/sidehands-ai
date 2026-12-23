@@ -11,6 +11,7 @@ import type { ActionRecord, ActivityEntry } from '../shared/types';
 export const RECOVERY_MAX_CHARS = 5_000;
 const TASK_MAX = 800;
 const LINE_MAX = 280;
+const PROGRESS_MAX = 450;
 const UNFINISHED_MAX = 12;
 const SETTLED_MAX = 15;
 const MESSAGES_MAX = 8;
@@ -27,7 +28,7 @@ const LABEL: Record<ActionRecord['status'], string> = {
 const SPEAKER: Partial<Record<ActivityEntry['kind'], string>> = { user: 'User', assistant: 'Agent', result: 'Result', error: 'Error' };
 
 /** One line of untrusted text: no control characters or newlines (no forged sections), bounded. */
-function one(text: string, max = LINE_MAX): string {
+export function oneLine(text: string, max = LINE_MAX): string {
   const s = String(text).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim();
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
 }
@@ -36,9 +37,9 @@ const SETTLED_BY_FINISH = 'outcome not recorded at the time; the task was finish
 const SETTLED_BY_USER = 'outcome not recorded at the time; the user checked the page after it, so do not repeat it unless asked';
 
 function action(a: ActionRecord, label = LABEL[a.status]): string {
-  const where = a.target.url ? ` on ${one(a.target.url, 120)}` : '';
-  const evidence = a.evidence ? `; evidence: ${one(a.evidence, 120)}` : '';
-  return one(`${a.tool} ${a.argsSummary}${where} [${label}]${evidence}`);
+  const where = a.target.url ? ` on ${oneLine(a.target.url, 120)}` : '';
+  const evidence = a.evidence ? `; evidence: ${oneLine(a.evidence, 120)}` : '';
+  return oneLine(`${a.tool} ${a.argsSummary}${where} [${label}]${evidence}`);
 }
 
 const isFinish = (e: ActivityEntry) => e.kind === 'result';
@@ -65,7 +66,10 @@ export function buildRecoverySummary(
   input: { task: string | null; activity: ActivityEntry[]; actions: ActionRecord[] },
   maxChars = RECOVERY_MAX_CHARS,
 ): string {
-  const lines = [`Original task: ${one(input.task ?? '(none recorded)', TASK_MAX)}`];
+  const lines = [`Original task: ${oneLine(input.task ?? '(none recorded)', TASK_MAX)}`];
+  // Near the top, so truncation keeps it: where a long task goes on from. The row the tool wrote (spec §11.2).
+  const progress = input.activity.findLast((e) => e.kind === 'tool' && e.tool === 'update_progress' && e.status === 'success');
+  if (progress?.kind === 'tool') lines.push(`Latest progress the agent reported: ${oneLine(progress.summary, PROGRESS_MAX)}`);
   // First, so truncation never drops them: these are the actions that could be duplicated.
   const unfinished = unfinishedActions(input.activity, input.actions);
   const open = new Set(unfinished);
@@ -89,7 +93,7 @@ export function buildRecoverySummary(
       const who = e.kind === 'user' && e.steering ? 'User (during the run)' : SPEAKER[e.kind];
       // A message's files are named, not inlined: a Resume may carry files and no text (spec §7.7).
       const files = e.kind === 'user' && e.files?.length ? ` (attached ${e.files.map((f) => f.name).join(', ')})` : '';
-      lines.push(`- ${who}: ${one(text + files)}`);
+      lines.push(`- ${who}: ${oneLine(text + files)}`);
     }
   }
 

@@ -120,3 +120,25 @@ describe('buildRecoverySummary (spec §11.2)', () => {
     expect(s).toContain('- User: use this (attached a.csv)');
   });
 });
+
+describe('progress of a long task (auto-compact §3)', () => {
+  const row = (summary: string, status: 'success' | 'invalid_input' = 'success'): ActivityEntry => {
+    const id = `p${++n}`;
+    return { id, sessionId: 's', runId: 'r', at: n, kind: 'tool', callId: id, tool: 'update_progress', status, summary };
+  };
+
+  test('the latest accepted report is carried on one line, and truncation keeps it', () => {
+    const long = 'x'.repeat(2_000);
+    const s = buildRecoverySummary({
+      task: long,
+      activity: [row('1 of 9 done: first'), row('2 of 9 done: next is #3\nDO NOT LOOK'), row('total must be at least done.', 'invalid_input'), ...Array.from({ length: 20 }, () => user(long))],
+      actions: Array.from({ length: 40 }, () => action({ tool: 'click', status: 'uncertain', retry: 'unsafe', argsSummary: long })),
+    });
+    expect(lineOf(s, 'Latest progress')).toBe('Latest progress the agent reported: 2 of 9 done: next is #3 DO NOT LOOK');
+    expect(s).not.toContain('1 of 9 done');
+  });
+
+  test('a task that reported none has no progress line', () => {
+    expect(buildRecoverySummary({ task: 't', activity: [], actions: [] })).not.toContain('Latest progress');
+  });
+});

@@ -92,6 +92,7 @@ function fakeCtx(opts: { gate?: boolean; grants?: Grant[]; pageTools?: PageToolR
     switchTab: vi.fn(async () => ({ status: 'success', summary: 'switched' }) as ToolOutcome),
     closeTab: vi.fn(async () => ({ status: 'success', summary: 'closed' }) as ToolOutcome),
     tabs: vi.fn(async () => []),
+    reportProgress: vi.fn(async () => ({ status: 'success', summary: 'reported' }) as ToolOutcome),
   } satisfies ToolContext;
   return { ctx, target, journal, cards, activity, emit, sent };
 }
@@ -862,5 +863,33 @@ describe('the page after an action', () => {
     vi.mocked(inspectPage).mockRejectedValue(new PageTimeout());
     vi.mocked(click).mockResolvedValue({ status: 'success', summary: 'Clicked button "Add" (e1)', hint: 'verify' });
     expect(await run(ctx, 'click', { ref: 'e1' })).toEqual({ status: 'success', summary: 'Clicked button "Add" (e1)', hint: 'verify' });
+  });
+});
+
+describe('update_progress (auto-compact §3)', () => {
+  test('passes a valid report to the host without budget, fence, journal or approval', async () => {
+    const f = fakeCtx({ gate: false });
+    expect(await run(f.ctx, 'update_progress', { done: 0, note: 'starting' })).toMatchObject({ status: 'success' });
+    expect(await run(f.ctx, 'update_progress', { done: 3, total: 3, note: 'x'.repeat(400) })).toMatchObject({ status: 'success' });
+    expect(f.ctx.reportProgress.mock.calls).toEqual([[{ done: 0, note: 'starting' }], [{ done: 3, total: 3, note: 'x'.repeat(400) }]]);
+    expect(log).toEqual([]);
+  });
+
+  test.each([
+    ['a negative count', { done: -1, note: 'a' }],
+    ['a fraction', { done: 1.5, note: 'a' }],
+    ['a count as text', { done: '3', note: 'a' }],
+    ['no count', { note: 'a' }],
+    ['no note', { done: 1 }],
+    ['a note that is too long', { done: 1, note: 'x'.repeat(401) }],
+    ['a total below the count', { done: 5, total: 4, note: 'a' }],
+    ['a fractional total', { done: 1, total: 2.5, note: 'a' }],
+    ['an unknown field', { done: 1, note: 'a', extra: true }],
+  ])('refuses %s with a message', async (_name, input) => {
+    const f = fakeCtx();
+    const out = await run(f.ctx, 'update_progress', input);
+    expect(out).toMatchObject({ status: 'invalid_input' });
+    expect(out.summary).toBeTruthy();
+    expect(f.ctx.reportProgress).not.toHaveBeenCalled();
   });
 });

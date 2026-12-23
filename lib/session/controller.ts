@@ -46,12 +46,12 @@ import type {
   ToolOutcome,
   ProviderId,
 } from '../shared/types';
-import type { ToolActivity, ToolContext } from '../tools/context';
+import type { ProgressReport, ToolActivity, ToolContext } from '../tools/context';
 import { buildHostTools } from '../tools/index';
 import { detectWebMcp, listPageTools, type ListedPageTool } from '../webmcp/bridge';
 import { grantsAfterOriginChange } from './grants';
 import { classifyDisconnect, closeAction, DISCONNECT_SKEW_MS, type LifecycleInput } from './lifecycle';
-import { actionLine, buildRecoverySummary, unfinishedActions } from './recovery';
+import { actionLine, buildRecoverySummary, oneLine, unfinishedActions } from './recovery';
 import { acceptsMessage, canResume, isActive, transition, type SessionEvent } from './state';
 import { getBrowserSessionId, prefs, store } from './store';
 
@@ -305,6 +305,11 @@ export class TurnBudget {
       : null;
   }
 
+  /** Actions or requests are close enough to their limit that a task making progress gets a fresh budget. */
+  nearLimit(): boolean {
+    return this.actions >= LIMITS.actionsPerRun * LIMITS.limitContinueShare || this.requests >= LIMITS.modelRequestsPerRun * LIMITS.limitContinueShare;
+  }
+
   /** Counts a model request; true once the budget is exceeded. */
   request(): boolean {
     return ++this.requests > LIMITS.modelRequestsPerRun;
@@ -322,6 +327,27 @@ export class TurnBudget {
     this.replanned = true;
     return 'replan';
   }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The note that ends a compacted history (spec §7.2)
+
+const NOTE_ACTIONS = 10;
+
+const progressLine = (p: ProgressReport) => `${p.done}${p.total === undefined ? '' : ` of ${p.total}`} done: ${oneLine(p.note, LIMITS.progressNoteChars)}`;
+
+/** Page and model text in it is quoted, one line each, so none of it can pose as the host's words (spec §13). */
+function compactionNote(run: Run): string {
+  const unclear = [...run.journal.values()].slice(-NOTE_ACTIONS);
+  return [
+    'Host note: the conversation is compacted here and the task continues.',
+    run.progress && `Latest progress you reported: ${JSON.stringify(progressLine(run.progress))}`,
+    unclear.length > 0 && 'Actions whose outcome is unclear (check on the page before repeating any):',
+    ...unclear.map((a) => `- ${JSON.stringify(actionLine(a))}`),
+    'Call inspect_page before the next action.',
+  ]
+    .filter(Boolean)
+    .join('\n');
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -353,7 +379,17 @@ interface Run {
   conversation: EngineConversation | null;
   turn: EngineTurn | null;
   timer?: ReturnType<typeof setTimeout>;
+  /** The turn's time limit: what was used before the clock last stopped, and since when it runs (null: stopped). */
+  activeMs: number;
+  activeSince: number | null;
   budget: TurnBudget;
+  /** Automatic continues since the user's last message, and `done` at the latest of them (spec §11.3). */
+  continues: number;
+  continuedAt: number;
+  /** The turn's latest update_progress. */
+  progress: ProgressReport | null;
+  /** Context size after the latest compaction attempt; null until the next step reports one. */
+  compactedSize: number | null;
   dead: boolean;
   finished: { status: 'success' | 'partial' | 'failed'; summary: string; evidence: string } | null;
   attention: Pending | null;
@@ -960,6 +996,7 @@ export class SessionController {
     }
     // Steering is text only: it joins the running turn's next request (spec §3.6).
     if (files.length) throw new Error('Files can be added to a new message, not while the task is running.');
+    this.restartContinues(run);
     // Steering (spec §3.6, A47): shown once the turn accepts it, and undelivered until the engine moves it into the
     // conversation (steering_applied, onEngineEvent). Tracked from before the call, so that event always finds it.
     if (run.turn?.steer && engine.capabilities.steer) {
@@ -1246,7 +1283,13 @@ export class SessionController {
       origin: '',
       conversation: null,
       turn: null,
+      activeMs: 0,
+      activeSince: null,
       budget: new TurnBudget(),
+      continues: 0,
+      continuedAt: 0,
+      progress: null,
+      compactedSize: -Infinity,
       dead: false,
       finished: null,
       attention: null,
@@ -1346,6 +1389,7 @@ export class SessionController {
           recoveryKind: recovery?.kind,
         }),
         tools,
+        beforeStep: (info) => this.beforeStep(s, run, info.contextTokens),
         fetch: this.modelFetch(s, run),
         providerLabel: provider === 'gateway' ? 'AI Gateway' : PROVIDERS[provider].label,
         onDiagnostic: (d) => diag(d.kind, d.data),
@@ -1449,6 +1493,8 @@ export class SessionController {
 
   private startTurn(s: SessionRecord, run: Run, input: EnginePrompt): void {
     run.budget = new TurnBudget();
+    this.restartContinues(run);
+    run.progress = null;
     run.finished = null;
     run.tools.clear();
     // Messages sent while the run was set up or reattached had no turn to steer: they belong to this one (spec §3.6, A47).
@@ -1462,12 +1508,7 @@ export class SessionController {
       return void this.endRun(s, run, 'fail', failureFor(e, providerOf(s.modelId)));
     }
     run.turn = turn;
-    // ponytail: wall-clock limit per turn; a pause for the user only defers it, re-checked each minute.
-    const deadline = () => {
-      if (s.status === 'needs_attention') run.timer = setTimeout(deadline, 60_000);
-      else this.endRun(s, run, 'fail', { text: 'The task reached its time limit.', action: 'Resume to continue, or narrow the task.', cause: 'limit' });
-    };
-    run.timer = setTimeout(deadline, LIMITS.runDurationMs);
+    this.restartClock(s, run);
     void this.consume(s, run, turn);
   }
 
@@ -1515,6 +1556,71 @@ export class SessionController {
     }
   }
 
+  // -------------------------------------------------------------------------------------------------
+  // Carrying on past the limits (spec §7.2, §11.3)
+
+  private restartContinues(run: Run): void {
+    run.continues = 0;
+    run.continuedAt = 0;
+  }
+
+  /** The turn's time limit starts over. It runs only while the task does not wait for the user (move()). */
+  private restartClock(s: SessionRecord, run: Run): void {
+    this.stopClock(run);
+    run.activeMs = 0;
+    if (s.status !== 'needs_attention') this.startClock(s, run);
+  }
+
+  private startClock(s: SessionRecord, run: Run): void {
+    if (run.activeSince !== null) return;
+    run.activeSince = Date.now();
+    run.timer = setTimeout(
+      () => this.endRun(s, run, 'fail', { text: 'The task reached its time limit.', action: 'Resume to continue, or narrow the task.', cause: 'limit' }),
+      LIMITS.runDurationMs - run.activeMs,
+    );
+  }
+
+  private stopClock(run: Run): void {
+    clearTimeout(run.timer);
+    if (run.activeSince !== null) run.activeMs += Date.now() - run.activeSince;
+    run.activeSince = null;
+  }
+
+  /**
+   * The engine asks before every model request; a returned note means compact now. A limit that is nearly used up is
+   * reset first, because the summary is a request too; so is the context trigger's size (spec §7.2, §11.3).
+   */
+  private beforeStep(s: SessionRecord, run: Run, contextTokens: number): string | undefined {
+    if (this.stale(s, run) || run.finished) return undefined;
+    if (run.compactedSize === null && contextTokens > 0) run.compactedSize = contextTokens;
+    const size = Math.min(LIMITS.compactContextShare * (this.model(s.modelId).contextWindow ?? LIMITS.unknownContextWindow), LIMITS.compactContextMaxTokens);
+    const full = contextTokens >= size && contextTokens - (run.compactedSize ?? 0) >= size / 2;
+    const activeMs = run.activeMs + (run.activeSince === null ? 0 : Date.now() - run.activeSince);
+    const done = run.progress?.done ?? 0;
+    const carryOn =
+      (run.budget.nearLimit() || activeMs >= LIMITS.runDurationMs * LIMITS.limitContinueShare) &&
+      done > run.continuedAt &&
+      run.continues < LIMITS.continuesPerMessage;
+    if (carryOn) {
+      run.continues++;
+      run.continuedAt = done;
+      run.budget = new TurnBudget();
+      this.restartClock(s, run);
+      diag('budget.continued', { sessionId: s.sessionId, continues: run.continues });
+    } else if (!full) return undefined;
+    run.compactedSize = null;
+    // The snapshot that reports are compared with may be summarized away: the next one is shown whole.
+    run.refs.last = undefined;
+    return compactionNote(run);
+  }
+
+  private reportProgress(s: SessionRecord, run: Run, p: ProgressReport): ToolOutcome {
+    if (this.stale(s, run)) return { status: 'cancelled', summary: 'The task is no longer running.' };
+    if (run.finished) return { status: 'rejected', summary: 'The task is already finished; no further actions run.', hint: 'End your turn.' };
+    run.progress = p;
+    return { status: 'success', summary: progressLine(p) };
+  }
+
   private onEngineEvent(s: SessionRecord, run: Run, ev: EngineEvent): void {
     if (ev.type === 'text') {
       // One assistant entry per contiguous text segment, flushed in batches (spec §7.4).
@@ -1537,7 +1643,10 @@ export class SessionController {
       if (i >= 0) run.steered.splice(i, 1);
       return;
     }
-    if (ev.type === 'compacted') return;
+    if (ev.type === 'compacted') {
+      this.note(s, run.runId, { kind: 'status', text: `Compacted the conversation: a summary replaced ${ev.replaced} earlier messages. The task continues.` });
+      return;
+    }
     // Tools write their own activity rows; the engine's tool events are diagnostics only.
     diag(`engine.${ev.type}`, { tool: ev.name, isError: ev.type === 'tool_end' ? ev.isError : undefined });
     if (ev.type !== 'tool_end') return;
@@ -1554,7 +1663,7 @@ export class SessionController {
     const turn = run.turn;
     // ponytail: without steering the note is dropped; the tools still re-observe after every pause.
     if (!turn?.steer || !engine.capabilities.steer) return;
-    turn.steer(text).catch(() => {});
+    turn.steer(text, { host: true }).catch(() => {});
   }
 
   /** The turn ended after a validated finish (spec §8.2 completed): release everything (spec §4). */
@@ -1864,6 +1973,7 @@ export class SessionController {
         run.datasetChain = next.catch(() => {});
         return next;
       },
+      reportProgress: async (p) => this.reportProgress(s, run, p),
       openTab: (signal) => this.openTab(s, run, signal),
       switchTab: (tabId) => this.switchTab(s, run, tabId),
       closeTab: (tabId) => this.closeTab(s, run, tabId),
@@ -2181,7 +2291,8 @@ export class SessionController {
     rec.status = patch.status;
     if (patch.evidence !== undefined) rec.evidence = clip(patch.evidence, 1_000);
     rec.updatedAt = Date.now();
-    if (patch.status !== 'prepared' && patch.status !== 'dispatched') run.journal.delete(actionId);
+    // Open and uncertain ones stay: the compaction note lists them.
+    if (patch.status !== 'prepared' && patch.status !== 'dispatched' && patch.status !== 'uncertain') run.journal.delete(actionId);
     await store.putAction(rec).catch((e) => diag('store.journal_failed', { error: errName(e) }));
   }
 
@@ -2578,6 +2689,12 @@ export class SessionController {
     }
     diag('session.transition', { sessionId: s.sessionId, from: s.status, ev, to: next });
     s.status = next;
+    // Time spent waiting for the user does not count toward the turn's limit (spec §11.3).
+    const run = this.runs.get(s.sessionId);
+    if (run?.turn) {
+      if (next === 'needs_attention') this.stopClock(run);
+      else if (next === 'running') this.startClock(s, run);
+    }
     return true;
   }
 

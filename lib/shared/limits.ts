@@ -7,6 +7,16 @@ export const LIMITS = {
   actionsPerRun: 300,
   identicalActionRepeats: 4,
   consecutiveFailures: 6,
+  // Compaction between steps and automatic continues (spec §7.2, §11.3).
+  /** Compact once a request holds this share of the model's window, and never more tokens than the cap. */
+  compactContextShare: 0.4,
+  compactContextMaxTokens: 400_000,
+  /** The window assumed for a model that states none. */
+  unknownContextWindow: 200_000,
+  /** With progress, the limits above restart once this share of any of them is used. */
+  limitContinueShare: 0.8,
+  continuesPerMessage: 10,
+  progressNoteChars: 400,
   waitForMaxMs: 30_000,
   navigationTimeoutMs: 30_000,
   /** Helper tabs open at once (spec §3.7). */

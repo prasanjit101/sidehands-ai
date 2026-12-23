@@ -39,11 +39,11 @@ export const OPENCODE_GO_MODELS_URL = 'https://opencode.ai/inference/go/v1/model
  * and only then may the user attach images.
  */
 export const CURATED_MODELS: ModelOption[] = [
-  { id: 'anthropic/claude-sonnet-5.5', label: 'Claude Sonnet 5.5', image: true, tested: true, provider: 'gateway' },
-  { id: 'openai/gpt-6.1-sol', label: 'GPT-6.1 Sol', image: true, tested: true, provider: 'gateway' },
-  { id: 'google/gemini-3.8-flash', label: 'Gemini 3.8 Flash', image: true, tested: true, provider: 'gateway' },
-  { id: 'anthropic/claude-haiku-5.5', label: 'Claude Haiku 5.5', image: true, tested: true, provider: 'gateway' },
-  { id: 'zai/glm-5.3', label: 'GLM 5.3 (text only)', image: false, tested: true, provider: 'gateway' },
+  { id: 'anthropic/claude-sonnet-5.5', label: 'Claude Sonnet 5.5', image: true, tested: true, provider: 'gateway', contextWindow: 1_000_000 },
+  { id: 'openai/gpt-6.1-sol', label: 'GPT-6.1 Sol', image: true, tested: true, provider: 'gateway', contextWindow: 1_000_000 },
+  { id: 'google/gemini-3.8-flash', label: 'Gemini 3.8 Flash', image: true, tested: true, provider: 'gateway', contextWindow: 1_000_000 },
+  { id: 'anthropic/claude-haiku-5.5', label: 'Claude Haiku 5.5', image: true, tested: true, provider: 'gateway', contextWindow: 1_000_000 },
+  { id: 'zai/glm-5.3', label: 'GLM 5.3 (text only)', image: false, tested: true, provider: 'gateway', contextWindow: 1_000_000 },
 ];
 
 const MAX_MODEL_ID_LENGTH = 160;
