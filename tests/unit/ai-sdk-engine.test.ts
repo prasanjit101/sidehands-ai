@@ -31,6 +31,7 @@ interface Req {
   body: Record<string, unknown> & { prompt?: { role: string; content: unknown }[] };
   raw: string;
   headers: Headers;
+  signal?: AbortSignal | null;
 }
 
 const bodyText = (b: unknown) => (typeof b === 'string' ? b : new TextDecoder().decode(b as Uint8Array));
@@ -41,7 +42,7 @@ function provider(script: Step[], encode: (parts: Part[]) => string = (parts) =>
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = input instanceof Request ? input.url : String(input);
     const raw = bodyText(init.body);
-    const req: Req = { url, body: JSON.parse(raw), raw, headers: new Headers(init.headers) };
+    const req: Req = { url, body: JSON.parse(raw), raw, headers: new Headers(init.headers), signal: init.signal };
     requests.push(req);
     let step = script.shift() ?? done();
     if (typeof step === 'function') step = await step(req);
@@ -761,7 +762,7 @@ describe('aiSdkEngine compaction inside a turn', () => {
     expect(events.filter((e) => e.type === 'compacted')).toHaveLength(2);
   });
 
-  it('keeps a user message inside the last six steps where it was, and attachments of later messages', async () => {
+  it('keeps a user message inside the last six steps where it was', async () => {
     let turn!: EngineTurn;
     const requests = provider([...looks(8), done('First.'), ...looks(1, 8), done('SUMMARY'), done()]);
     let n = 0;
@@ -776,20 +777,11 @@ describe('aiSdkEngine compaction inside a turn', () => {
       { beforeStep },
     );
     await run(conversation);
-    turn = conversation.startTurn(
-      [
-        { type: 'text', text: 'Like this picture' },
-        { type: 'image', data: PNG_1PX, mimeType: 'image/png' },
-      ],
-      new AbortController().signal,
-    );
+    turn = conversation.startTurn('Go on', new AbortController().signal);
     await drain(turn);
     await turn.result;
-    const sent = prompt(requests.at(-1)!);
     // Delivered right before the compaction: still after the step it followed, before the note.
     expect(userTexts(requests.at(-1)!).slice(-2)).toEqual(['RECENT STEER', NOTE]);
-    expect(sent.filter((m) => m.role === 'user' && hasImage(m))).toHaveLength(1);
-    expect(userTexts(requests.at(-1)!).filter((t) => t === 'Like this picture')).toHaveLength(1);
   });
 
   it('never splits a step with several tool calls from its results', async () => {
@@ -810,6 +802,7 @@ describe('aiSdkEngine compaction inside a turn', () => {
     ['is cut off', [...say('s', 'Half a summ'), finish('length')]],
     ['is filtered', [...say('s', 'Half'), finish('content-filter')]],
     ['is a tool call', callTool('evil', 'inspect_page', {})],
+    ['has text and a tool call but ends like any answer', [...say('s', 'Half a summary'), callTool('evil', 'inspect_page', {})[0]!, finish('stop')]],
   ])('a summary that %s leaves the history as it was, runs no tool, and the turn carries on', async (_what, summary) => {
     const requests = provider([...looks(8), summary, done('Carried on.')]);
     let calls = 0;
@@ -830,12 +823,14 @@ describe('aiSdkEngine compaction inside a turn', () => {
 
   it('Stop during a summary ends the turn as cancelled and keeps the history', async () => {
     let turn!: EngineTurn;
+    // Never answers: like fetch, it only ends when the request's own signal aborts.
     const requests = provider([
       ...looks(8),
-      async () => {
-        turn.cancel();
-        return done('LATE-SUMMARY');
-      },
+      (req) =>
+        new Promise((_, reject) => {
+          req.signal!.addEventListener('abort', () => reject(req.signal!.reason));
+          turn.cancel();
+        }),
       done(),
     ]);
     const { conversation } = await converse([inspect()], { beforeStep: compactBefore(9).beforeStep });
@@ -844,8 +839,8 @@ describe('aiSdkEngine compaction inside a turn', () => {
     expect(await turn.result).toMatchObject({ stopReason: 'cancelled' });
     expect(events.filter((e) => e.type === 'compacted')).toEqual([]);
     expect(requests).toHaveLength(9);
+    expect(requests[8]!.signal!.aborted).toBe(true);
     await run(conversation, 'Again');
-    expect(requests[9]!.raw).not.toContain('LATE-SUMMARY');
     expect(toolResults(requests[9]!)).toHaveLength(8);
   });
 
@@ -865,7 +860,7 @@ describe('aiSdkEngine compaction inside a turn', () => {
     expect(result.usage).toMatchObject({ inputTokens: 100, outputTokens: 40 });
   });
 
-  it("reports the last step's tokens across turns, and 0 after a compaction", async () => {
+  it("reports the last step's tokens, across turns too", async () => {
     provider([...looks(7), done(), done(), done('SUMMARY'), done()]);
     const { seen, beforeStep } = compactBefore(10);
     const { conversation } = await converse([inspect()], { beforeStep });
@@ -878,17 +873,14 @@ describe('aiSdkEngine compaction inside a turn', () => {
     expect(seen.at(-1)).toBe(14);
   });
 
-  it('gives 0 tokens to the step after a compaction', async () => {
-    provider([...looks(8), done('SUMMARY'), done(), done()]);
-    const seen: number[] = [];
-    // Asked before request 9 only; the value passed to the next call is what the step after the compaction left.
-    const { conversation } = await converse([inspect()], {
-      beforeStep: ({ contextTokens }) => (seen.push(contextTokens), seen.length === 9 ? NOTE : undefined),
-    });
+  it('gives 0 tokens to the next step after /compact', async () => {
+    provider([...looks(7), done(), done('SUMMARY'), done()]);
+    const { seen, beforeStep } = compactBefore();
+    const { conversation } = await converse([inspect()], { beforeStep });
     await run(conversation);
     await conversation.compact!();
     await run(conversation, 'Next');
-    expect(seen.at(-1)).toBe(0);
+    expect(seen).toEqual([0, ...Array(7).fill(14), 0]);
   });
 
   it('does not call beforeStep again for the retry of a step', async () => {
@@ -913,6 +905,170 @@ describe('aiSdkEngine compaction inside a turn', () => {
     expect(saved).toContain('The user answered.');
     await run(conversation, 'Next');
     expect(requests[2]!.raw).toContain('hunter2-SECRET-CODE');
+  });
+
+  it("keeps a later turn's message and image, unchanged and once, through two compactions", async () => {
+    const requests = provider([done('First.'), ...looks(7), done('SUMMARY-ONE'), ...looks(2, 7), done('SUMMARY-TWO'), done()]);
+    const { conversation } = await converse([inspect()], { beforeStep: compactBefore(9, 11).beforeStep });
+    await run(conversation);
+    const turn = conversation.startTurn(
+      [
+        { type: 'text', text: 'Like this picture' },
+        { type: 'image', data: PNG_1PX, mimeType: 'image/png' },
+      ],
+      new AbortController().signal,
+    );
+    await drain(turn);
+    await turn.result;
+    const original = prompt(requests[1]!).at(-1)!;
+    expect(hasImage(original)).toBe(true);
+    for (const request of [requests[9]!, requests[12]!]) {
+      const texts = userTexts(request);
+      expect(texts[1]).toMatch(HEADER);
+      expect(texts[2]).toBe('Like this picture');
+      expect(texts.filter((t) => t === 'Like this picture')).toHaveLength(1);
+      expect(prompt(request).filter(hasImage)).toEqual([original]);
+    }
+    expect(requests[12]!.raw).toContain('SUMMARY-TWO');
+  });
+
+  it('reads a message the user sent during the summary before the next step', async () => {
+    let turn!: EngineTurn;
+    const requests = provider([
+      ...looks(8),
+      async () => {
+        await turn.steer!("Don't submit that");
+        return done('SUMMARY');
+      },
+      done(),
+    ]);
+    const { conversation } = await converse([inspect()], { beforeStep: compactBefore(9).beforeStep });
+    turn = conversation.startTurn('THE TASK', new AbortController().signal);
+    const events = await drain(turn);
+    await turn.result;
+    expect(requests).toHaveLength(10);
+    expect(userTexts(requests[9]!).at(-1)).toBe("Don't submit that");
+    expect(events).toContainEqual({ type: 'steering_applied', text: "Don't submit that" });
+  });
+
+  it('does not call beforeStep again for the retry after an over-long prompt', async () => {
+    const tooLong = { status: 400, body: { error: { message: 'prompt is too long: 300000 tokens > 200000 maximum' } } };
+    const requests = provider([...looks(8), tooLong, done()]);
+    const { seen, beforeStep } = compactBefore();
+    const { conversation } = await converse([inspect()], { beforeStep });
+    await run(conversation);
+    expect(requests).toHaveLength(10);
+    expect(seen).toHaveLength(9);
+  });
+
+  const thought = (i: number): Part[] => [
+    { type: 'reasoning-start', id: `r${i}` },
+    { type: 'reasoning-delta', id: `r${i}`, delta: `THOUGHT-${i}` },
+    { type: 'reasoning-end', id: `r${i}` },
+  ];
+
+  // Dropping old screenshots or observations changes earlier messages too, so Claude would refuse its old thinking.
+  it.each<[string, boolean]>([
+    ['anthropic/claude-sonnet-5.5', false],
+    ['acme/thinker', true],
+  ])('%s: thinking is sent back after a screenshot was dropped: %s', async (model, kept) => {
+    const requests = provider([...[0, 1, 2].map((i) => [...thought(i), ...callTool(`c${i}`, 'capture_page', {})]), done()]);
+    const { conversation } = await converse([tool('capture_page', async () => shot())], { route: { provider: 'gateway', model } });
+    await run(conversation);
+    expect(requests[2]!.raw).toContain('THOUGHT-0');
+    expect(requests[3]!.raw).toContain('[earlier screenshot omitted]');
+    expect(requests[3]!.raw.includes('THOUGHT-')).toBe(kept);
+  });
+
+  it.each<[string, boolean]>([
+    ['anthropic/claude-sonnet-5.5', false],
+    ['acme/thinker', true],
+  ])('%s: thinking is sent back after old observations were dropped: %s', async (model, kept) => {
+    const tooLong = { status: 400, body: { error: { message: 'prompt is too long: 300000 tokens > 200000 maximum' } } };
+    const requests = provider([...Array.from({ length: 8 }, (_, i) => [...thought(i), ...callTool(`c${i}`, 'inspect_page', {})]), tooLong, done()]);
+    const { conversation } = await converse([inspect()], { route: { provider: 'gateway', model } });
+    await run(conversation);
+    expect(requests[9]!.raw).toContain('[older observation omitted]');
+    expect(requests[9]!.raw.includes('THOUGHT-')).toBe(kept);
+  });
+
+  it('an OpenRouter Claude route sends no reasoning data with the kept tool calls after a compaction', async () => {
+    const details = (i: number): Part => ({
+      type: 'reasoning-details',
+      details: [{ type: 'reasoning.text', text: `THOUGHT-${i}`, signature: `SIGNATURE-${i}`, format: 'anthropic-claude-v1', index: 0 }],
+    });
+    const requests = provider([...Array.from({ length: 8 }, (_, i) => [details(i), ...callTool(`c${i}`, 'inspect_page', {})]), done('SUMMARY'), done()], chatSse);
+    const { conversation } = await converse([inspect()], {
+      route: { provider: 'openrouter', model: 'anthropic/claude-sonnet-5.5' },
+      beforeStep: compactBefore(9).beforeStep,
+    });
+    await run(conversation);
+    expect(requests[8]!.raw).toContain('SIGNATURE-7');
+    expect(requests[9]!.raw).toContain('SUMMARY');
+    expect(requests[9]!.raw).not.toMatch(/SIGNATURE|THOUGHT|reasoning_details/);
+  });
+
+  // A password or code the user typed travels on: into a fill call, the model's words and a summary (spec §13).
+  const ANSWER = 'pa"ss\nword-9137';
+  const asks = () => tool('request_user_input', async () => ({ status: 'success', summary: 'The user answered.', data: { answer: ANSWER } }));
+  const saved = async (conversation: EngineConversation) => new TextDecoder().decode(await conversation.checkpoint!());
+  /** Every string in the saved copy, with JSON inside strings (tool results) read too. */
+  const strings = (value: unknown): string[] => {
+    if (typeof value === 'string') {
+      try {
+        const inner: unknown = JSON.parse(value);
+        if (inner && typeof inner === 'object') return [value, ...strings(inner)];
+      } catch {
+        // plain text
+      }
+      return [value];
+    }
+    return value && typeof value === 'object' ? Object.values(value).flatMap(strings) : [];
+  };
+  const expectHidden = (text: string) => {
+    expect(text).not.toContain('word-9137');
+    expect(strings(JSON.parse(text)).filter((t) => t.includes('word-9137'))).toEqual([]);
+    expect(text).toContain("[the user's answer is not saved]");
+  };
+
+  it('a checkpoint hides an answer wherever it went; the model still gets it', async () => {
+    const requests = provider([
+      callTool('c1', 'request_user_input', {}),
+      [...thought(0), ...say('t', `Typing ${ANSWER} now`), ...callTool('c2', 'fill', { ref: ANSWER, type: ANSWER })],
+      done(),
+      done(),
+    ]);
+    const { conversation } = await converse([asks(), tool('fill', async () => ({ status: 'success', summary: `Filled ${JSON.stringify(ANSWER)}` }))]);
+    await run(conversation);
+    const text = await saved(conversation);
+    expectHidden(text);
+    const history = JSON.parse(text) as Msg[];
+    expect(history.map((m) => m.role)).toEqual(['user', 'assistant', 'tool', 'assistant', 'tool', 'assistant']);
+    expect(text).toContain('"toolName":"request_user_input"');
+    expect(text).toContain('"toolCallId":"c2"');
+    await run(conversation, 'Next');
+    const call = prompt(requests[3]!).flatMap((m) => (Array.isArray(m.content) ? (m.content as { type: string; toolCallId?: string; input?: unknown }[]) : []));
+    expect(call.find((p) => p.type === 'tool-call' && p.toolCallId === 'c2')!.input).toEqual({ ref: ANSWER, type: ANSWER });
+  });
+
+  it('still hides an answer after its result was compacted away and a summary quotes it', async () => {
+    const requests = provider([callTool('c1', 'request_user_input', {}), ...looks(7), done(`The user gave ${ANSWER}.`), done(), done()]);
+    const { conversation } = await converse([asks(), inspect()], { beforeStep: compactBefore(9).beforeStep });
+    await run(conversation);
+    const text = await saved(conversation);
+    expect(text).not.toContain('"toolName":"request_user_input"');
+    expectHidden(text);
+    await run(conversation, 'Next');
+    expect(userTexts(requests.at(-1)!).join()).toContain(ANSWER);
+  });
+
+  it('hides a very short answer in its own result only', async () => {
+    provider([callTool('c1', 'request_user_input', {}), done('Going on.')]);
+    const { conversation } = await converse([tool('request_user_input', async () => ({ status: 'success', summary: 'The user answered.', data: { answer: 'on' } }))]);
+    await run(conversation);
+    const text = await saved(conversation);
+    expect(text).toContain("[the user's answer is not saved]");
+    expect(text).toContain('Going on.');
   });
 
   type Body = Record<string, unknown> & { messages?: { role: string; content: unknown }[] };
@@ -969,6 +1125,7 @@ function chatSse(parts: Part[]): string {
   for (const p of parts) {
     if (p.type === 'text-delta') chunks.push({ choices: [{ index: 0, delta: { content: p.delta } }] });
     if (p.type === 'reasoning-delta') chunks.push({ choices: [{ index: 0, delta: { reasoning_content: p.delta } }] });
+    if (p.type === 'reasoning-details') chunks.push({ choices: [{ index: 0, delta: { reasoning_details: p.details } }] });
     if (p.type === 'tool-call') {
       chunks.push({ choices: [{ index: 0, delta: { tool_calls: [{ index: index++, id: p.toolCallId, type: 'function', function: { name: p.toolName, arguments: p.input } }] } }] });
     }

@@ -53,8 +53,10 @@ export interface EngineTurn {
   events: AsyncIterable<EngineEvent>;
   /** Rejects on transport/provider failure; resolves `{stopReason:'cancelled'}` on cancel. */
   result: Promise<EngineTurnResult>;
-  /** Present only when capabilities.steer. */
-  /** `host`: a note from the extension, not the user, so compaction does not keep it word for word. */
+  /**
+   * Present only when capabilities.steer. `host`: a note from the extension, not the user, so compaction does not keep
+   * it word for word.
+   */
   steer?(text: string, opts?: { host?: boolean }): Promise<void>;
   cancel(): void;
 }
