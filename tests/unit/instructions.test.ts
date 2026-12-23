@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { buildInstructions, type InstructionContext } from '../../lib/agent/instructions';
+import { buildRecoverySummary, RECOVERY_MAX_CHARS } from '../../lib/session/recovery';
+import { LIMITS } from '../../lib/shared/limits';
+import type { ActionRecord, ActivityEntry } from '../../lib/shared/types';
 
 const base: InstructionContext = {
   tabId: 42,
@@ -180,7 +183,7 @@ describe('buildInstructions', () => {
     expect(text).toMatch(/comes from web pages/);
   });
 
-  it('stays under 64 KiB with a recording too, which is given in full', () => {
+  it('stays under 72 KiB with a recording, which is given in full', () => {
     const huge = '€'.repeat(100_000);
     const routine = '€'.repeat(6_000);
     const text = buildInstructions({
@@ -193,7 +196,35 @@ describe('buildInstructions', () => {
       webmcpAvailable: true,
       pageToolNames: Array.from({ length: 100 }, (_, i) => `page__tool_${i}`),
     });
-    expect(bytes(text)).toBeLessThan(64 * 1024);
+    expect(bytes(text)).toBeLessThan(72 * 1024);
     expect(text).toContain(`<routine>\n${routine}\n</routine>`);
   });
+
+  it('gives a full-length recovery summary whole next to a full-length recording, its newest action included', () => {
+    // Every finished action the summary lists, and messages padded until one more character each would cut it.
+    const summaryOf = (pad: number) =>
+      buildRecoverySummary({
+        task: 'Update every contact.',
+        activity: Array.from(
+          { length: 8 },
+          (_, i): ActivityEntry => ({ id: `m${i}`, sessionId: 's', runId: 'r', at: i, kind: 'user', text: `message ${i} ${'m'.repeat(pad)}` }),
+        ),
+        actions: Array.from(
+          { length: 15 },
+          (_, i): ActionRecord => ({
+            actionId: `a${i}`, sessionId: 's', runId: 'r', generation: 1, tool: 'click',
+            argsSummary: `${i === 14 ? 'NEWEST' : `row ${i}`} ${'x'.repeat(180)}`,
+            target: { tabId: 1, documentEpoch: 1 }, retry: 'reconcile', status: 'verified', createdAt: i, updatedAt: i,
+          }),
+        ),
+      });
+    let pad = 0;
+    while (pad < 300 && !summaryOf(pad + 1).includes('[truncated]')) pad++;
+    const summary = summaryOf(pad);
+    expect(summary.length).toBeGreaterThan(RECOVERY_MAX_CHARS - 20);
+    expect(summary.split('\n').at(-1)).toContain('NEWEST');
+    const text = buildInstructions({ ...base, routine: 'y'.repeat(LIMITS.routineMax), recoverySummary: summary });
+    expect(text).toContain(`<recovery_summary>\n${summary}\n</recovery_summary>`);
+  });
 });
+

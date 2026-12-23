@@ -337,9 +337,9 @@ transport for its session's provider ([providers.md](providers.md)).
 **Neutralizing page-controlled input:**
 
 - **URL and title.** Clipped to 2,000 and 300 characters. Control characters (C0, DEL, C1, U+2028 and U+2029) become spaces, and the value is JSON-quoted, so page text cannot start a new line or section.
-- **Task and recovery summary.** Clipped to 6,000 characters each, inside `<task>` and `<recovery_summary>` blocks. Any embedded open or close delimiter tag, whitespace and case variants included, has its `<` replaced with `‹`. Clipping only removes a suffix, so it cannot rebuild a tag.
+- **Task and recovery summary.** Clipped to 6,000 and 5,000 characters, inside `<task>` and `<recovery_summary>` blocks; the latest recording, given in full (at most 6,000), inside `<routine>`. Any embedded open or close delimiter tag, whitespace and case variants included, has its `<` replaced with `‹`. Clipping only removes a suffix, so it cannot rebuild a tag.
 - **Page tool names.** Must match `page__[A-Za-z0-9_-]{1,58}`, and at most `LIMITS.pageToolsFirstClass` are listed.
-- **Size and clipping.** Even in the worst case, the output stays under 64 KiB. Clipping never splits a surrogate pair.
+- **Size and clipping.** Even in the worst case, the output stays under 64 KiB, or 72 KiB with a recording. Clipping never splits a surrogate pair.
 
 ## Edge cases handled
 
@@ -445,7 +445,7 @@ pnpm exec vitest run tests/unit/{ai-sdk-engine,gateway-fetch,models,instructions
   - model-ID validation per provider, including negative cases
   - curated-entry copies and the provider catalog filters ([providers.md](providers.md#tests))
   - prompt-injection neutralization
-  - worst-case size under 64 KiB
+  - worst-case size under 64 KiB, and under 72 KiB with a recording
   - surrogate-safe clipping
   - page-tool name filtering
   - the image and text-only variants, including `capture_page` offered only to image-capable models
