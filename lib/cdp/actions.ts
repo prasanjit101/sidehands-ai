@@ -769,11 +769,81 @@ async function pointerClick(t: TabTarget, el: ElementRef, p: Point, signal: Abor
   }
 }
 
-export function click(t: TabTarget, refs: RefRegistry, i: { ref: string }, signal: AbortSignal): Promise<ToolOutcome> {
+// The visible element inside `this` whose whole text is `want`, whitespace collapsed (record and repeat §5): rows,
+// list items and cards get no ref. Returns that element, or else how many there are (-1: more than `max` elements to
+// search). Nested elements with the same text are one match, the innermost. Open shadow roots are searched.
+const BY_TEXT_FN = `function (want, max) {
+  var norm = function (s) { return String(s || '').replace(/\\s+/g, ' ').trim(); };
+  var target = norm(want), chars = target.replace(/ /g, '').toLowerCase();
+  // A cheap first test before innerText: its characters are all in textContent, in order (which also has hidden text).
+  var mayHold = function (s) {
+    s = String(s || '').toLowerCase();
+    for (var i = 0, at = 0; i < chars.length; i++) if (!(at = s.indexOf(chars[i], at) + 1)) return false;
+    return true;
+  };
+  var root = this.nodeType === 9 ? this.body || this.documentElement : this.nodeType === 1 ? this : this.parentElement;
+  var all = root ? [root] : [], found = [];
+  for (var i = 0; i < all.length; i++) {
+    var el = all[i], lists = [el.shadowRoot && el.shadowRoot.children, el.children];
+    for (var l = 0; l < 2; l++) for (var k = 0; lists[l] && k < lists[l].length; k++) all.push(lists[l][k]);
+    if (all.length > max) return -1;
+    if (!mayHold(el.textContent) || !el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
+    if (!Array.prototype.some.call(el.getClientRects(), function (r) { return r.width > 0 && r.height > 0; })) continue;
+    if (norm(el.innerText) === target) found.push(el);
+  }
+  var outer = new Set();
+  found.forEach(function (e) { for (var p = e.parentNode || e.host; p; p = p.parentNode || p.host) outer.add(p); });
+  var inner = found.filter(function (e) { return !outer.has(e); });
+  return inner.length === 1 ? inner[0] : inner.length;
+}`;
+
+/** The one element inside the region with that text, or why nothing is clicked. No page text in either (spec §9.2). */
+async function findByText(t: CdpTarget, region: ElementRef, objectId: string, text: string): Promise<{ found: string } | ToolOutcome> {
+  const r = await ask(
+    t,
+    'Runtime.callFunctionOn',
+    { objectId, functionDeclaration: BY_TEXT_FN, arguments: [{ value: text }, { value: LIMITS.clickTextMaxElements }], returnByValue: false },
+    region.sessionId,
+  );
+  if (r?.exceptionDetails) throw new Error(`page function threw: ${String(r.exceptionDetails.text).slice(0, 160)}`);
+  if (r?.result?.objectId) return { found: r.result.objectId };
+  const n = Number(r?.result?.value) || 0;
+  const where = `${region.role} (${region.ref})`;
+  if (n < 0) return { status: 'invalid_input', summary: `Click: ${where} is too large to search for a text`, hint: 'Use a narrower region ref, or the element\'s own ref.' };
+  if (n === 0) {
+    return {
+      status: 'not_found',
+      summary: `Click: no visible element inside ${where} has exactly that text`,
+      hint: 'Check the spelling and case with inspect_page or extract, then use the region ref that holds it, or the element\'s own ref.',
+    };
+  }
+  return {
+    status: 'invalid_input',
+    summary: `Click: ${n} elements inside ${where} have that text, so none was clicked`,
+    hint: 'Use a narrower region ref that holds only one of them, a text only that one has, or its own ref.',
+  };
+}
+
+export function click(t: TabTarget, refs: RefRegistry, i: { ref: string; text?: string }, signal: AbortSignal): Promise<ToolOutcome> {
+  const text = i?.text;
+  if (text !== undefined && (typeof text !== 'string' || !text.trim() || text.length > LIMITS.clickTextMaxChars)) {
+    return Promise.resolve({ status: 'invalid_input', summary: `Click: text must be 1 to ${LIMITS.clickTextMaxChars} characters, not only spaces` });
+  }
   return withRef(t, refs, i?.ref, signal, 'Click', async (el, objectId, d) => {
-    const p = await pointerAt(t, el, objectId, true);
-    if ('error' in p) return pointerFailure(el, p);
-    return pointerClick(t, el, p, signal, d);
+    const press = async (target: ElementRef, id: string) => {
+      const p = await pointerAt(t, target, id, true);
+      if ('error' in p) return pointerFailure(target, p);
+      return pointerClick(t, target, p, signal, d);
+    };
+    if (text === undefined) return press(el, objectId);
+    const match = await findByText(t, el, objectId, text);
+    if (!('found' in match)) return match;
+    try {
+      // The element found is in the region's frame; outcomes name the region, never the page's text.
+      return await press({ ...el, role: `the text match in ${el.role}` }, match.found);
+    } finally {
+      t.send('Runtime.releaseObject', { objectId: match.found }, el.sessionId).catch(noop);
+    }
   });
 }
 

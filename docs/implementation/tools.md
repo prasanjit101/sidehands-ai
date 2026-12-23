@@ -35,6 +35,9 @@ Host tools: `inspect_page`, `navigate`, `navigate_history`, `click`, `hover`, `f
 `webmcp_call`, `capture_page` (image-capable runs only), `request_user_input`, `update_progress`, `finish`. Plus up to 20 `page__<name>`
 tools (§9.6.3).
 
+`click` takes a `ref` and an optional `text`: the one visible element inside the ref with that whole text is clicked, for
+rows, list items and cards that have no ref (cdp doc "`click` and `hover`"). The journal records both.
+
 `finish` ends the run with a status, a summary, and the evidence observed. Its contract asks the model for a compact
 result: the description bounds the summary to at most 4 short lines in total (a bullet counting as one line), outcome
 first, with no preamble, no restating the task, no headings, and no long page quotations; the supporting detail belongs

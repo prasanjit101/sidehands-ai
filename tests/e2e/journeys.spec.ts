@@ -2651,3 +2651,30 @@ test('J34 a summary that fails with HTTP 500 does not end the task (A55)', async
   await expect(activityLog(sb).getByText(COMPACTED)).toHaveCount(0);
   await expect(a.page.locator('#name')).toHaveValue('Ada Lovelace');
 });
+
+// J35 — record and repeat §5: table rows have no ref, so the row is clicked by the text of a cell; a text that several
+// cells have is refused and nothing is clicked.
+test('J35 a table row is clicked by the text of a cell; an ambiguous text is refused without a click', async ({ ext }) => {
+  const a = await tab(ext, 'entries.html');
+  const sb = track(await sidebarFor(ext, a.tabId));
+  await ensureReady(sb);
+  let table = '';
+  stub!.script(
+    callTool('inspect_page', {}),
+    (req) => callTool('click', { ref: (table = ref(req, /table "Orders"/)), text: 'Pending' }),
+    (req) => {
+      expect(lastOutcome(req)).toMatchObject({ status: 'invalid_input', summary: expect.stringContaining('30 elements') });
+      return callTool('click', { ref: table, text: 'Customer 17' });
+    },
+    (req) => {
+      expect(lastOutcome(req)?.status).toBe('success');
+      return callTool('finish', { status: 'success', summary: 'Opened the order.', evidence: 'The page shows "Opened ORD-117".' });
+    },
+    done(),
+  );
+  await startTask(sb, 'Open the order of Customer 17.');
+  await expect(statusOf(sb)).toHaveText(/Completed/, { timeout: 30_000 });
+  stub!.rethrow();
+  await expect(a.page.locator('#detail')).toHaveText('Opened ORD-117');
+  await expect(a.page.locator('body')).toHaveAttribute('data-opens', '1');
+});

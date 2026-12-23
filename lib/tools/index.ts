@@ -783,10 +783,10 @@ export function buildHostTools(ctx: ToolContext, startTools: PageToolRecord[]): 
     },
     {
       name: 'click',
-      description: 'Click an element by ref from the latest snapshot. A click that loads another page returns once that page has loaded. A delivered click is not proof of its effect: verify it in data.observation (what changed) or with wait_for. Links that open new tabs are refused; use navigate or open_tab with their URL.',
-      inputSchema: obj({ ref: REF }, ['ref']),
+      description: 'Click an element by ref from the latest snapshot. A click that loads another page returns once that page has loaded. A delivered click is not proof of its effect: verify it in data.observation (what changed) or with wait_for. Links that open new tabs are refused; use navigate or open_tab with their URL. Table rows, list items and cards often have no ref: give the ref of a region around one and its exact text to click the one visible element inside with that whole text.',
+      inputSchema: obj({ ref: REF, text: text(LIMITS.clickTextMaxChars, 'Click the element inside ref whose whole visible text is this (spaces and line breaks collapsed, case matters).') }, ['ref']),
       label: (i) => `Clicking ${refText(i.ref)}`,
-      run: act('click', 'reconcile', (i, s) => click(ctx.target, ctx.refs, { ref: i.ref }, s)),
+      run: act('click', 'reconcile', (i, s) => click(ctx.target, ctx.refs, { ref: i.ref, text: i.text }, s)),
     },
     {
       name: 'hover',

@@ -231,6 +231,26 @@ describe('click', () => {
     for (const f of [gone, navigated]) expect(f.methods().filter((m) => m.startsWith('Input.'))).toEqual([]);
   });
 
+  test.each([
+    ['empty', ''],
+    ['only spaces', ' \u00a0\n '],
+    ['too long', 'x'.repeat(201)],
+    ['not a string', 7],
+  ])('click text that is %s is refused and nothing is sent', async (_, text) => {
+    const f = fakeTab();
+    const out = await click(f.t, f.refs, { ref: f.ref('table', 'Orders'), text: text as string }, live());
+    expect(out).toMatchObject({ status: 'invalid_input' });
+    expect(f.sent).toEqual([]);
+  });
+
+  test('click by text on a stale region searches and clicks nothing', async () => {
+    const f = fakeTab();
+    const table = f.ref('table', 'Orders');
+    (f.t as { documentEpoch: number }).documentEpoch = 2;
+    expect(await click(f.t, f.refs, { ref: table, text: 'Acme' }, live())).toMatchObject({ status: 'stale_reference' });
+    expect(f.sent).toEqual([]);
+  });
+
   test('a covered element is not_interactable and nothing is clicked', async () => {
     const f = fakeTab({}, { hit: { ok: false, covered: true, reason: 'it is covered by another element (div.modal)' } });
     const out = await click(f.t, f.refs, { ref: f.ref('button', 'Buy') }, live());

@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest';
 import { click, fill, scroll } from '../../lib/cdp/actions';
 import { extractContent, RefRegistry } from '../../lib/cdp/snapshot';
 import type { TabTarget } from '../../lib/cdp/target';
+import { LIMITS } from '../../lib/shared/limits';
 
 // The security checks for secrets, new tabs, and fill verification live in page-side function strings that the
 // driver sends with Runtime.callFunctionOn/evaluate. These tests run those real strings against small DOM stand-ins
@@ -58,8 +59,23 @@ class El {
   set value(v: string) {
     this.stored = String(v);
   }
-  get parentNode() {
-    return this.parentElement;
+  /** An open shadow root (`attach`). */
+  shadowRoot: { children: El[]; host: El } | null = null;
+  private shadowParent: { host: El } | null = null;
+  attach(...kids: El[]): this {
+    this.shadowRoot = { children: kids, host: this };
+    for (const k of kids) k.shadowParent = this.shadowRoot;
+    return this;
+  }
+  get parentNode(): El | { host: El } | null {
+    return this.parentElement ?? this.shadowParent;
+  }
+  /** `hidden` on the element or above it: not rendered. `zero`: rendered with no size. */
+  private get unrendered(): boolean {
+    return 'hidden' in this.attrs || (this.parentElement?.unrendered ?? false);
+  }
+  get textContent(): string {
+    return this.attrs.text ?? this.children.map((c): string => c.textContent).join('');
   }
   get form(): El | null {
     let p = this.parentElement;
@@ -80,7 +96,7 @@ class El {
     return { valid: true };
   }
   get innerText(): string {
-    return this.attrs.text ?? this.children.map((c): string => c.innerText).join('\n');
+    return this.attrs.text ?? this.children.filter((c) => !('hidden' in c.attrs)).map((c): string => c.innerText).join('\n');
   }
   getAttribute(n: string) {
     return n in this.attrs ? this.attrs[n]! : null;
@@ -106,10 +122,10 @@ class El {
   }
   setSelectionRange() {}
   checkVisibility() {
-    return true;
+    return !this.unrendered;
   }
   getClientRects() {
-    return [{}];
+    return this.unrendered ? [] : [this.attrs.zero === undefined ? { width: 100, height: 40 } : { width: 0, height: 0 }];
   }
   scrollBy(o: { top?: number; left?: number }) {
     this.scrollTop = Math.min(Math.max(this.scrollTop + (o.top ?? 0), 0), Math.max(0, this.scrollHeight - this.clientHeight));
@@ -160,6 +176,8 @@ const byValue = (v: unknown) => (v === undefined ? undefined : JSON.parse(JSON.s
 function pageTab(doc: FakeDoc, nodes: Record<number, El>) {
   const objects = new Map<string, unknown>();
   const mouse: string[] = [];
+  /** The elements whose position was read, in order: what a pointer action aimed at. */
+  const aimed: unknown[] = [];
   const wheels: { x: number; y: number; deltaX: number; deltaY: number }[] = [];
   let focused: El | null = null;
   const handle = (v: unknown) => {
@@ -182,7 +200,8 @@ function pageTab(doc: FakeDoc, nodes: Record<number, El>) {
         case 'Runtime.callFunctionOn':
           try {
             const v = compile(p.functionDeclaration, doc).apply(objects.get(p.objectId), (p.arguments ?? []).map((a: { value: unknown }) => a.value));
-            return { result: p.returnByValue === false ? (v ? { objectId: handle(v) } : {}) : { value: byValue(v) } };
+            // Without returnByValue an object comes back as a handle and a number as itself, as over the real protocol.
+            return { result: p.returnByValue === false ? (typeof v === 'object' ? (v ? { objectId: handle(v) } : {}) : { value: v }) : { value: byValue(v) } };
           } catch (e) {
             return { exceptionDetails: { text: String(e) } };
           }
@@ -204,6 +223,7 @@ function pageTab(doc: FakeDoc, nodes: Record<number, El>) {
           if (p.type === 'mouseWheel') wheels.push({ x: p.x, y: p.y, deltaX: p.deltaX, deltaY: p.deltaY });
           return {};
         case 'DOM.getContentQuads':
+          aimed.push(objects.get(p.objectId));
           return { quads: [[100, 100, 200, 100, 200, 140, 100, 140]] };
         case 'Page.getLayoutMetrics':
           return { cssLayoutViewport: { clientWidth: 1280, clientHeight: 800 } };
@@ -221,7 +241,7 @@ function pageTab(doc: FakeDoc, nodes: Record<number, El>) {
   const refs = new RefRegistry();
   refs.sync(1);
   const ref = (backendNodeId: number, role: string, name: string) => refs.assign({ backendNodeId, frameId: 'MAIN', epoch: 1, snapshotId: 's1', role, name });
-  return { t, refs, ref, mouse, wheels };
+  return { t, refs, ref, mouse, wheels, aimed };
 }
 const live = () => new AbortController().signal;
 
@@ -389,5 +409,99 @@ describe('scroll without a ref', () => {
     expect(out).toMatchObject({ status: 'success', data: { wheel: true, container: 'div#grid' } });
     expect(doc.documentElement.scrollTop).toBe(0);
     expect(grid.scrollTop).toBe(0);
+  });
+});
+
+describe('click by text (record and repeat §5)', () => {
+  const td = (text: string, attrs: Record<string, string> = {}) => new El('TD', { text, ...attrs });
+  const tr = (...cells: El[]) => new El('TR', {}, ...cells);
+  /** Clicks `text` inside `region`; the point under the pointer is `under`. */
+  async function byText(region: El, text: string, under: El | null = null, doc = new FakeDoc(region)) {
+    doc.hit = under;
+    const tab = pageTab(doc, { 9: region });
+    const out = await click(tab.t, tab.refs, { ref: tab.ref(9, 'table', 'Secret Orders'), text }, live());
+    return { out, aimed: tab.aimed, mouse: tab.mouse };
+  }
+  const clicked = ['mouseMoved', 'mousePressed', 'mouseReleased'];
+
+  test.each([
+    ['split over several children', () => new El('TD', {}, new El('B', { text: 'Acme' }), new El('SPAN', { text: 'Ltd' })), 'Acme Ltd'],
+    ['with line breaks and non-breaking spaces', () => td('  Acme\u00a0\n\t Ltd '), 'Acme Ltd'],
+    ['given with extra spaces', () => td('Acme Ltd'), ' Acme \u00a0 Ltd '],
+  ])('text %s is found', async (_, make, text) => {
+    const cell = make();
+    const r = await byText(new El('TABLE', {}, tr(cell, td('Paid'))), text, cell);
+    expect(r.out).toMatchObject({ status: 'success', summary: 'Clicked the text match in table "Secret Orders" (e1)' });
+    expect(r.aimed).toEqual([cell]);
+    expect(r.mouse).toEqual(clicked);
+  });
+
+  test('the same text in a cell and its only child is one match: the innermost', async () => {
+    const inner = new El('SPAN', { text: 'Acme' });
+    const r = await byText(new El('TABLE', {}, tr(new El('TD', {}, inner))), 'Acme', inner);
+    expect(r.out.status).toBe('success');
+    expect(r.aimed).toEqual([inner]);
+  });
+
+  test('a row with exactly that text, and a region that is itself the match', async () => {
+    const row = tr(td('Acme'), td('Paid'));
+    const inRow = await byText(new El('TABLE', {}, row, tr(td('Bolt'))), 'Acme Paid', row);
+    expect(inRow.aimed).toEqual([row]);
+    const self = new El('LI', { text: 'Acme' });
+    expect((await byText(self, 'Acme', self)).aimed).toEqual([self]);
+  });
+
+  test('an open shadow root inside the region counts', async () => {
+    const inner = new El('SPAN', { text: 'Acme' });
+    const host = new El('DIV').attach(inner);
+    const region = new El('SECTION', {}, host);
+    const doc = new FakeDoc(region);
+    inner.ownerDocument = doc;
+    const r = await byText(region, 'Acme', inner, doc);
+    expect(r.out.status).toBe('success');
+    expect(r.aimed).toEqual([inner]);
+  });
+
+  test.each([
+    ['two rows with the same text', () => [tr(td('Acme'), td('Pending')), tr(td('Bolt'), td('Pending'))], 'Pending', 'invalid_input', '2 elements'],
+    ['no row with it', () => [tr(td('Acme'))], 'Bolt', 'not_found', 'no visible element'],
+    ['a different case', () => [tr(td('Acme'))], 'acme', 'not_found', 'no visible element'],
+    ['part of a longer text only', () => [tr(td('Acme Ltd'))], 'Acme', 'not_found', 'no visible element'],
+    ['only hidden text', () => [tr(td('Acme', { hidden: '' }))], 'Acme', 'not_found', 'no visible element'],
+    ['text hidden by an ancestor', () => [new El('TR', { hidden: '' }, td('Acme'))], 'Acme', 'not_found', 'no visible element'],
+    ['text in zero-size elements only', () => [new El('TR', { zero: '' }, td('Acme', { zero: '' })), tr(td('Bolt'))], 'Acme', 'not_found', 'no visible element'],
+  ] as const)('%s: an error that says so, with no page text, and no click', async (_, rows, text, status, says) => {
+    const r = await byText(new El('TABLE', {}, ...rows()), text);
+    expect(r.out).toMatchObject({ status, summary: expect.stringContaining(says) });
+    expect(r.out.hint).toMatch(/region|ref/);
+    expect(JSON.stringify(r.out)).not.toMatch(/Acme|Pending|Secret/);
+    expect(r.mouse).toEqual([]);
+  });
+
+  test('a hidden copy does not make a visible one ambiguous', async () => {
+    const cell = td('Acme');
+    const r = await byText(new El('TABLE', {}, tr(td('Acme', { hidden: '' })), tr(cell)), 'Acme', cell);
+    expect(r.aimed).toEqual([cell]);
+  });
+
+  test('a region too large to search is refused', async () => {
+    const r = await byText(new El('TABLE', {}, ...Array.from({ length: LIMITS.clickTextMaxElements }, () => tr())), 'Acme');
+    expect(r.out).toMatchObject({ status: 'invalid_input', summary: expect.stringContaining('too large'), hint: expect.stringContaining('narrower') });
+    expect(r.mouse).toEqual([]);
+  });
+
+  test('the click checks apply to the element found: covered, disabled, a new tab', async () => {
+    const overlay = new El('DIV', { id: 'consent' });
+    const covered = await byText(new El('TABLE', {}, tr(td('Acme'))), 'Acme', overlay);
+    expect(covered.out).toMatchObject({ status: 'not_interactable', summary: expect.stringContaining('covered') });
+
+    const off = await byText(new El('TABLE', {}, tr(td('Acme', { 'aria-disabled': 'true' }))), 'Acme');
+    expect(off.out).toMatchObject({ status: 'not_interactable', summary: expect.stringContaining('disabled') });
+
+    const name = new El('SPAN', { text: 'Acme' });
+    const link = new El('A', { href: '/acme', target: '_blank' }, name);
+    const popup = await byText(new El('TABLE', {}, tr(new El('TD', {}, link))), 'Acme', name);
+    expect(popup.out).toMatchObject({ status: 'not_interactable', hint: 'Open it in this tab with navigate {"url": "https://shop.test/acme"}.' });
+    for (const r of [covered, off, popup]) expect(r.mouse).toEqual([]);
   });
 });

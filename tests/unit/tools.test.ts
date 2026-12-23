@@ -161,6 +161,16 @@ describe('validation and the run fence', () => {
     expect(runScript).not.toHaveBeenCalled();
   });
 
+  test('click takes a text to find inside the ref: passed on, journaled, and bounded', async () => {
+    const { ctx, journal } = fakeCtx();
+    vi.mocked(click).mockImplementation(dispatched({ status: 'success', summary: 'Clicked' }));
+    expect((await run(ctx, 'click', { ref: 'e1', text: 'Acme Ltd' })).status).toBe('success');
+    expect(vi.mocked(click).mock.calls[0]![2]).toEqual({ ref: 'e1', text: 'Acme Ltd' });
+    expect(journal[0]!.entry.argsSummary).toContain('Acme Ltd');
+    for (const text of ['', 'x'.repeat(201), 7]) expect((await run(ctx, 'click', { ref: 'e1', text })).status).toBe('invalid_input');
+    expect(click).toHaveBeenCalledTimes(1);
+  });
+
   test('a closed gate cancels without journaling or dispatching (A16, A32)', async () => {
     const { ctx } = fakeCtx({ gate: false });
     expect((await run(ctx, 'click', { ref: 'e1' })).status).toBe('cancelled');

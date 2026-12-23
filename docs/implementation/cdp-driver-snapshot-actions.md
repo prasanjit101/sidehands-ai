@@ -66,7 +66,7 @@ export function isSecretField(nodeName: string, attrs: Record<string, string>): 
 export const SECRET_AUTOCOMPLETE: RegExp, SECRET_NAME: RegExp, PAGE_IS_SECRET: string;
 
 // actions.ts: every action returns a verified ToolOutcome and never throws
-export function click(t: TabTarget, refs: RefRegistry, i: { ref: string }, signal: AbortSignal): Promise<ToolOutcome>;
+export function click(t: TabTarget, refs: RefRegistry, i: { ref: string; text?: string }, signal: AbortSignal): Promise<ToolOutcome>;
 export function hover(t: TabTarget, refs: RefRegistry, i: { ref: string }, signal: AbortSignal): Promise<ToolOutcome>;
 export function fill(t: TabTarget, refs: RefRegistry, i: { ref: string; value: string; mode?: 'replace' | 'append' }, signal: AbortSignal): Promise<ToolOutcome>;
 export function pressKey(t: TabTarget, refs: RefRegistry, i: { key: string; modifiers?: ('Alt' | 'Control' | 'Meta' | 'Shift')[]; ref?: string }, signal: AbortSignal): Promise<ToolOutcome>;
@@ -390,6 +390,15 @@ Any non-`success` status above can carry `data.dispatched: true` when it was rea
 sent (see "Wiring" above).
 
 ### `click` and `hover` (A01, A02, A50)
+
+**`click` with `text`** (record and repeat §5): rows, list items and cards get no ref, and snapshots do not grow for
+them. `text` (1 to `LIMITS.clickTextMaxChars`, not only spaces) is checked before anything is sent. `BY_TEXT_FN` runs on
+the ref's element and returns the one element inside it (itself and open shadow roots included) that is visible, has a
+size, and whose `innerText`, whitespace collapsed, equals the text; case matters, and of nested matches only the
+innermost counts. The steps below then apply to that element, not to the ref's. Otherwise nothing is clicked: none is
+`not_found`, several is `invalid_input` with the count, and a region of more than `LIMITS.clickTextMaxElements` elements
+is `invalid_input`. Those outcomes name the region by role and ref only, so they carry no page text. The text is
+journaled with the ref.
 
 1. `DOM.scrollIntoViewIfNeeded` scrolls this document only.
 2. `DOM.getContentQuads` and `Page.getLayoutMetrics`. `visibleCenter()` clips the quads to the viewport and takes the

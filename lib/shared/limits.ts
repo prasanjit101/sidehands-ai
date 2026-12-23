@@ -18,6 +18,9 @@ export const LIMITS = {
   continuesPerMessage: 10,
   progressNoteChars: 400,
   waitForMaxMs: 30_000,
+  /** `click` with `text`: the longest text, and the most elements of a region that are searched. */
+  clickTextMaxChars: 200,
+  clickTextMaxElements: 20_000,
   navigationTimeoutMs: 30_000,
   /** Helper tabs open at once (spec §3.7). */
   helperTabs: 5,

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Orders</title>
+<style>tbody tr { cursor: pointer; } td { padding: 4px 12px; }</style>
+</head>
+<body>
+<h1>Orders</h1>
+<p>Click a row to open the order.</p>
+<!-- Rows are plain: no link or button, so they get no element ref. -->
+<table id="orders" aria-label="Orders">
+  <thead><tr><th>Order</th><th>Customer</th><th>Status</th></tr></thead>
+  <tbody></tbody>
+</table>
+<!-- The open order; an edit form can go in here. -->
+<section id="detail" aria-live="polite"></section>
+<script>
+  const body = document.querySelector('#orders tbody');
+  for (let i = 1; i <= 30; i++) {
+    const row = body.insertRow();
+    for (const value of [`ORD-${100 + i}`, `<b>Customer</b> ${i}`, 'Pending']) row.insertCell().innerHTML = value;
+    row.addEventListener('click', () => {
+      document.getElementById('detail').textContent = `Opened ${row.cells[0].textContent}`;
+      document.body.dataset.opens = String(Number(document.body.dataset.opens ?? 0) + 1);
+    });
+  }
+</script>
+</body>
+</html>
