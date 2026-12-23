@@ -53,6 +53,8 @@ const h = vi.hoisted(() => ({
   /** The latest conversation's compaction hook, and the steers marked as the extension's own notes. */
   beforeStep: (_info: { contextTokens: number }): string | undefined => undefined,
   hostSteers: [] as string[],
+  /** What the real engine does synchronously inside startTurn: asks the hook before the first request. */
+  duringStart: null as null | (() => void),
   /** The latest run's ref registry, as its tools get it. */
   refs: null as null | import('../../lib/cdp/snapshot').RefRegistry,
 }));
@@ -130,6 +132,7 @@ vi.mock('../../lib/engine/ai-sdk', () => ({
           const result = new Promise<EngineTurnResult>((r, j) => ((end = r), (fail = j)));
           h.end = end;
           h.fail = fail;
+          h.duringStart?.();
           // A steer is queued; the engine reports steering_applied when it delivers it, which a test does with h.emit().
           const queue: import('../../lib/engine/types').EngineEvent[] = [];
           let wake = () => {};
@@ -189,6 +192,7 @@ beforeEach(() => {
   h.inputs = [];
   h.steers = [];
   h.hostSteers = [];
+  h.duringStart = null;
   h.instructions = [];
   h.attach = null;
   h.signal = null;
@@ -1235,6 +1239,17 @@ describe('task grants (spec §10.1, A46)', () => {
     return { p, sessionId, rs };
   }
 
+  test('a limit trigger keeps the run and its task approval: the same script runs without a new card (auto-compact §1)', async () => {
+    const { p, sessionId, rs } = await granted();
+    await h.tools.find((t) => t.name === 'update_progress')!.execute({ done: 1, note: 'one done' }, { signal: signal() });
+    for (let i = 0; i < LIMITS.modelRequestsPerRun * 0.8; i++) await h.request();
+    expect(h.beforeStep({ contextTokens: 0 })).toBeDefined();
+    expect(await rs.execute(script, { signal: signal() })).toMatchObject({ status: 'success' });
+    expect(p.state()?.session).toMatchObject({ status: 'running', pendingAttention: null });
+    expect(p.state()?.session?.grants).toHaveLength(1);
+    await p.send({ type: 'stop', sessionId });
+  });
+
   test('a top-level origin change ends the grant; the next script asks again (A46)', async () => {
     const { p, sessionId, rs } = await granted();
     h.signal!({ type: 'navigated', url: 'https://other.test/', epoch: 2, sameDocument: false, userInitiated: false });
@@ -2122,6 +2137,24 @@ describe('the task continues past its limits (auto-compact §1, §3)', () => {
     });
   });
 
+  describe('/compact', () => {
+    test('counts as an attempt: the size reported after it is the new baseline', async () => {
+      const { p, sessionId } = await running();
+      expect(step(410_000)).toBeDefined();
+      // The automatic attempt failed: the history is as large as before.
+      expect(step(405_000)).toBeUndefined();
+      h.end({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(p.state()?.session?.status).toBe('idle'));
+      expect(await p.send({ type: 'compact', sessionId, generation: p.state()!.session!.generation })).toMatchObject({ ok: true });
+      await p.send({ type: 'message', sessionId, text: 'Carry on' });
+      await vi.waitFor(() => expect(h.inputs).toHaveLength(2));
+      expect(step(100_000)).toBeUndefined();
+      expect(step(399_999)).toBeUndefined();
+      expect(step(400_000)).toBeDefined();
+      await p.send({ type: 'stop', sessionId });
+    });
+  });
+
   describe('the limit trigger', () => {
     test('requests: with progress the limits restart and the task runs past the old maximum', async () => {
       const { p, sessionId } = await running();
@@ -2195,7 +2228,7 @@ describe('the task continues past its limits (auto-compact §1, §3)', () => {
       await p.send({ type: 'stop', sessionId });
     });
 
-    test('actions: 80% of the action limit restarts it, and the task approval survives', async () => {
+    test('actions: 80% of the action limit restarts it', async () => {
       const { p, sessionId } = await running();
       await progress(1);
       h.runScript = null;
@@ -2284,6 +2317,22 @@ describe('the task continues past its limits (auto-compact §1, §3)', () => {
       await minutes(2);
       await vi.waitFor(() => expect(p.state()?.session?.status).toBe('failed'));
       expect(p.state()?.session?.sessionId).toBe(sessionId);
+    });
+
+    test('idle time between turns is not part of the next turn, also for the step asked for while it starts', async () => {
+      const { p, sessionId } = await started();
+      await progress(1);
+      h.end({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(p.state()?.session?.status).toBe('idle'));
+      await minutes(60);
+      const asked: (string | undefined)[] = [];
+      h.duringStart = () => asked.push(step());
+      // p.send() would wait on a faked timer for the generation.
+      await p.send({ type: 'message', sessionId, generation: p.state()!.session!.generation, text: 'Carry on' });
+      await vi.waitFor(() => expect(h.inputs).toHaveLength(2));
+      expect(asked).toEqual([undefined]);
+      await minutes(29);
+      await alive();
     });
 
     test('at 24 minutes with progress the time limit starts again', async () => {

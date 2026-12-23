@@ -1070,6 +1070,8 @@ export class SessionController {
     } finally {
       run.compaction = undefined;
     }
+    // An attempt like the automatic ones: the next size reported is the new baseline (spec §7.2).
+    if (result.summarized) run.compactedSize = null;
     this.note(s, run.runId, {
       kind: 'status',
       text: result.summarized
@@ -1497,6 +1499,8 @@ export class SessionController {
     run.progress = null;
     run.finished = null;
     run.tools.clear();
+    // Before the turn starts: the engine asks beforeStep() synchronously inside startTurn.
+    this.restartClock(s, run);
     // Messages sent while the run was set up or reattached had no turn to steer: they belong to this one (spec §3.6, A47).
     const queued = run.queued.splice(0);
     if (queued.length) input = appendText(input, `The user added while you were starting:\n${queued.join('\n\n')}`);
@@ -1508,7 +1512,6 @@ export class SessionController {
       return void this.endRun(s, run, 'fail', failureFor(e, providerOf(s.modelId)));
     }
     run.turn = turn;
-    this.restartClock(s, run);
     void this.consume(s, run, turn);
   }
 
@@ -1534,7 +1537,7 @@ export class SessionController {
       failed = true;
       error = e;
     }
-    clearTimeout(run.timer);
+    this.stopClock(run);
     run.turn = null;
     run.text = null;
     s.usage.inputTokens += result?.usage?.inputTokens ?? 0;
@@ -1745,7 +1748,7 @@ export class SessionController {
     s.generation++;
     run.dead = true;
     run.abort.abort();
-    clearTimeout(run.timer);
+    this.stopClock(run);
     this.clearAttention(s, run); // pending requests resolve 'cancelled' (spec §10)
     run.turn?.cancel();
     this.endGrants(s, kind);

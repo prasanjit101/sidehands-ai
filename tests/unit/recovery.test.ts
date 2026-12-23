@@ -142,3 +142,20 @@ describe('progress of a long task (auto-compact §3)', () => {
     expect(buildRecoverySummary({ task: 't', activity: [], actions: [] })).not.toContain('Latest progress');
   });
 });
+
+describe('progress belongs to the task still open (auto-compact §3)', () => {
+  const row = (summary: string): ActivityEntry => {
+    const id = `p${++n}`;
+    return { id, sessionId: 's', runId: 'r', at: n, kind: 'tool', callId: id, tool: 'update_progress', status: 'success', summary };
+  };
+  const finish = (): ActivityEntry => ({ id: `f${++n}`, sessionId: 's', runId: 'r', at: n, kind: 'result', text: 'All sent.' });
+  const summaryOf = (activity: ActivityEntry[]) => buildRecoverySummary({ task: 't', activity, actions: [] });
+
+  test('a report from before the latest finish is left out', () => {
+    expect(summaryOf([row('120 of 120 done: all'), finish(), user('Now the credit notes')])).not.toContain('120 of 120');
+  });
+
+  test('a report after the latest finish is shown', () => {
+    expect(summaryOf([row('120 of 120 done: all'), finish(), row('2 of 8 done: next is C-3')])).toContain('Latest progress the agent reported: 2 of 8 done: next is C-3');
+  });
+});

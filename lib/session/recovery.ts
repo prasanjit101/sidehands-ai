@@ -68,7 +68,9 @@ export function buildRecoverySummary(
 ): string {
   const lines = [`Original task: ${oneLine(input.task ?? '(none recorded)', TASK_MAX)}`];
   // Near the top, so truncation keeps it: where a long task goes on from. The row the tool wrote (spec §11.2).
-  const progress = input.activity.findLast((e) => e.kind === 'tool' && e.tool === 'update_progress' && e.status === 'success');
+  // A report from before the latest finish belongs to a task that is over.
+  const reportedAfter = latest(input.activity, isFinish);
+  const progress = input.activity.findLast((e) => e.at > reportedAfter && e.kind === 'tool' && e.tool === 'update_progress' && e.status === 'success');
   if (progress?.kind === 'tool') lines.push(`Latest progress the agent reported: ${oneLine(progress.summary, PROGRESS_MAX)}`);
   // First, so truncation never drops them: these are the actions that could be duplicated.
   const unfinished = unfinishedActions(input.activity, input.actions);
