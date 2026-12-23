@@ -3158,3 +3158,206 @@ test('J39c a long recording of 4,500 characters is shown whole, scrolled to its 
   await press(sb, 'Done');
   await expect(box(sb)).toHaveValue('\nGoal: press the buttons.\n1. Click the buttons\n(Later steps were left out: the recording is too long.)');
 });
+
+/**
+ * The sidebar with its commands watched: `starts()` lists the `recorded` mark of every start it sent. While `refuse` is
+ * on, a start reaches the worker with a model ID it refuses, so nothing runs and the box gets its text back.
+ */
+async function watchStarts(sb: Page) {
+  await sb.addInitScript(() => {
+    const w = window as unknown as { __starts: unknown[]; __refuse: boolean };
+    w.__starts = [];
+    w.__refuse = true;
+    const connect = chrome.runtime.connect.bind(chrome.runtime);
+    chrome.runtime.connect = ((info: Parameters<typeof chrome.runtime.connect>[1]) => {
+      const port = connect(info!);
+      const post = port.postMessage.bind(port);
+      port.postMessage = (m: any) => {
+        if (m.type !== 'start') return post(m);
+        w.__starts.push(m.recorded ?? false);
+        post(w.__refuse ? { ...m, modelId: 'refused' } : m);
+      };
+      return port;
+    }) as typeof chrome.runtime.connect;
+  });
+  await sb.reload();
+  await expect(sb.getByRole('button', { name: 'Record steps' })).toBeEnabled({ timeout: 10_000 });
+  return {
+    starts: () => sb.evaluate(() => (window as any).__starts as boolean[]),
+    accept: () => sb.evaluate(() => void ((window as any).__refuse = false)),
+  };
+}
+
+/** Press Start and give back the mark it was sent with; a refused one has put the text back when this returns. */
+async function sentMark(sb: Page, watched: Awaited<ReturnType<typeof watchStarts>>): Promise<boolean> {
+  const before = (await watched.starts()).length;
+  const text = await box(sb).inputValue();
+  await sb.getByRole('button', { name: 'Start', exact: true }).click();
+  await expect.poll(async () => (await watched.starts()).length).toBe(before + 1);
+  await expect(box(sb)).toHaveValue(text.trim());
+  return (await watched.starts()).at(-1)!;
+}
+
+test('J40 steps that come back into the box are still sent as a recording', async ({ ext }) => {
+  const a = await tab(ext, 'routine.html');
+  const sb = await sidebarWindow(ext, a.tabId);
+  const watched = await watchStarts(sb);
+  const key = (k: string) => sb.keyboard.press(`ControlOrMeta+${k}`);
+  /** A recording whose tidy-up fails: its steps stay as recorded, and can be undone to. */
+  const recordOne = async () => {
+    await record(sb);
+    await addNote(a, sb, 1);
+    stub!.script(400);
+    await press(sb, 'Done');
+    await expect(sb.getByText('The steps couldn’t be tidied up')).toBeVisible({ timeout: 15_000 });
+  };
+
+  // A cancelled recording leaves nothing behind: the same line typed by hand is the user's own.
+  await record(sb);
+  await addNote(a, sb, 1);
+  await press(sb, 'Cancel');
+  await box(sb).fill('1. Click button "Add note"');
+  expect(await sentMark(sb, watched)).toBe(false);
+  await box(sb).fill('');
+
+  await recordOne();
+  await box(sb).focus();
+  await key('a');
+  await key('x');
+  await expect(box(sb)).toHaveValue('');
+  await key('v');
+  expect(await sentMark(sb, watched)).toBe(true);
+  expect(await sentMark(sb, watched)).toBe(true); // the refused send put it all back, mark included
+
+  await key('a');
+  await sb.keyboard.press('Backspace');
+  await key('z');
+  await expect(box(sb)).toHaveValue(/Add note/);
+  expect(await sentMark(sb, watched)).toBe(true);
+
+  // Cancel takes its own steps away, and the older ones stay marked.
+  await record(sb);
+  await addNote(a, sb, 1);
+  await press(sb, 'Cancel');
+  expect(await sentMark(sb, watched)).toBe(true);
+
+  // Emptied, with text of the user's own: unmarked.
+  await box(sb).fill('');
+  await box(sb).fill('Something else.\n1. My own step');
+  expect(await sentMark(sb, watched)).toBe(false);
+
+  // An edited step no longer reads as recorded, and is still marked.
+  await box(sb).fill('');
+  await recordOne();
+  await box(sb).evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(el.value.length, el.value.length));
+  await box(sb).focus();
+  await sb.keyboard.type(' twice');
+  await expect(box(sb)).toHaveValue(/Add note" twice$/);
+  expect(await sentMark(sb, watched)).toBe(true);
+
+  // Sent, then brought back by undo in the emptied box.
+  await box(sb).fill('');
+  await recordOne();
+  await watched.accept();
+  stub!.script(done('ok'));
+  await sb.getByRole('button', { name: 'Start', exact: true }).click();
+  await expect(box(sb)).toHaveValue('');
+  await expect(statusOf(sb)).toHaveText(/Idle/, { timeout: 30_000 });
+  await box(sb).focus();
+  await key('z');
+  await expect(box(sb)).toHaveValue(/Add note/);
+  stub!.script(done('ok'));
+  await sb.getByRole('button', { name: 'Send', exact: true }).click();
+  await expect(box(sb)).toHaveValue('');
+  // The follow-up is a `message`: its mark shows in what the session keeps of it (section 5).
+  await expect.poll(async () => (await sessionOf(ext, a.tabId)).routine).toContain('Add note');
+});
+
+test('J41 a tidied text that arrives out of sight waits, and can be undone', async ({ ext }) => {
+  const a = await tab(ext, 'routine.html');
+  const sb = await sidebarWindow(ext, a.tabId);
+  const recorded = `Recorded steps, starting at ${fixtureUrl('routine.html')}:\n1. Click button "Add note"`;
+  const show = (state: 'hidden' | 'visible') =>
+    sb.evaluate((state) => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, state);
+  const away = {
+    'another view': [() => sb.getByRole('button', { name: 'Settings', exact: true }).click(), () => sb.getByRole('button', { name: 'Back to conversation' }).click()],
+    'a hidden page': [() => show('hidden'), () => show('visible')],
+  };
+  for (const [leave, back] of Object.values(away)) {
+    await box(sb).fill('');
+    await record(sb);
+    await addNote(a, sb, 1);
+    const tidy = hold(TIDIED);
+    await press(sb, 'Done');
+    await expect.poll(() => tidy.request()).toBeDefined();
+    await leave!();
+    tidy.release();
+    await sleep(1_000);
+    await expect(box(sb)).toHaveValue(`\n${recorded}`);
+    await back!();
+    await expect(box(sb)).toHaveValue(`\n${TIDIED}`);
+    await box(sb).focus();
+    await sb.keyboard.press('ControlOrMeta+z');
+    await expect(box(sb)).toHaveValue(`\n${recorded}`);
+  }
+});
+
+test('J42 the same actions recorded twice: the tidy text replaces the new steps, below the ones kept as recorded', async ({ ext }) => {
+  const a = await tab(ext, 'routine.html');
+  const sb = await sidebarWindow(ext, a.tabId);
+  const recorded = `Recorded steps, starting at ${fixtureUrl('routine.html')}:\n1. Click button "Add note"`;
+  for (const reply of [400, TIDIED] as const) {
+    await record(sb);
+    await addNote(a, sb, 1);
+    stub!.script(typeof reply === 'number' ? reply : done(reply));
+    await press(sb, 'Done');
+    await expect(sb.getByText(TIDYING)).toHaveCount(0, { timeout: 15_000 });
+  }
+  await expect(box(sb)).toHaveValue(`\n${recorded}\n\n${TIDIED}`);
+  await expect(sb.getByText('You changed the steps')).toHaveCount(0);
+});
+
+// Over another tab (Edge keeps one sidebar per window): an ordinary page never is, so the page is told it is not one.
+test('J43 a sidebar shown over another tab takes no steps and holds the tidy text until it is back', async ({ ext }) => {
+  const a = await tab(ext, 'routine.html');
+  const sb = await sidebarWindow(ext, a.tabId);
+  await sb.evaluate(() => void (chrome.tabs.getCurrent = (async () => undefined) as typeof chrome.tabs.getCurrent));
+  const notice = sb.getByRole('heading', { name: 'This sidebar belongs to another tab' });
+  const windowId = await ext.sw.evaluate(async (id) => (await chrome.tabs.get(id)).windowId, a.tabId);
+  const cover = () => ext.sw.evaluate(async (windowId) => (await chrome.tabs.create({ windowId, url: 'about:blank', active: true })).id!, windowId);
+  const uncover = async (id: number) => {
+    await ext.sw.evaluate((id) => chrome.tabs.remove(id), id);
+    await ext.sw.evaluate((id) => chrome.tabs.update(id, { active: true }), a.tabId);
+    await expect(notice).toHaveCount(0);
+  };
+
+  await record(sb);
+  await addNote(a, sb, 1);
+  let other = await cover();
+  await expect(notice).toBeVisible();
+  await sleep(500);
+  await a.page.locator('#add').click();
+  await sleep(500);
+  await uncover(other);
+  await sleep(500);
+  await addNote(a, sb, 2);
+  await expect(box(sb)).not.toHaveValue(/\n3\. /);
+
+  const recorded = await box(sb).inputValue();
+  const tidy = hold(TIDIED);
+  await press(sb, 'Done');
+  await expect.poll(() => tidy.request()).toBeDefined();
+  other = await cover();
+  await expect(notice).toBeVisible();
+  tidy.release();
+  await sleep(1_000);
+  await expect(box(sb)).toHaveValue(recorded);
+  await uncover(other);
+  await expect(box(sb)).toHaveValue(`\n${TIDIED}`);
+  await box(sb).focus();
+  await sb.keyboard.press('ControlOrMeta+z');
+  await expect(box(sb)).toHaveValue(recorded);
+});

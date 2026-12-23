@@ -34,13 +34,16 @@ function layout(base: string, steps: string): { value: string; caret: number } {
   return { value: base ? `${base}\n\n${steps}` : `\n${steps}`, caret: base ? base.length + 1 : 0 };
 }
 
-/** Where `steps` stand unchanged, on lines of their own and exactly once, or -1. */
+/** The last place where `steps` stand unchanged on lines of their own (a new recording goes at the end), or -1. */
 function findSteps(value: string, steps: string): number {
-  const at = value.indexOf(steps);
-  if (at < 0 || value.indexOf(steps, at + 1) >= 0) return -1;
-  const end = at + steps.length;
-  return (at === 0 || value[at - 1] === '\n') && (end === value.length || value[end] === '\n') ? at : -1;
+  for (let at = value.lastIndexOf(steps); at >= 0; at = at ? value.lastIndexOf(steps, at - 1) : -1) {
+    const end = at + steps.length;
+    if ((at === 0 || value[at - 1] === '\n') && (end === value.length || value[end] === '\n')) return at;
+  }
+  return -1;
 }
+
+const STEP_LINE = /^\s*\d+\. \S/;
 
 export function useRecording(p: {
   client: PanelClient;
@@ -69,6 +72,13 @@ export function useRecording(p: {
   const epoch = useRef(0);
   /** The box holds recorded steps, so the message says so (section 5). */
   const recorded = useRef(false);
+  /**
+   * Every numbered step line the box has been given. The mark goes with an emptied box, while cut and paste or an undo
+   * can bring the steps back: the text itself then says that it is a recording.
+   */
+  const stepLines = useRef(new Set<string>());
+  /** A tidied text that waits until the editor can take it. */
+  const held = useRef<{ mine: number; from: string; to: string } | null>(null);
   const replacing = useRef(false);
   const composing = useRef(false);
   /** The last `record_stop`: the next start waits for it, so it does not find the tab still being recorded. */
@@ -89,6 +99,10 @@ export function useRecording(p: {
     if (!take.current?.asked) return;
     const visible = !latest.current.offscreen && document.visibilityState === 'visible';
     void send({ type: 'record_visible', tabId: latest.current.tabId, visible }).catch(() => {});
+  };
+
+  const remember = (steps: string) => {
+    for (const l of steps.split('\n')) if (STEP_LINE.test(l)) stepLines.current.add(l);
   };
 
   const show = (value: string, caret = value.length) => {
@@ -122,8 +136,9 @@ export function useRecording(p: {
     el.setSelectionRange(moved(selectionStart), moved(selectionEnd));
     el.scrollTop = scrollTop;
     if (document.activeElement !== focused) {
+      // Blurred first: what had the focus may be gone from view, and would not take it back.
+      el.blur();
       if (focused instanceof HTMLElement && focused !== document.body) focused.focus({ preventScroll: true });
-      else el.blur();
     }
     return true;
   };
@@ -137,12 +152,25 @@ export function useRecording(p: {
       if (mine === epoch.current) setLine({ text: 'The steps couldn’t be tidied up, so they’re kept as recorded.' });
       return;
     }
-    // Text put in while an input method is composing would end the composition.
-    while (composing.current && mine === epoch.current) {
-      await new Promise((resolve) => box().addEventListener('compositionend', () => setTimeout(resolve), { once: true }));
-    }
     if (mine !== epoch.current) return;
-    setLine(replace(steps, tidied, true) ? { text: 'Steps tidied up.', quiet: true } : { text: 'You changed the steps, so they were not tidied up.' });
+    held.current = { mine, from: steps, to: tidied };
+    putTidied();
+  };
+
+  /**
+   * Puts a held tidy text in once the box is on screen, so that it goes through the editor and can be undone, and no
+   * input method is composing, whose composition it would end. What it needs of the box is checked then.
+   */
+  const putTidied = () => {
+    const h = held.current;
+    if (!h) return;
+    if (h.mine !== epoch.current) return void (held.current = null);
+    const { left, offscreen } = latest.current;
+    if (left || offscreen || composing.current || document.visibilityState !== 'visible') return;
+    held.current = null;
+    if (!replace(h.from, h.to, true)) return setLine({ text: 'You changed the steps, so they were not tidied up.' });
+    remember(h.to);
+    setLine({ text: 'Steps tidied up.', quiet: true });
   };
 
   /**
@@ -164,6 +192,7 @@ export function useRecording(p: {
     show(value, caret);
     if (hadFocus) box().focus();
     recorded.current = !!shown || t.wasRecorded;
+    remember(shown);
     const nothing = { text: 'Nothing was recorded.' };
     const kept = { text: 'Recording stopped. The steps are as recorded.' };
     setLine(how === 'done' ? (shown ? { text: TIDYING } : null) : shown ? kept : nothing);
@@ -188,6 +217,7 @@ export function useRecording(p: {
         show(now.value ? `${now.value}\n\n${last}` : `\n${last}`, at);
         recorded.current = true;
       }
+      remember(last);
     }
     if (!last && !shown) return setLine(nothing);
     if (how === 'done') await tidy(last || shown, mine, modelId);
@@ -266,6 +296,9 @@ export function useRecording(p: {
     if (p.left) later('keep');
   }, [p.left]);
 
+  // The box may be on screen again. From a microtask, for the reason above.
+  useEffect(() => queueMicrotask(putTidied), [p.left, p.offscreen]);
+
   useEffect(() => {
     if (take.current && take.current.sessionId !== p.sessionId) later('keep');
   }, [p.sessionId]);
@@ -294,12 +327,17 @@ export function useRecording(p: {
   useEffect(() => {
     const el = box();
     const begin = () => void (composing.current = true);
-    const end = () => void (composing.current = false);
+    const end = () => {
+      composing.current = false;
+      setTimeout(putTidied); // after the composed text is in
+    };
     el.addEventListener('compositionstart', begin);
     el.addEventListener('compositionend', end);
+    document.addEventListener('visibilitychange', putTidied);
     return () => {
       el.removeEventListener('compositionstart', begin);
       el.removeEventListener('compositionend', end);
+      document.removeEventListener('visibilitychange', putTidied);
       // The box is going away, and a recording with it.
       if (take.current?.asked) void stop().catch(() => {});
       take.current = null;
@@ -325,13 +363,19 @@ export function useRecording(p: {
         setLine(null);
       } else setLine((cur) => (cur?.text === TIDYING ? cur : null));
     },
-    /** The box was sent: returns whether it held a recording, and how to put that back after a refusal. */
-    sent() {
-      const had = recorded.current;
+    /**
+     * The box, holding `text`, was sent: returns whether that is a recording (edited steps are still marked), and how to
+     * put the mark back after a refusal.
+     */
+    sent(text: string) {
+      const marked = recorded.current;
       epoch.current++;
       recorded.current = false;
       setLine(null);
-      return { recorded: had, putBack: () => void (recorded.current = had) };
+      return {
+        recorded: marked || text.split('\n').some((l) => stepLines.current.has(l)),
+        putBack: () => void (recorded.current = marked),
+      };
     },
   };
 }

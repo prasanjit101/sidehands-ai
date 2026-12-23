@@ -994,7 +994,7 @@ function Composer({
     if (slash) {
       if (busy) return;
       setError(null);
-      recording.sent(); // the box is emptied, and what it recorded with it
+      recording.sent(''); // the box is emptied, and what it recorded with it
       if (slash.kind === 'help') setText('/'); // the menu is the help; it has no state of its own
       else if (slash.kind === 'error') {
         setText('');
@@ -1009,7 +1009,7 @@ function Composer({
     // Resume needs no message; the others do.
     if (blocked || busy || (!t && !resumeMode)) return;
     setText('');
-    const held = recording.sent();
+    const held = recording.sent(text);
     const mark = held.recorded && { recorded: true };
     const attached = carryFiles && files.length > 0 ? files : undefined;
     const r = await run(
