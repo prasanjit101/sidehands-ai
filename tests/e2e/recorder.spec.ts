@@ -424,7 +424,7 @@ test('Enter that sends from a multi-line box is a step, so a second message is o
   ]);
 });
 
-test('Enter that makes a new line is typing; a box emptied later than the wait of 100 ms gives no step', async ({ page }) => {
+test('Enter that makes a new line is typing; a box emptied more than 2 seconds later gives no step', async ({ page }) => {
   const r = await open(page);
   await page.locator('#lines').pressSequentially('a');
   await page.keyboard.press('Enter');
@@ -433,10 +433,79 @@ test('Enter that makes a new line is typing; a box emptied later than the wait o
   await page.locator('#send').focus();
   await page.keyboard.press('Shift+Enter'); // a new line in a box that sends on Enter
   await page.keyboard.press('Enter'); // nothing but a new line in it
-  await page.locator('#slow').pressSequentially('late');
+  await page.locator('#slower').pressSequentially('late');
   await page.keyboard.press('Enter');
-  await page.waitForTimeout(900);
+  await page.waitForTimeout(2_800);
   expect((await r.settled()).filter((s) => s === 'Press Enter')).toEqual([]);
+});
+
+test('a box that empties after a request still gives Enter, so two messages stay two', async ({ page }) => {
+  const r = await open(page);
+  for (const words of ['one', 'two']) {
+    await page.locator('#slow').pressSequentially(words);
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#slow')).toHaveValue('');
+  }
+  await page.waitForTimeout(200);
+  expect(await r.settled()).toEqual(['Type "one" in "Slow send"', 'Press Enter', 'Type "two" in "Slow send"', 'Press Enter']);
+});
+
+test('a new line followed within 2 seconds by a click on Send is only the click', async ({ page }) => {
+  const r = await open(page);
+  await page.locator('#lines').pressSequentially('a');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(400);
+  await page.click('#post');
+  await expect(page.locator('#lines')).toHaveValue('');
+  await page.waitForTimeout(400);
+  expect((await r.settled()).slice(1)).toEqual(['Click button "Post"']);
+});
+
+test('a select, checkbox, radio and file input inside a web component give their step', async ({ page }) => {
+  await page.goto(fixtureUrl('recorder.html'));
+  await page.evaluate(() => {
+    const host = document.createElement('div');
+    host.id = 'widget';
+    host.attachShadow({ mode: 'open' }).innerHTML =
+      '<select aria-label="Inner status"><option>Open</option><option>Qualified</option></select>' +
+      '<label><input type="checkbox"> Inner active</label><label><input type="radio" name="s"> Inner yearly</label>' +
+      '<input type="file" aria-label="Inner upload">';
+    document.body.prepend(host);
+  });
+  const r = await record(page);
+  await page.locator('#widget select').pressSequentially('Q');
+  await page.click('text=Inner active');
+  await page.click('text=Inner yearly');
+  const { result } = await r.cdp.send('Runtime.evaluate', { expression: 'document.getElementById("widget").shadowRoot.querySelector("[type=file]")' });
+  await r.cdp.send('DOM.setFileInputFiles', { objectId: result.objectId!, files: [fileURLToPath(import.meta.url)] });
+  expect(await r.settled()).toEqual(['Choose "Qualified" in "Inner status"', 'Check "Inner active"', 'Choose "Inner yearly"', '(Not recorded: file upload)']);
+});
+
+test('without a label, all the text before a field is read for the secret rule; the name is the nearest', async ({ page }) => {
+  await page.goto(fixtureUrl('recorder.html'));
+  const long = 'Paste the value you were given when the account was set up, all of it and nothing else. ';
+  await page.evaluate((long) => {
+    const box = (id: string, html: string) => {
+      const div = document.createElement('div');
+      div.innerHTML = html.replace('%', `<input id="${id}">`);
+      document.getElementById('worded')!.append(div);
+    };
+    box('a', '<div>API key</div><a href="#">?</a>%');
+    box('b', '<div>API key</div><div>Find it in your account</div>%');
+    box('c', '<div>Recovery phrase</div><div><div><span>0x</span>%</div></div>');
+    box('d', `<div>${long}This is your API key.</div>%`);
+    box('e', `<div>Your passphrase. ${long.repeat(6)}</div>%`);
+    // Another field ends what is read.
+    box('f', '<div>API key</div><div><input></div><div>Colour</div>%');
+  }, long);
+  const r = await record(page);
+  for (const id of ['a', 'b', 'c', 'd', 'e', 'f']) await page.fill(`#${id}`, `zq${id}x`);
+  await expect.poll(() => r.messages.length).toBe(6);
+  const sent = r.messages.map((m) => JSON.parse(m));
+  expect(sent.map((m) => [m.name, !!m.secret])).toEqual([
+    ['?', true], ['Find it in your account', true], ['0x', true], ['', true], ['', true], ['Colour', false],
+  ]);
+  expect(r.messages.filter((m) => /zq[abcde]x/.test(m))).toEqual([]);
 });
 
 test('modifier clicks say which key; mouse back and forward are no step', async ({ page }) => {

@@ -354,3 +354,36 @@ describe('isFaithful: ways around the check', () => {
     expect(isFaithful(recorded, `${one}\n${lines}`)).toBe(false);
   });
 });
+
+// Task re-review, fix round 2.
+describe('isFaithful: quote marks by class, and what it must still accept', () => {
+  const r = new RecordedSteps('https://crm.example.com/contacts');
+  r.add(click('Edit'));
+  r.add({ kind: 'choose', field: 's', name: 'Status', value: 'Qualified' });
+  r.add(click('Save'));
+  r.add(click("Bob's 【VIP】 files"));
+  const recorded = r.text();
+  const one = '1. Click "Save"';
+
+  test.each([
+    '❝Delete account❞', '❮Delete account❯', 'ˮDelete accountˮ', '⹂Delete account', '’Delete account’', '‘Delete account‘',
+    "'Delete Bob's account'", '❛Delete account❜', '【Delete account】', '〈Delete account〉', '´Delete account´', '‚Delete account‘',
+    "'Delete account", "Delete account'",
+  ])('refuses %s', (quote) => {
+    expect(isFaithful(recorded, `1. Click ${quote}`)).toBe(false);
+  });
+
+  test.each([
+    [
+      'the example of the design',
+      'Goal: update a contact\'s status. Start at https://crm.example.com/contacts\nFor each contact:\n1. Click "Edit" in its row\n2. Set "Status" to the new value (example: "Qualified")\n3. Click "Save"\nChanges each time: the contact. Might change: the status.',
+    ],
+    ['a time', `Goal: finish by 10:30\n${one} at 10:30`],
+    ['apostrophes', `Goal: it's the contact’s turn, don't skip [any] (one)\n${one}`],
+    ['Japanese', `Goal: 連絡先の状態を更新する。次に保存する。（全員）\n${one}`],
+    ['German', `Goal: Ändere den Status. Speichere danach die Änderung für jeden Kontakt.\n${one}`],
+    ['a recorded name with marks of its own', '1. Click "Bob\'s 【VIP】 files"'],
+  ])('accepts %s', (_what, tidied) => {
+    expect(isFaithful(recorded, tidied)).toBe(true);
+  });
+});

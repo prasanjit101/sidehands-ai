@@ -106,6 +106,8 @@
 <div id="compose" contenteditable="true" aria-label="Reply"></div>
 <textarea id="lines" aria-label="Lines"></textarea>
 <textarea id="slow" aria-label="Slow send"></textarea>
+<textarea id="slower" aria-label="Slower send"></textarea>
+<button id="post" onclick="document.getElementById('lines').value = ''">Post</button>
 <textarea id="vanish" aria-label="Comment"></textarea>
 
 <iframe title="Other site"></iframe>
@@ -168,6 +170,7 @@
     document.execCommand('delete');
   });
   onEnter('slow', (t) => setTimeout(() => (t.value = ''), 600));
+  onEnter('slower', (t) => setTimeout(() => (t.value = ''), 2500));
   onEnter('vanish', (t) => setTimeout(() => t.remove(), 30));
   const other = location.hostname === 'localhost' ? '127.0.0.1' : 'localhost';
   document.querySelector('iframe').src = `${location.protocol}//${other}:${location.port}/frame-child.html`;

@@ -9,8 +9,11 @@ export const RECORDER_BINDING = '__sidehandsRecord';
 export const RECORDER_WORLD = 'sidehands-recorder';
 /** A listener that sends and hears nothing back for this long removes itself (section 4). */
 const ACK_TIMEOUT_MS = 10_000;
-/** How long after Enter a multi-line box may take to empty for the Enter to count as sending it. */
-const SENT_WAIT_MS = 100;
+/** A multi-line box may take 20 looks, 2 seconds, to empty for its Enter to count as sending it. */
+const SENT_LOOK_MS = 100;
+const SENT_LOOKS = 20;
+/** The most text before a field that the secret rule reads. */
+const BEFORE_MAX = 5_000;
 export const RECORDER_ACK = 'globalThis.__shRecorder && globalThis.__shRecorder.ack()';
 export const RECORDER_STOP = 'globalThis.__shRecorder && globalThis.__shRecorder.stop()';
 
@@ -41,10 +44,10 @@ const SOURCE = String.raw`(function () {
   };
 
   // Visible text, without what is in form fields: a value the user typed is never part of a name.
-  var parts = function (node) {
+  var parts = function (node, max) {
     var out = [], length = 0;
     (function walk(n, shown) {
-      if (length > 400) return;
+      if (length > (max || 400)) return;
       var kind = prop(n, 'nodeType');
       if (kind === 3) {
         if (shown) { var t = String(prop(n, 'nodeValue')); out.push(t); length += t.length; }
@@ -64,7 +67,7 @@ const SOURCE = String.raw`(function () {
     return out;
   };
   var tidy = function (s) { return String(s || '').replace(/\s+/g, ' ').trim(); };
-  var text = function (e) { return tidy(parts(e).join('')); };
+  var text = function (e, max) { return tidy(parts(e, max).join('')); };
   var cut = function (s) { return String(s || '').slice(0, 300); };
 
   // --- Names ---------------------------------------------------------------------------------------------------------
@@ -86,19 +89,31 @@ const SOURCE = String.raw`(function () {
     }).join(' '));
   };
   var labels = function (e) { return tidy(list(prop(e, 'labels')).map(text).join(' ')); };
-  // The short text just before a field nothing else names: the cell to its left, or the words in front of it.
-  var beside = function (e) {
-    if (!/^(INPUT|TEXTAREA|SELECT)$/.test(tag(e))) return '';
+  // The text before a field, nearest first, back to another field's words, the row or the form; visit() returns true
+  // to end it. Not for editable areas: what stands before a chat box is usually the last message.
+  var backwards = function (e, visit) {
+    if (!/^(INPUT|TEXTAREA|SELECT)$/.test(tag(e))) return;
     for (var n = e, up = 0; n && up < 3 && !/^(TR|FORM|BODY)$/.test(tag(n)); n = parent(n), up++) {
       for (var s = prop(n, 'previousSibling'); s; s = prop(s, 'previousSibling')) {
         var kind = prop(s, 'nodeType');
         if (kind === 1 && call(s, 'matches', holds + ', button')) continue; // the box before it, in a row of boxes
-        if (kind === 1 && call(s, 'querySelector', holds)) return ''; // those words belong to another field
-        var t = kind === 3 ? tidy(prop(s, 'nodeValue')) : kind === 1 ? text(s) : '';
-        if (t) return t.length <= 80 ? t : '';
+        if (kind === 1 && call(s, 'querySelector', holds)) return; // those words belong to another field
+        var t = kind === 3 ? tidy(prop(s, 'nodeValue')) : kind === 1 ? text(s, ${BEFORE_MAX}) : '';
+        if (t && visit(t)) return;
       }
     }
-    return '';
+  };
+  // As a name: the nearest text, if it is short.
+  var beside = function (e) {
+    var found = '';
+    backwards(e, function (t) { found = t.length <= 80 ? t : ''; return true; });
+    return found;
+  };
+  // For the secret rule: all of it, since a link or a hint often stands between the caption and the field.
+  var allBefore = function (e) {
+    var all = [], length = 0;
+    backwards(e, function (t) { all.unshift(t); length += t.length; return length > ${BEFORE_MAX}; });
+    return all.join(' ');
   };
   var nameOf = function (e) {
     var n = labelledBy(e) || tidy(attr(e, 'aria-label')) || labels(e);
@@ -154,7 +169,7 @@ const SOURCE = String.raw`(function () {
     if (masked && masked !== 'none') return true;
     var named = [labelledBy(e), attr(e, 'aria-label'), labels(e)];
     // Without a label, the words in front of the field are one, whatever its placeholder says.
-    var before = named.some(Boolean) ? '' : beside(e);
+    var before = named.some(Boolean) ? '' : allBefore(e);
     return named.concat(attr(e, 'placeholder'), attr(e, 'title'), attr(e, 'alt'), groupName(e), before).some(function (s) {
       return !!s && (secretName.test(s) || secretLabel.test(s));
     });
@@ -247,12 +262,17 @@ const SOURCE = String.raw`(function () {
   // The pointer or key target of the user's last action, and the field they are editing: what a change may be theirs.
   var acted = [], typing = null, sending = null;
   var contentOf = function (e) { return String(prop(e, editable(e) ? 'innerText' : 'value') || '').trim(); };
-  // Enter in a multi-line box with text: it sent the text if the box is then empty or gone.
+  // Enter in a multi-line box with text: it sent the text if the box is then empty or gone, at once or after a request.
   var settle = function (leaving) {
     var waiting = sending;
     if (!waiting || !(leaving || !prop(waiting.field, 'isConnected') || !contentOf(waiting.field))) return;
     sending = null;
     send(waiting.message);
+  };
+  // The user's next action decides: sent if the box is empty by now, otherwise it was a new line.
+  var decide = function () {
+    settle();
+    sending = null;
   };
   var stop = function () {
     done = true;
@@ -308,7 +328,7 @@ const SOURCE = String.raw`(function () {
 
   // A click is described when the pointer goes down, while its target is still there, and sent when it comes up.
   on('pointerdown', function (e, path) {
-    settle();
+    decide();
     if (!path.length) return;
     acted = path;
     // The mouse's back and forward buttons navigate; the address that follows says so.
@@ -347,7 +367,8 @@ const SOURCE = String.raw`(function () {
   on('focusin', function (e, path) { if (path.length) note(path[0]); });
 
   on('beforeinput', function (e, path) {
-    settle();
+    // A new line comes with its own Enter, which is what is waiting; anything else is a later action.
+    if (!/^insert(LineBreak|Paragraph)$/.test(e.inputType)) decide();
     if (!path.length) return;
     typing = hostOf(path[0]);
     setTimeout(function () { typing = null; }, 0); // the input event it announces comes at once, or not at all
@@ -355,7 +376,10 @@ const SOURCE = String.raw`(function () {
 
   on('input', function (e, path) {
     var t = path[0];
-    if (!t || !isField(t)) return;
+    if (!t) return;
+    // Selects, checkboxes, radios and file inputs too: their change event does not leave a shadow root, this one does.
+    if (/^(checkbox|radio|file)$/.test(inputType(t)) || tag(t) === 'SELECT') return chosen(t, path);
+    if (!isField(t)) return;
     t = hostOf(t);
     // Emptied by the Enter that sent it: the value to keep is the one that was sent.
     if (sending && sending.field === t && !contentOf(t)) return;
@@ -367,10 +391,9 @@ const SOURCE = String.raw`(function () {
       cut: value.length > 300 || undefined, place: placeOf(path) });
   });
 
-  on('change', function (e, path) {
-    var t = path[0];
+  var chosen = function (t, path) {
     // Only a file chooser or a drop changes a file input, however it was opened.
-    if (!t || (inputType(t) !== 'file' && !theirs(t))) return;
+    if (inputType(t) !== 'file' && !theirs(t)) return;
     var type = inputType(t), place = placeOf(path);
     if (type === 'checkbox') return send({ kind: 'check', name: cut(nameOf(t)), checked: prop(t, 'checked'), place: place });
     if (type === 'file') return send({ kind: 'unrecorded', what: 'file upload', place: place });
@@ -383,14 +406,14 @@ const SOURCE = String.raw`(function () {
     var value = secret ? '' : list(prop(t, 'selectedOptions')).map(function (o) { return tidy(prop(o, 'label')); }).join(', ');
     send({ kind: 'choose', field: idOf(t), name: cut(nameOf(t)), secret: secret || undefined, place: place, value: cut(value),
       cut: value.length > 300 || undefined });
-  });
+  };
 
   // Ordinary characters are never sent: only Enter, Escape, the arrows and shortcuts.
   on('keydown', function (e, path) {
-    settle();
     acted = path;
     var k = e.key, t = path[0];
     if (!t || e.isComposing || e.keyCode === 229 || /^(Control|Shift|Alt|AltGraph|Meta|CapsLock|Dead|Process|Unidentified)$/.test(k)) return;
+    decide();
     note(t);
     var field = isField(t);
     if (e.ctrlKey || e.metaKey || e.altKey) {
@@ -413,12 +436,14 @@ const SOURCE = String.raw`(function () {
         // Unless it sends: many chat boxes do, and are empty or gone right after.
         var box = hostOf(t);
         if (e.shiftKey || !contentOf(box)) return;
-        var waiting = sending = { field: box, message: { kind: 'key', key: 'Enter', place: placeOf(path) } };
-        return setTimeout(function () {
+        var waiting = sending = { field: box, message: { kind: 'key', key: 'Enter', place: placeOf(path) } }, looks = ${SENT_LOOKS};
+        var look = function () {
           if (sending !== waiting) return;
           settle();
-          sending = null;
-        }, ${SENT_WAIT_MS});
+          if (--looks) setTimeout(look, ${SENT_LOOK_MS});
+          else decide();
+        };
+        return setTimeout(look, ${SENT_LOOK_MS});
       }
       return send({ kind: 'key', key: 'Enter', place: placeOf(path) });
     }

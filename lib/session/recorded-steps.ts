@@ -86,15 +86,9 @@ export function parseRecorded(payload: string): RecordedEvent | null {
   }
 }
 
-/**
- * Every mark that can quote or set a text apart. None reaches the recorded text from a page, and a tidied text may quote
- * only with the straight and curly double and single quotes, which are checked.
- */
+/** Marks that can quote or set a text apart. None of them reaches a recorded name or value. */
 const QUOTES = '"“”„‟«»‹›＂「」『』《》〈〉﹁﹂﹃﹄〝〞〟″`‚‛＇';
 const ALL_QUOTES = new RegExp(`[${QUOTES}]`, 'g');
-/** The marks of QUOTES a tidied text may not use at all. */
-const UNCHECKED_QUOTES = new RegExp(`[${QUOTES.replace(/["“”]/g, '')}]`);
-
 const INVISIBLE = new RegExp(`${HIDDEN.source}|\\p{Cc}`, 'gu');
 
 /** One line, nothing invisible, no double quote that would end the quoting around it, bounded. */
@@ -265,12 +259,18 @@ const ADDRESS = new RegExp(
       '\\[[0-9a-f.]*:[0-9a-f:.]*\\]',
       '\\blocalhost\\b',
       '(?:\\d{1,3}\\.){3}\\d{1,3}',
-      '[\\p{L}\\p{N}-]+:\\d{2,5}',
+      '(?=[\\p{N}-]*\\p{L})[\\p{L}\\p{N}-]+:\\d{2,5}', // a letter in the host: 10:30 is a time
       '(?:[\\p{L}\\p{M}\\p{N}-]+\\.)+\\p{L}[\\p{L}\\p{M}]+',
     ].join('|') +
     ')[^\\s"\'“”‘’<>()]*',
   'giu',
 );
+
+// Every other mark that could set a text apart, refused by class: opening, closing and quotation punctuation other than
+// ordinary brackets and the quotes checked here, and those Unicode files elsewhere.
+const OTHER_MARKS = /(?![()[\]{}（）“”‘’])[\p{Ps}\p{Pe}\p{Pi}\p{Pf}]|[`´ʼˮ˝″〃❛❜❝❞＂＇\u{1F676}-\u{1F678}]/u;
+/** A single quote that is not an apostrophe: not between two letters or digits. */
+const STRAY_QUOTE = /(?<![\p{L}\p{N}])['‘’]|['‘’](?![\p{L}\p{N}])/u;
 
 /** The text outside quotes, and what was inside them. Single quotes count only where they are not apostrophes. */
 function quoted(text: string): { rest: string; inside: string[] } {
@@ -280,9 +280,10 @@ function quoted(text: string): { rest: string; inside: string[] } {
   return { rest, inside };
 }
 
-// Ideographic and full-width full stops work as dots in a host name.
+// Ideographic and full-width full stops work as dots in a host name. Only before a Latin letter or a digit, or every
+// Chinese or Japanese sentence would read as one.
 const addresses = (text: string) =>
-  (text.replace(/[。．｡]/g, '.').match(ADDRESS) ?? []).map((a) => a.replace(/[.,;:!?]+$/, ''));
+  (text.replace(/[。．｡](?=[\p{Script=Latin}\p{N}])/gu, '.').match(ADDRESS) ?? []).map((a) => a.replace(/[.,;:!?]+$/, ''));
 const markers = (text: string) => text.match(/ask me\)/g)?.length ?? 0;
 
 /** True when a tidied text may replace the recorded one (section 2, "The result is checked in code"). */
@@ -291,7 +292,6 @@ export function isFaithful(recorded: string, tidied: string): boolean {
   const text = tidied.replace(/\r\n/g, '\n');
   // Line breaks and tabs are the only control characters a tidied text needs.
   if (new RegExp(INVISIBLE.source, 'u').test(text.replace(/[\n\t]/g, ''))) return false;
-  if (UNCHECKED_QUOTES.test(text)) return false;
   const lines = text.split('\n');
   if (!lines.every((l) => ALLOWED.some((r) => r.test(l)))) return false;
   const steps = lines.filter((l) => STEP.test(l)).length;
@@ -300,7 +300,8 @@ export function isFaithful(recorded: string, tidied: string): boolean {
   // The recorded text quotes with straight double quotes only, and has none inside them.
   const known = new Set([...recorded.matchAll(/"([^"\n]*)"/g)].map((m) => m[1]));
   const said = quoted(text);
-  if (/["“”]/.test(said.rest) || !said.inside.every((s) => known.has(s))) return false;
+  if (/["“”]/.test(said.rest) || STRAY_QUOTE.test(said.rest) || OTHER_MARKS.test(said.rest)) return false;
+  if (!said.inside.every((s) => known.has(s))) return false;
 
   if (ONCE.some((r) => (said.rest.match(r)?.length ?? 0) > 1)) return false;
 
