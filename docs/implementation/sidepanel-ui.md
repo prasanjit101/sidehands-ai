@@ -301,6 +301,22 @@ does), so the user can watch the agent there and stop or steer it. **Close all**
 `useShownOver` counts the task's helper tabs as its own, so neither that sidebar nor Edge's one-per-window sidebar shows
 the "belongs to another tab" notice over them.
 
+### Recording (spec §3.8)
+
+`use-recording.ts` is the message box while recording; the Composer in `App.tsx` draws the buttons and the line.
+
+- **Record** is disabled with its reason as label and tooltip. While recording the box is read-only, the steps are laid
+  out below what was typed, and the buttons are Cancel and Done. Send, slash commands, paste and drop do nothing.
+- **Done** ends the take, puts the cursor in the empty line above the steps and asks for the tidy text. The reply
+  replaces the steps with `execCommand('insertText')`, so Cmd/Ctrl+Z brings them back. It waits while the box is out of
+  view, shown over another tab, or an input method is composing, and is dropped if the steps were edited or sent.
+- The sidebar reports `record_visible`; leaving the conversation view, a session change or a lost recording on
+  reconnect ends the take with the steps kept.
+- A sent message carries `recorded: true` if the box holds a recording, or a line of it is a step line recorded or
+  tidied earlier (cut and paste, undo).
+- `Conversation.tsx` draws the first-entry card: Continue, Tell the agent something, Stop task, with the agent's note
+  marked as untrusted.
+
 ## Edge cases handled
 
 - A snapshot for another tab, malformed events, a late reply after a timeout, and events from a superseded Port are all ignored.

@@ -122,6 +122,61 @@ Your messages stay word for word, as do the last six steps.
 and leaves the conversation alone if there is nothing older than the last six steps or the summary fails. `/new` is still
 the way to shed context completely.
 
+## Record steps and repeat them
+
+Some routines are easier to show than to describe. Record the routine once, then tell the agent which entries to do it
+for. For example, on a list of contacts where each row has an edit form:
+
+1. Open the sidebar on that tab and click **Record steps**, beside the paperclip.
+2. Do the routine once: open a contact, change its status, save. The steps appear in the message box as you go. Keep the
+   sidebar in view: what you do while it is hidden is not recorded.
+3. Click **Done** (or **Cancel** to throw the steps away). The model tidies the steps into something like this:
+
+   ```
+   Goal: update a contact's status.
+   For each contact:
+   1. Click "Edit" in its row
+   2. Type "Active" in "Status"
+   3. Click button "Save"
+   Changes each time: the contact. Might change: the status.
+   ```
+
+4. **Read the steps.** Fix anything wrong: they are ordinary text. Cmd/Ctrl+Z brings back the steps as recorded.
+5. Type what you want above them, such as *"Do this for every contact marked Waiting."*, and press **Enter**. Nothing runs
+   until you send.
+
+The agent takes the steps as an example. It works out the entries from your words, finds each one by its text, checks
+that it is not already done, and reports how far it is.
+
+**It pauses after the first one.** When more than 3 entries are left, or it doesn't know how many, the task stops at
+**Check the first one**. Look at the page, then **Continue**, **Tell the agent something** (for example what it got
+wrong), or **Stop task**. If the agent never reports progress, the same card appears after 30 actions. It appears again
+if you **Resume** the task.
+
+**What is recorded:** your clicks, typing, choices in lists, checkboxes and radio buttons, the Enter, Escape and arrow
+keys, the addresses you go to, and the name of the row, item or card you clicked in.
+
+**What it leaves out**
+
+- The value of a password, one-time code or card field, and of a field whose label looks secret. The step says a hidden
+  value was typed, and the agent asks you for it. A secret typed into an ordinary field is recorded as it is, so read the
+  steps.
+- Drag, hover, scroll, right-click, double-click, shortcuts, file uploads and what you do in a new tab. Some of these
+  leave a *(Not recorded: …)* line, so you can describe the step yourself.
+- Other tabs. A recording covers one tab.
+- Pages that draw their content as a picture, such as many spreadsheet editors, have no names to record.
+
+**Limits**
+
+- A recording holds up to 4,500 characters. Longer ones say that later steps were left out.
+- Names are cut at 80 characters and typed values at 200.
+- You can't record while a task runs or while a stopped task can still be resumed (start a **New session**).
+- If the tidy-up fails or takes more than 20 seconds, the steps stay as recorded.
+- Leaving the conversation view (for example to open **Settings**) ends the recording and keeps the steps. Closing the
+  sidebar or the tab loses them.
+- One model request per step, so long lists cost time and money. Each entry is done once if the page shows what is done;
+  check the result.
+
 ## Choosing a provider and model
 
 Pick the **Model provider** at the top of the sidebar. Each provider has its own key, stored and locked separately. A
@@ -192,6 +247,7 @@ The task pauses and an **attention card** appears (the badge shows `!`) for:
 | --- | --- |
 | **Action script** | Shows the purpose, full source, arguments, declared effects and world. Page-world scripts, which run in the page's own JavaScript, are highlighted. |
 | **Page tool** | A consequential tool a page offers (WebMCP), with why it needs approval. |
+| **Check the first one** | After a recording, the first entry is done. See [Record steps and repeat them](#record-steps-and-repeat-them). |
 | **Page dialog** | A `confirm`, `prompt` or leave-page dialog. An `alert` is accepted automatically and recorded. |
 | **Popup / new tab** | The page opened one. The browser shows it in front. |
 | **File upload** | You choose the file; the agent can't. |
@@ -244,16 +300,17 @@ to save.
 | close the task's tab or window | Task stops. |
 | close any other tab | No effect. |
 | navigate the task tab yourself | Task pauses; continuing makes the agent re-read the page. |
-| click **Cancel** on the debugging bar | Task stops. |
+| click **Cancel** on the debugging bar | Task stops, or a recording ends and keeps its steps. |
 | restart the browser, or reload/update the extension | Unfinished work is marked *interrupted* and never resumes by itself. |
 
 Nothing ever resumes on its own. After a restart the session is under **Earlier sessions**: **Open here**, then **Resume**.
 
 ## The "started debugging this browser" bar
 
-While a task is running, Chrome and Edge show **"Sidehands AI" started debugging this browser** with a **Cancel**
-button. That is how the extension controls the tab (the browser's debugging interface). It attaches only to the task tab
-and only while a turn is running, so the bar comes and goes. **Cancel** stops the task.
+While a task is running or you are recording, Chrome and Edge show **"Sidehands AI" started debugging this browser**
+with a **Cancel** button. That is how the extension controls the tab (the browser's debugging interface). It attaches only
+to the task's tabs while a turn is running, and to a tab you record while you record it, so the bar comes and goes.
+**Cancel** stops the task, or ends the recording and keeps its steps.
 
 ## Collected data (datasets)
 
@@ -308,6 +365,8 @@ Everything above applies. Edge's sidebar behaves differently:
   the agent sees on the page (text and labels, with password and secret-looking field values left out), script source and
   short result previews, page-tool names and results, screenshots (image-capable models only), and any files you attach
   (images, and the text of text files).
+- **A recording:** its steps go to your provider when you press **Done**, and again when you send the message that holds
+  them. The latest message with a recording is kept with the session and sent with each new conversation in it.
 - **Never sent:** other tabs, full datasets, diagnostics, or your key beyond the provider's own authorization header.
 - **Stored on your device:** sessions, the activity log, an action journal (fill values are not recorded), and datasets.
   Clear them under **Settings**.

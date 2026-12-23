@@ -48,7 +48,8 @@ that would change the page needs your approval.
 Recording happens only when you start it, on the one tab whose sidebar you started it from, and never while a task runs.
 
 - **What is recorded:** your clicks, what you type, what you choose in lists, checkboxes and radio buttons, the Enter,
-  Escape and arrow keys, and the addresses you go to, in that tab and the frames inside it. Each step also holds text from
+  Escape and arrow keys, which keyboard shortcut you pressed, and the addresses you go to, in that tab and the frames
+  inside it. Each step also holds text from
   the page: the name of what you used and, in a table, list or card, its position and first text. That text can include
   information about other people, such as a contact's name.
 - **What is left out:** the value of a password, one-time code or card field, and of a field whose label looks secret.
@@ -57,8 +58,9 @@ Recording happens only when you start it, on the one tab whose sidebar you start
   address that look secret are removed. Long names and values are cut short.
 - **When it runs:** steps are kept only while the sidebar is on screen. Hiding it does not end the recording: the
   debugger stays attached and the listener in the page keeps running until the recording is ended, and what happens
-  meanwhile is dropped. It ends when you press **Done** or **Cancel**, when the debugger is detached (for example with
-  **Cancel** on the browser's debugging bar), and when you close the sidebar or the tab.
+  meanwhile is dropped. It ends when you press **Done** or **Cancel**, when you leave the sidebar's conversation view or
+  start a new session, when the debugger is detached (for example with **Cancel** on the browser's debugging bar), and
+  when you close the sidebar or the tab.
 - **What stays in the page:** **Done** and **Cancel** remove the listener. When the debugger is cut off instead (**Cancel**
   on the browser's bar, or the extension's background worker restarting), or a page does not answer in time, the extension
   cannot reach the page to remove it. The listener then stays until you next do something in that page, and removes itself

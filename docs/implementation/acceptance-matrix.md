@@ -1,6 +1,6 @@
 # Acceptance matrix
 
-This is the status of the spec §16 release criteria A01–A55 as of 2026-10-12. It is built from three acceptance audits
+This is the status of the spec §16 release criteria A01–A63 as of 2026-10-12. It is built from three acceptance audits
 (lifecycle, actions and data, trust), the gap fix that followed them, its review, and the fixes made after the review.
 Gap IDs in the notes refer to those audits: **B1** is lifecycle, **B2** is actions and data, **B3** is trust.
 
@@ -13,7 +13,7 @@ Gap IDs in the notes refer to those audits: **B1** is lifecycle, **B2** is actio
 | **needs manual check** | No automated test can show it; it must be checked by hand. |
 | **gap** | Not implemented. |
 
-**Totals: 51 met, 2 partial (A14, A35), 2 need a manual check (A22, A51), 0 gap.** A52–A55 were added on 2026-12-24.
+**Totals: 59 met, 2 partial (A14, A35), 2 need a manual check (A22, A51), 0 gap.** A52–A63 were added on 2026-12-24.
 
 ## Test status
 
@@ -57,6 +57,9 @@ Snapshot taken 2026-10-12, around 22:45. Re-run everything before release.
   - J24 did not reproduce: the `webmcp-flag` journeys passed 30 of 30 repeats (J8, J23, J24, J25 in one browser),
     plus the full run above. J24 now prints each outcome's summary on failure; the cause is still unknown.
   - Edge 155.0.4283.62: the side-panel journeys J10, J14e, J15, J26 pass (the full Edge suite was not re-run).
+- **Auto-compact, and record and repeat, 2026-12-24:** unit tests 1,186 of 1,186 (35 files); compile and build clean.
+  e2e on Chromium, headless, every spec and both projects: 113 passed, 5 skipped. Neither feature has run on Chrome 142,
+  Edge, or a real model.
 - **Not run:** `HEADED=1` for the whole suite (side-panel journeys ran headed on Edge), branded Chrome, and a real
   Gateway, OpenRouter, or OpenCode Go API.
 
@@ -64,7 +67,7 @@ Snapshot taken 2026-10-12, around 22:45. Re-run everything before release.
 
 | Form | Points to |
 | --- | --- |
-| `J1` … `J25` | A test in `tests/e2e/journeys.spec.ts` whose title starts with that ID. `[wf]` means the `webmcp-flag` project. |
+| `J1` … `J46` | A test in `tests/e2e/journeys.spec.ts` whose title starts with that ID. `[wf]` means the `webmcp-flag` project. |
 | `P1` … `P12` | A probe in `tests/e2e/phase0.spec.ts` |
 | `file`: "title…" | A test in `tests/unit/<file>.test.ts` whose title starts with the quoted text |
 
@@ -127,6 +130,14 @@ Snapshot taken 2026-10-12, around 22:45. Re-run everything before release.
 | A53 | The conversation is compacted during a task | The user's messages reach the model word for word; the next action works on the current page. | met | J31; `ai-sdk-engine`: the rebuilt history |
 | A54 | A step's context reaches 40% of the model's window, or 400,000 tokens | Compacted between two steps; the task completes. | met | J32; `controller-attention`: the context trigger. A live run per provider family that compacts twice is still to be done before release |
 | A55 | Stop during a summary; a summary that fails | Stop ends the task and nothing more is sent. A failed summary leaves the conversation as it was. | met | J33, J34; `ai-sdk-engine` |
+| A56 | Record clicks and typing, with scripted events, a password, and a dialog and file chooser from the page | Numbered steps of the user's actions only; no secret value; the dialog and chooser stay the user's. | met | `recorder.spec.ts` (each kind of step, secrets, scripted events), J36 (dialog, file chooser); `recorded-steps`, `driver` (the passive attach) | Playwright intercepts the chooser itself, so `driver` is what shows the attach does not. |
+| A57 | Record across a page load and a cross-origin frame, then Done; the provider fails; Cancel | The tidied steps replace the recorded ones and undo brings them back; a failed or unfaithful tidy-up keeps the recorded ones; Cancel sends no request. | met | J36, J37, J37b, J37c, J40–J43; `recorded-steps` (`isFaithful`), `controller-recording` | |
+| A58 | The tab's sidebar is hidden, its view left, the debugger detached, or the worker restarted during a recording | No step is taken out of view; the recording ends with its steps kept; no debugger stays attached. | met | J38, J39, J39b, J43; `controller-recording` | Headless keeps pages visible, so J38 reports the sidebar hidden itself: check by hand in the real panel. |
+| A59 | Send a recording to be repeated over 30 entries, across a compaction | Each entry is changed exactly once. | met | J44 | With the scripted model. The run with a real model is a manual check. |
+| A60 | The first report with more than 3 entries left after a recording | The task pauses; nothing is dispatched until it is answered. | met | J44; `controller-attention` | |
+| A61 | A message from a box that holds a recording, also after cut and paste, undo or an edit | It is treated as a recording. | met | J38, J40 | Steps cut and pasted back and then with every step line edited are not marked. |
+| A62 | A model that never reports after a recording | The next action after 30 waits on the card; Stop ends the task. | met | J45; `controller-attention` | |
+| A63 | Stop and Resume after a recording sent as a follow-up | The new conversation gets the whole recording, and the first entry is checked again. | met | J46; `instructions` | |
 
 ## Phase 0 compatibility summary (spec §17)
 
@@ -240,6 +251,10 @@ Run these on branded Chrome 142 and on current stable, with the unpacked build (
     - Stop the service worker mid-task (`chrome://serviceworker-internals` → Stop), then **Export diagnostics**: the file
       has entries from before the stop and a `run.end` with `cause: 'restart'`. With a notice on screen, restart the
       worker and confirm the notice is cleared.
+18. **Record and repeat** (A56–A63). Record on Chrome 142 and on Edge: clicks, typing, a choice, a page load and a
+    cross-origin frame, then Done and Cmd/Ctrl+Z. Hide and close the real side panel during a recording, and press the
+    debugging bar's Cancel. Then one run with a real model over at least 25 entries; note its request count and cost,
+    which decide whether compacting at 40% stays.
 
 ## Open risks and trade-offs
 

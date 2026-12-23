@@ -12,7 +12,7 @@ forms, scrolls, runs scraping and action scripts, and calls tools the page offer
 There is no backend and no account. Everything runs in the extension, and models are reached with **your own API key**
 through Vercel AI Gateway, OpenRouter, or OpenCode Go.
 
-> **0.1.0 is an early preview.** The code is tested (859 unit tests, a Playwright suite that drives the real extension),
+> **0.1.0 is an early preview.** The code is tested (1,186 unit tests, a Playwright suite that drives the real extension),
 > but some release checks still need a real branded Chrome, a real Edge, or a live provider key — they are listed in
 > [acceptance-matrix.md](docs/implementation/acceptance-matrix.md#manual-checks-before-release). Read
 > [Known limitations](#known-limitations) before you rely on it.
@@ -182,23 +182,28 @@ Details: [persistence-and-credentials.md](docs/implementation/persistence-and-cr
    fresh run from a fresh look at the page, with a summary of the earlier work. If some actions before the stop were
    never confirmed and aren't safe to repeat, a **Recovery needed** card lists them first, so you can check the page.
    **New session** starts over on this tab.
-9. **One task at a time** across the extension. Another tab's sidebar shows the running task and offers
+9. **Record steps and repeat them.** Click **Record steps**, do a routine once in the tab, and click **Done**: the steps
+   arrive in the message box as numbered text, tidied by your model. Add what to do with them, such as *"do this for every
+   open request"*, and send; nothing runs before that. The agent pauses after the first entry so you can check it.
+   Passwords and secret-looking fields are left out; drag, scroll, double-click and other tabs are not recorded
+   ([details and limits](docs/usage.md#record-steps-and-repeat-them)).
+10. **One task at a time** across the extension. Another tab's sidebar shows the running task and offers
    **Stop that task**.
-10. **Earlier sessions.** Sessions that no open tab shows are listed under **Earlier sessions** (newest 20): those from
+11. **Earlier sessions.** Sessions that no open tab shows are listed under **Earlier sessions** (newest 20): those from
     before a browser restart, from a closed tab, or replaced by New session. **Open here** attaches one to this tab
     without resuming it; use Resume afterwards. **Delete** removes it. Such sessions are deleted at startup once they
     have been untouched for 30 days.
-11. **Datasets.** Extraction results go into named datasets kept locally in IndexedDB.
+12. **Datasets.** Extraction results go into named datasets kept locally in IndexedDB.
     - Each shows its row count, its batch count, and "partial" if it hit a limit or the job was interrupted.
     - **Preview** shows 25 rows per page. **Export JSON** and **Export CSV** download the dataset. A CSV wider than 500
       columns is refused; use JSON. **Delete** removes the dataset.
     - Columns come out in alphabetical order, because `chrome.debugger` sorts object keys.
     - Limits: 20,000 rows and 200 batches per dataset, 20 datasets per run. The model sees only a bounded preview.
-12. **Settings.** These hold the key state, Lock, Forget, the **Dark theme** switch, the privacy note, and two clearing options:
+13. **Settings.** These hold the key state, Lock, Forget, the **Dark theme** switch, the privacy note, and two clearing options:
     - **Clear history**: this tab's sessions.
     - **Clear all history and settings**: every session that is not running, from every browser lifetime, plus
       preferences.
-13. **Debug.** This section shows the tab, session, run, engine, model, usage, and WebMCP status. **Export diagnostics**
+14. **Debug.** This section shows the tab, session, run, engine, model, usage, and WebMCP status. **Export diagnostics**
     saves a redacted JSON file, with no key, field values, or page text.
 
 ## Closing the sidebar, the tab, or the browser
@@ -216,7 +221,7 @@ spec §3.4, §4, §4.1):
 | close tab A (even in the background), or its window | The task stops. |
 | close any other tab | No effect. |
 | navigate tab A yourself during a task | The task pauses (**The tab was navigated**). Continuing makes the agent look at the page again. |
-| click **Cancel** on the debugging bar | The task stops ("Stopped: you cancelled the browser's debugging bar."). |
+| click **Cancel** on the debugging bar | The task stops ("Stopped: you cancelled the browser's debugging bar."). A recording ends and keeps its steps. |
 | lose the debugger connection some other way | The task is marked interrupted; use Resume. |
 | have the browser stop the extension's service worker mid-task | The task is marked interrupted and nothing runs on its own; use Resume. |
 | restart the browser, or reload or update the extension | Unfinished work is marked interrupted and never resumes on its own. Tab ids don't survive a restart, so the session appears under **Earlier sessions**: Open here, then Resume. A session-only key is gone; a remembered key stays locked until you confirm your passkey. |
@@ -228,9 +233,10 @@ sidebar while it shows its own tab pauses the task ([Microsoft Edge](#microsoft-
 ## The "started debugging this browser" bar
 
 Chrome and Edge show **"Sidehands AI" started debugging this browser**, with a Cancel button, whenever an extension uses
-`chrome.debugger`. The extension attaches only to the task tab, and only while a turn is running. It detaches when the
-task is idle or ends, so the bar comes and goes. Clicking **Cancel** stops the task. The sidebar explains this once,
-before your first task.
+`chrome.debugger`. The extension attaches only to the task's tabs while a turn is running, and to a tab you record while
+you record it. It detaches when the task is idle or ends, or the recording ends, so the bar comes and goes. Clicking
+**Cancel** stops the task, or ends the recording and keeps its steps. The sidebar explains this once, before your first
+task.
 
 A page the agent works on can still open a new tab or window itself (`window.open` from a click handler). The browser
 shows that tab in front, and the task pauses until you continue it.
@@ -261,6 +267,7 @@ version:
   lists are read without a key.
 - **What goes to the chosen provider** (Gateway, OpenRouter, or OpenCode), and from it to the model's maker:
   - your task and messages;
+  - a recording's steps, with names and row text from the page, when you press **Done** and when you send them;
   - instructions that include tab A's URL and title;
   - observations of tab A, and of any helper tab the agent opens: the accessibility snapshot with page text and labels
     (password and secret-looking field values are left out), extracted text, and console messages (redacted, URL queries stripped);
@@ -283,6 +290,8 @@ version:
 
 - One running task at a time, on its tab plus up to 5 helper tabs it opens itself. It never uses your other tabs
   (spec §3.7).
+- A recording covers clicks, typing and navigation in one tab, up to 4,500 characters, and is followed by the model,
+  not replayed: it costs a model request per step ([usage](docs/usage.md#record-steps-and-repeat-them)).
 - The browser can still bring tab A to the front in cases the extension can't prevent. One is a page's own `window.open`;
   the run then pauses with a popup card. The other is a leave-page (`beforeunload`) prompt the host didn't predict:
   - `select_option` or `set_checked` whose change handler navigates;
@@ -367,7 +376,7 @@ coverage.
 - [spec.md](spec.md): product and technical specification (the source of truth).
 - [docs/implementation/README.md](docs/implementation/README.md): index of the implementation docs, in reading order.
 - [docs/implementation/acceptance-matrix.md](docs/implementation/acceptance-matrix.md): status of acceptance criteria
-  A01–A55, the Phase 0 summary, and the manual checks before release.
+  A01–A63, the Phase 0 summary, and the manual checks before release.
 - [PRIVACY.md](PRIVACY.md): what the extension handles, where it goes, and the Chrome Web Store disclosure answers.
 - [SECURITY.md](SECURITY.md): how to report a vulnerability, and the threat model.
 - [status.md](status.md): what is done, what is next, and what is deliberately out of scope.

@@ -10,7 +10,8 @@ updating every consumer.
 ```
 entrypoints/
   background.ts                 service worker: wires listeners at module init, owns the SessionController
-  sidepanel/                    React sidebar (renders PanelState, sends PanelCommand; never owns the loop)
+  sidepanel/                    React sidebar (renders PanelState, sends PanelCommand; never owns the loop);
+                                use-recording.ts is the message box while recording
 lib/
   shared/types.ts protocol.ts limits.ts diag.ts image-type.ts   contracts (types/constants only, diag ring, image signatures)
   shared/attention-notice.ts    opt-in attention notice mirroring the `!` badge; a click opens the tab's own sidebar (spec §10, §12.1)
@@ -21,6 +22,8 @@ lib/
   agent/models.ts               curated model list + image support (spec §7.2)
   agent/instructions.ts         system instructions builder (spec §7.3)
   agent/attachments.ts          attached files → one engine prompt: text blocks + image blocks (spec §7.7)
+  cdp/recorder.ts               recording: passive debugger session, listener in every frame (spec §3.8)
+  cdp/recorder-page.ts          the page listener itself: events and names, secrets decided in the page
   cdp/target.ts                 CdpTarget/TabTarget contract
   cdp/driver.ts                 chrome.debugger transport, dialogs, epochs, console (spec §6.4, §9.4)
   cdp/snapshot.ts               semantic snapshot + element refs + extract (spec §9.1)
@@ -34,6 +37,8 @@ lib/
   session/lifecycle.ts          panel/tab lifecycle classifier (spec §4.1)
   session/grants.ts             grant coverage rules (spec §10.1, §9.5.3, §9.6.5)
   session/controller.ts         session coordinator: runs, fencing, attention, journal, recovery
+  session/recording.ts          the one recording: slot, step stream, tidy-up check (spec §3.8)
+  session/recorded-steps.ts     events → numbered steps, and isFaithful for the tidied text
   tools/index.ts                HostToolSpec definitions + validation + fence + journaling (spec §9)
   credentials/vault.ts          session key + passkey-encrypted remember (spec §13.1)
 tests/

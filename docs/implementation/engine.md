@@ -43,6 +43,8 @@ The session controller uses only the exports below. Nothing outside `lib/engine/
 export const aiSdkEngine: AgentEngine; // id 'ai-sdk', version '7.0.180', capabilities {checkpoint, steer, imageToolResults}: all true
 export function redactError(error: unknown, secret: string): Error;
 export function providerStatus(status: number, error: { code?: unknown; type?: unknown; message?: unknown } | undefined): number;
+// aiSdkEngine.complete({ route, apiKey, instructions, input, signal, fetch, providerLabel? }): Promise<string>
+// One request without tools or history, for the recording tidy-up (spec §3.8). Rejects on an empty or cut-off reply.
 
 // lib/engine/providers.ts
 export function languageModel(route: ModelRoute, apiKey: string, fetch: typeof globalThis.fetch, sessionId?: string): LanguageModel;
@@ -74,7 +76,8 @@ export function createGatewayFetch(opts?: {
 
 // lib/agent/instructions.ts
 export interface InstructionContext { tabId: number; url: string; title: string; task: string; image: boolean;
-  webmcpAvailable: boolean; pageToolNames: string[]; recoverySummary?: string; recoveryKind?: 'resume' | 'follow_up' }
+  webmcpAvailable: boolean; pageToolNames: string[]; recoverySummary?: string; recoveryKind?: 'resume' | 'follow_up';
+  routine?: string /* the latest recording, when the task does not already hold it (spec §3.8) */ }
 export function buildInstructions(ctx: InstructionContext): string;
 ```
 

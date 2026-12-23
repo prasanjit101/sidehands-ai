@@ -158,6 +158,24 @@ Attaches to one tab are **queued per tab**. Each attach waits for the previous o
 If a required step fails, the driver removes its listeners, detaches (only if the attach succeeded), and rethrows
 Chrome's own error. The Network domain is not enabled here; the script runner enables it on demand.
 
+`attachPassiveTarget` shares the queue but runs none of the handling: it answers no dialog, intercepts no file chooser,
+fakes no focus and leaves the lifecycle state alone, because the user is working in the page (spec §3.8).
+
+### Recorder (`recorder.ts`, `recorder-page.ts`, spec §3.8)
+
+`startRecorder(tabId, { event, navigated, ended })` attaches passively and installs the page listener in the tab and
+each out-of-process frame (`Page.addScriptToEvaluateOnNewDocument` with `runImmediately`, in the isolated world
+`sidehands-recorder`, with `Runtime.addBinding` limited to that world).
+
+- The page script turns trusted input into small messages: it names the target, notes its row, item or card, and decides
+  what is secret before a value leaves the page. `parseRecorded` checks each message's shape and size.
+- The host acknowledges every message. A listener that hears nothing for 10 s removes itself: that covers a detach
+  nobody asked for. `stop()` removes the listeners (waiting at most 1 s for a page that does not answer) and detaches.
+- Starting gives up after 5 s on a page that does not answer (usually one showing a dialog).
+- A new address within 2 s of a page event is that event's result; later ones that the user started are `Go to` steps.
+- `RecordedSteps` (`lib/session/recorded-steps.ts`) merges, cleans, redacts and limits; its unit tests and
+  `tests/e2e/recorder.spec.ts`, which runs the shipped page script on real pages, cover both halves.
+
 ### `send()` routing
 
 - `send()` rejects once the target is detached.

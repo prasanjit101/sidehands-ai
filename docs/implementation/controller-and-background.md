@@ -89,7 +89,10 @@ driver's `popup` signal instead.
 - `resume` takes an optional `text` (trimmed, bounded by `TEXT_MAX`): the line the user typed with Resume. It is appended
   to the first turn's input as "The user added: …" and noted once as their message. The resume itself is unchanged — a
   fresh conversation with a fresh observation and the recovery summary (spec §11.2), never a replay.
-- Events: `state` (debounced 50 ms, pushed to every open sidebar), `activity` (batched every `activityFlushMs`),
+- `record_start`, `record_stop`, `record_visible`, `tidy_steps` (spec §3.8) name the port's own tab; `record_start` is
+  refused from a helper-tab view. `start` and `message` carry an optional `recorded: true`.
+- Events: `state` (debounced 50 ms, pushed to every open sidebar; `recording` says whether the tab is being recorded),
+  `activity` (batched every `activityFlushMs`), `recording` (the steps so far; `ended` when it ended by itself),
   `reply`. The key never appears in state (spec §13.1).
 
 ## How it works
@@ -98,8 +101,8 @@ driver's `popup` signal instead.
 
 `init()` checks engine support, reads the browser-lifetime id, and loads every session. Any session left active by
 a lost worker is interrupted (or stopped, from `stopping`), gets generation + 1, loses its grants and pending request,
-and never resumes on its own (spec §4, A19). Stale debugger attachments on this lifetime's tabs are detached. Every
-handler waits for `ready`.
+and never resumes on its own (spec §4, A19). Every tab target the extension still has attached is detached, a task's
+or a recording's: a recording is stored nowhere. Every handler waits for `ready`.
 
 ### Earlier sessions, retention, clearing (spec §4, §8.1, §9.5.5, §13, A19)
 
@@ -159,6 +162,30 @@ follow-up delivers it), and is counted in "not delivered" when the run ends by S
 same turn that carries it (J7c), and its `steering_applied` takes it out of `run.steered`, so no follow-up repeats it. If the turn just settled and
 the run went idle, the message becomes a follow-up. If there is no turn yet, it is queued (above). If `steer()` refuses
 the text after the turn's end already moved it to `queued`, only its row is written, and the follow-up delivers it once.
+
+### Recording and repeating (spec §3.8)
+
+**The recording** (`lib/session/recording.ts`) is one in-memory slot for the whole extension. `record_start` is refused
+while any task is active, and a task is refused while it is taken (`assertNoActiveTask`), since a task's attach would
+take over the recorder's debugger session. `startRecorder` (`lib/cdp/recorder.ts`) attaches passively and streams
+events into `RecordedSteps`; an event is taken only while some panel of the tab last reported itself visible. It ends by
+`record_stop`, the debugger detaching, the last panel of the tab disconnecting, or the tab closing or being replaced.
+The last steps of a tab stay in memory for a later `record_stop`.
+
+**Tidy-up.** `tidy_steps` sends one `engine.complete()` request (`TIDY_INSTRUCTIONS` and the steps, no tools), bounded
+by `tidyTimeoutMs`, and returns the reply only if `isFaithful` accepts it. It belongs to no session, so its tokens are
+in no usage total.
+
+**Repeating.** A `recorded` message sets the session's `routine` (at most `routineMax`), which `buildInstructions` gets
+for every new conversation unless the task already starts with it, and makes the first-entry check due
+(`SessionRecord.check`, stored so that a restart does not lose it; Resume sets it again when there is a `routine`).
+
+- `reportProgress` raises the `first_entry` card on the first report with something done and more than
+  `firstCheckMinLeft` left (or no total). The tool call waits on the card.
+- **Backstop:** `checkBudget` counts browser actions in `check`; after `firstCheckActions` it raises the same card, and
+  the dispatch gate holds the action.
+- **Tell the agent something** goes through `deliver()`, as typed steering does. Until the engine reports it delivered
+  (or a new turn carries it), actions, `open_tab` and `finish` are refused (`run.unread`).
 
 ### Stop, fail, interrupt
 

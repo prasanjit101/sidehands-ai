@@ -79,7 +79,7 @@ These signatures match `00-architecture.md` exactly.
 
 | Store | keyPath | Index | Holds |
 | --- | --- | --- | --- |
-| `sessions` | `sessionId` | none | `SessionRecord` (never a credential) |
+| `sessions` | `sessionId` | none | `SessionRecord` (never a credential), including `routine` and `check` (spec §3.8) |
 | `activity` | `id` | `bySessionAt` = `['sessionId', 'sortAt', 'seq']` | `ActivityEntry` + internal `sortAt`, `seq` |
 | `actions` | `actionId` | `bySession` = `sessionId` | `ActionRecord` |
 | `datasets` | `datasetId` | `bySession` = `sessionId` | `DatasetRecord` |

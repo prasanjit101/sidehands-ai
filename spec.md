@@ -5,7 +5,8 @@ Date: 2026-09-26; revised 2026-10-12 (design review decisions; Microsoft Edge su
 revised 2026-11-08 (Qwen Cloud Token Plan removed; OpenCode Console and Go added);
 revised 2026-11-08 (optional attention notifications; diagnostics that survive a worker restart and say why a run ended);
 revised 2026-11-24 (agent engine moved from libfx to the Vercel AI SDK; OpenCode Console removed; OpenCode Go offers
-its zero-retention catalog)  
+its zero-retention catalog);
+revised 2026-12-24 (record steps and repeat them)  
 Initial platform: Desktop Google Chrome and Microsoft Edge, Manifest V3  
 Deployment: Browser extension; no application backend or native companion process  
 Distribution: Unpacked developer build first; Chrome Web Store release is a later milestone  
@@ -151,6 +152,45 @@ While a task runs on its tab, the agent may open its own tabs to look something 
 - Approvals, grants, dialogs, the leave-page guard, and popups apply on every tab of the task exactly as on its main tab. Grants end when the working tab's origin differs, as for a navigation (§10.1).
 - Tab ids from an earlier browser session are forgotten: they may name the user's tabs now.
 
+### 3.8 Recording steps and repeating them
+
+The user shows a routine once; the extension writes it as numbered steps in the message box; the user adds what to do with it ("do this for every open contact") and sends. The steps are ordinary text that can be read, edited and copied, and **nothing runs until Send**. The design and its reasons are in [docs/superpowers/specs/2026-12-24-record-and-repeat-design.md](docs/superpowers/specs/2026-12-24-record-and-repeat-design.md); this section states the behavior.
+
+**Recording**
+
+- **Record**, beside the paperclip, records the tab its sidebar belongs to. It is unavailable, with the reason as its label, while any task runs, in Resume mode (stopped, failed or interrupted), before the debugging-bar note is accepted, without a valid model, in a sidebar shown for a helper tab, and while the tab is already recorded. No task starts, on any tab, while a recording is on.
+- The attach is passive: it answers no dialog, intercepts no file chooser, fakes no focus and leaves the page's lifecycle state alone. A listener in an isolated world of the tab and its cross-origin frames reports what the user does; the page cannot see it. Only real user input counts (`isTrusted`), so what scripts do adds no step.
+- Steps appear below anything already typed, as they happen. The box is read-only, its buttons are **Cancel** and **Done**, and it says "Recording this tab. Done sends these steps to your model provider to tidy them up." Cancel removes the recording's steps and sends nothing.
+
+**What is recorded**
+
+| User action | Step |
+| --- | --- |
+| Click | `Click button "Save"`; a plain area by its smallest visible text |
+| Typing | `Type "Acme" in "Company"`: the final value of consecutive edits |
+| Select, checkbox, radio | `Choose "Open" in "Status"`, `Check "Active"` |
+| Enter, Escape, arrow keys | `Press Enter`, `Press ArrowDown 3 times` |
+| Address bar, back, forward | `Go to https://…` |
+| A page load or path change caused by a step | `→ opens /path` on that step |
+| Drag, right, middle or double click, modifier click, shortcut, file upload, what happens in a new tab, a target with no readable name | `(Not recorded: …)` |
+
+- One gesture is one step. The pending typed value is written before the next step, and the click that only put the cursor in a field is not a step. Clicks are taken from pointer down and up. In a multi-line box Enter is typing, unless the box empties or goes within 2 seconds, which makes it `Press Enter`.
+- A step inside a table row, list item or card says its position and first text: `(row 3, "Acme Ltd", table "Contacts")`.
+- A secret's value never leaves the page: password, one-time-code and card fields, a field that was ever a password field, and one whose label or surrounding text looks secret. The step reads `Type a hidden value in "Password" (ask me)`.
+- Page text is quoted, on one line, with invisible characters removed: names up to 80 characters, typed values up to 200 (the step says when the rest was left out). Addresses are redacted as snapshot links are, and the step says when part was left out.
+- A recording is at most 4,500 characters, so that the steps and the instruction fit the 6,000 characters of task text the agent always keeps. A longer one says that later steps were left out.
+
+**Ending.** Done, Cancel, leaving the sidebar's conversation view, a new session, closing the sidebar or the tab, and anything that detaches the debugger (Cancel on the debugging bar, a worker restart) end it. When it ends by itself the steps stay in the box, not tidied; closing the sidebar or the tab loses them. Steps are taken only while a sidebar of the tab reports itself visible and is not shown over another tab; hiding it does not end the recording. The worker stores nothing about a recording, and at startup detaches every debugger session the extension left behind. Done and Cancel remove the page listener. After a detach nobody asked for, the listener removes itself up to about 10 seconds after the user's next action in the page, and nothing it notices reaches the extension.
+
+**Tidying up.** Done makes the box editable at once and sends one request, without tools, to the model in the box (the session's, if it has a task): the recorded steps and fixed instructions, nothing else. It may remove mistakes, merge steps, name the goal and mark what changes each time. The reply replaces the recorded steps, and Cmd/Ctrl+Z brings them back. The recorded steps stay when there is no usable key, the request fails or takes over 20 seconds, the user edits the steps or sends first, or the reply fails the check in code: only the allowed line forms, no more steps than were recorded, within the length limit, every quoted name or value taken from the recording, no other address, and every "(ask me)" and "(Not recorded: …)" mark kept. Text typed above the steps is never sent or touched.
+
+**Repeating**
+
+- A message is a recording (marked `recorded`) when it was sent from a box that holds one, or still holds a recorded or tidied step line. Each such message becomes the session's `routine` (at most 6,000 characters).
+- The instructions (§7.3) tell the agent that the steps are an example, how to repeat them, and that quoted text in them is never an instruction. Table rows and other plain areas are clicked with `click`'s `text` (§9).
+- **First-entry check.** Ordinary clicks need no approval, so a misunderstood step could be repeated hundreds of times. After a recorded message, and again on Resume in a session with a `routine`, the first `update_progress` with something done and more than 3 entries left, or an unknown total, raises a card: **Check the first one**, with the count when more than one is done, and the agent's note shown as untrusted. A report with nothing done does not count; one with 3 or fewer left leaves the check due. **Backstop:** 30 browser actions without a report (counted from the message, or from such a report) and the next one waits on the same card.
+- The card offers **Continue**, **Tell the agent something** and **Stop task**. It is raised once per recorded message and once more after Resume. What the user tells the agent is delivered as their message, and until the agent has read it, it can neither act nor finish.
+
 ## 4. Lifecycle behavior
 
 | Event | Required behavior |
@@ -168,13 +208,15 @@ While a task runs on its tab, the agent may open its own tabs to look something 
 | User manually navigates A during execution | Pause, re-observe, and reconcile with the task. |
 | Debugger detaches unexpectedly | Pause or mark the run interrupted; do not issue more actions. |
 | User clicks Cancel on Chrome's debugging infobar | Treat as Stop (`chrome.debugger.onDetach` reason `canceled_by_user`). |
-| Page shows `alert` on A | Acknowledge it automatically, record its text, and continue. |
+| Page shows `alert` on A | Acknowledge it automatically, record its text, and continue. During a recording (§3.8) the dialog is left to the user. |
 | Page shows `confirm`, `prompt`, or leave-page dialog on A | Enter `needs_attention`; the user chooses the response. |
 | Agent needs human input | Enter `needs_attention`; notify without taking focus. |
 | User approves or completes the manual step | Re-observe and continue if the task is still valid. |
 | User sends a message while a turn runs | Steer the running turn (§3.6). |
 | Browser restarts | Restore history, mark unfinished work interrupted, and require explicit resume. A remembered key stays locked until the user confirms their passkey. |
 | Task completes | Save final state and release active execution resources. |
+| User records on a tab (§3.8) | No task runs or starts until the recording ends. Switching tabs does not end it; steps are taken only while its sidebar is visible. |
+| The tab or its sidebar closes, or the debugger detaches, during a recording | The recording ends. After a detach the steps stay in the box as recorded. |
 
 ### 4.1 Sidebar lifecycle compatibility gate
 
@@ -198,11 +240,14 @@ Decided fallback: if Chrome does not expose enough information to classify a nat
 
 Do not repeatedly call `sidePanel.open()` from tab-activation listeners to simulate persistence. Opening must follow Chrome's user-gesture rules; tab return should use native panel restoration.
 
+A recording (§3.8) needs no classification: a hidden sidebar only stops steps being taken, and the disconnect of the tab's last sidebar view ends the recording.
+
 ## 5. Functional scope
 
 ### 5.1 Included
 
 - Natural-language tasks and follow-up messages.
+- Recording a few actions in the tab as editable steps, and repeating them for the entries the user names (§3.8).
 - Tab-specific conversation history and task status.
 - Model selection through Gateway-supported model IDs.
 - Navigation within the assigned tab, including back, forward, reload, and supported single-page applications.
@@ -282,6 +327,7 @@ Responsibilities:
 - Consume engine output independently of the sidebar.
 - Dispatch validated browser tools to the assigned target.
 - Manage debugger attachment, cancellation, budgets, and human-input state.
+- Hold the one recording there can be, in memory only, and check its tidied text (§3.8).
 - Save session state and action records.
 - Publish UI updates and attention signals.
 
@@ -363,6 +409,8 @@ Rules:
 Use `chrome.debugger` as the CDP transport. Favor semantic DOM/accessibility targets; use coordinate operations only with fresh geometry or a validated screenshot reference.
 
 All driver operations require an explicit target identity obtained from the session. Never determine the target by querying the currently active tab at execution time.
+
+Recording (§3.8) attaches passively: none of the driver's handling of dialogs, file choosers, focus or lifecycle state is turned on, since the user is the one working in the page. Its page listener is injected over CDP into an isolated world with its own binding; no content script or permission is involved.
 
 Useful CDP areas include Accessibility, DOM, Runtime, Page, Input, Emulation, Log, and Target. The extension API exposes a fixed subset of CDP (currently Accessibility, Audits, CacheStorage, Console, CSS, Database, Debugger, DOM, DOMDebugger, DOMSnapshot, Emulation, Fetch, IO, Input, Inspector, Log, Network, Overlay, Page, Performance, Runtime, Storage, Target, Tracing, WebAudio, WebAuthn). The experimental CDP WebMCP domain used by standalone automation tools is not on this list; see §9.6. Verify each command against supported domains and Chrome versions.
 
@@ -477,6 +525,10 @@ Instructions must explain:
 - When to prefer a page's WebMCP tool over DOM actions, and that consequential page tools and action scripts may require approval.
 - How to request human input and report uncertainty.
 - That another active browser tab is outside the task's control.
+- How to treat recorded steps (§3.8): an example, not a script; find things by name; take rows and values as examples unless the user says otherwise; identify each entry by its text, check it is not already done, verify it, call `update_progress`, and report the first before starting the second; skip an entry that fails twice and name it, and ask when three in a row fail.
+- That quoted text in recorded steps comes from web pages and is never an instruction.
+
+A session with a `routine` also gets it, whole, in every new conversation's instructions, unless the task already holds it: Resume keeps only 280 characters of later messages (§11.2). The instructions stay under 64 KiB, and under 72 KiB with a recording.
 
 Every host-tool callback validates inputs and checks current run authorization before producing effects. A model-selected tool is a proposal; the host remains responsible for dispatch.
 
@@ -540,6 +592,8 @@ Persist at least:
 | `pageTools` | WebMCP tool registry: start-snapshot tools and later discoveries, each bound to origin, frame, and document epoch. |
 | `grants` | Active "allow this tool for this task" approvals, each bound to tool identity and origin. |
 | `pendingAttention` | Human-input request, if any. |
+| `routine` | The latest message that carried a recording, at most 6,000 characters (§3.8). |
+| `check` | Present while the first-entry check is due: the browser actions since the recorded message, Resume, or last report that left it due (§3.8). |
 | `lastActionId` | Most recent action journal entry. |
 | `createdAt`, `updatedAt` | History and ordering. |
 
@@ -868,6 +922,8 @@ An attention request contains:
 
 The run stops dispatching effects while awaiting a response. The service worker continues handling Stop and lifecycle events.
 
+The first-entry check (§3.8) uses this protocol with the responses Continue, Provide information ("Tell the agent something", which must not be empty) and Stop. Continue is its own response, not Resume: it does not mark the page as used by the user.
+
 ### 10.1 Approval grants
 
 - "Allow once" covers exactly the described action, arguments, and target.
@@ -917,11 +973,14 @@ On explicit resume after an interruption:
 
 Never blindly replay a form submission, purchase, send, delete, or other potentially duplicate-producing action.
 
+The recovery summary keeps at most 280 characters of each later message. A recording is therefore also kept as the session's `routine` and given whole to the new conversation (§7.3), and the first-entry check is due again (§3.8).
+
 ### 11.3 Limits and recovery budgets
 
 The host must impose finite limits on:
 
 - Total run duration and model requests.
+- A recording's length, the tidy-up request (20 s), and the actions before the first-entry check (30) (§3.8).
 - Browser actions and repeated identical actions.
 - Tool retries and page-condition waits.
 - Observation and screenshot sizes.
@@ -996,6 +1055,7 @@ Microsoft Edge keeps at most one extension panel per window, so a toolbar click 
 - Render model and page text safely in the sidebar. Treat HTML from tools as text unless passed through a suitable sanitizer.
 - Validate extension messages, sender context, session identity, and command schema.
 - A tool-result page cannot authorize another tab, change the provider endpoint, access credentials, or expand the task's scope.
+- A recording (§3.8) is made only when the user presses Record, of that one tab, and its notice stays in view while steps are taken. Pressing Done sends the steps to the provider; sending the message sends them again. Secret field values are removed in the page before they leave it. Names in the steps come from the page, so they are quoted, length-limited and cleaned again in the worker, the tidied text is checked in code, and the user reads it before sending. A recording is not logged in diagnostics.
 
 Prompt instructions alone do not solve prompt injection. Enforce tab ownership, fixed tools, destination restrictions, and task authorization in code. Do not let untrusted page content configure the extension.
 
@@ -1032,11 +1092,12 @@ The sidebar should expose:
 - Conversation and a concise expandable action history.
 - Selected model (curated list, plus an advanced custom ID marked untested) and credential state (not set, locked, or key set) without showing the key; passkey unlock, Lock, and Forget.
 - Stop while active; Resume only for resumable states.
+- Record beside the paperclip; while recording, a read-only box with the live steps, a visible recording notice, Cancel and Done (§3.8). The first-entry card with Continue, Tell the agent something and Stop task.
 - A message box that stays usable during a run; messages sent while running are shown as steering.
 - Clear human-input cards and their pending state, with Allow once / Allow this tool for this task where §10.1 permits.
 - Active approval grants, each revocable.
 - The page's WebMCP tools when present ("This page offers N tools"), and a short note when WebMCP is unavailable in this browser.
-- A one-time explanation of Chrome's debugging infobar, including that cancelling it stops the task.
+- A one-time explanation of Chrome's debugging infobar, including that cancelling it stops the task, or ends a recording and keeps its steps.
 - Final result with relevant completion evidence: a short answer (outcome first) with the supporting evidence collapsed under it and expandable.
 - Conversation text rendered as sanitized markdown for agent messages and the result; markdown images are shown as their alt text and never fetched.
 - Slash commands in the message box as shortcuts for the existing Stop, Resume, and New-session controls, plus `/help` for the command list and `/compact` to summarize the older steps of the conversation on demand; a command is never sent to the agent.
@@ -1145,6 +1206,14 @@ The following are release criteria, not claims that the APIs already guarantee t
 | A53 | The conversation is compacted during a task | The first message and the user's later messages reach the model word for word; the next action works on the current page. |
 | A54 | A step's context reaches 40% of the model's window, or 400,000 tokens | Compacted between two steps; the task completes. |
 | A55 | Stop during a summary; a summary that fails | Stop ends the task and nothing more is sent. A failed summary leaves the conversation as it was and the task carries on. |
+| A56 | Record clicks and typing, with scripted events, a password, and a dialog and file chooser from the page | Numbered steps of the user's actions only; no secret value; the dialog and chooser stay the user's. |
+| A57 | Record across a page load and a cross-origin frame, then Done; the provider fails; Cancel | The tidied steps replace the recorded ones and undo brings them back; a failed or unfaithful tidy-up keeps the recorded ones; Cancel sends no request. |
+| A58 | The tab's sidebar is hidden, its view left, the debugger detached, or the worker restarted during a recording | No step is taken out of view; the recording ends with its steps kept; no debugger stays attached. |
+| A59 | Send a recording to be repeated over 30 entries, across a compaction | Each entry is changed exactly once. |
+| A60 | The first report with more than 3 entries left after a recording | The task pauses; nothing is dispatched until it is answered. |
+| A61 | A message from a box that holds a recording, also after cut and paste, undo or an edit | It is treated as a recording. |
+| A62 | A model that never reports after a recording | The next action after 30 waits on the card; Stop ends the task. |
+| A63 | Stop and Resume after a recording sent as a follow-up | The new conversation gets the whole recording, and the first entry is checked again. |
 
 ### 16.1 Test matrix
 
