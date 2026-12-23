@@ -1062,6 +1062,38 @@ describe('aiSdkEngine compaction inside a turn', () => {
     expect(userTexts(requests.at(-1)!).join()).toContain(ANSWER);
   });
 
+  // A code can travel in shapes no text match finds, so no input is saved once the user has answered.
+  it.each<[string, number]>([
+    ['', 0],
+    [', also after the answered result was compacted away', 7],
+  ])('a checkpoint keeps no tool input after an answer%s', async (_what, between) => {
+    const sent = { code: 482913, '482913': true, first: '482', last: '913' };
+    provider([callTool('a1', 'request_user_input', {}), ...looks(between), ...(between ? [done('SUMMARY')] : []), callTool('f1', 'fill', sent), done()]);
+    const { conversation } = await converse(
+      [tool('request_user_input', async () => ({ status: 'success', summary: 'The user answered.', data: { answer: '482913' } })), inspect(), tool('fill', async () => ok())],
+      // Compacts before the fill call is asked for.
+      { beforeStep: compactBefore(between ? 9 : -1).beforeStep },
+    );
+    await run(conversation);
+    const text = await saved(conversation);
+    expect(text.includes('"toolName":"request_user_input"')).toBe(!between);
+    expect(text).not.toMatch(/482|913/);
+    expect(text).toContain('"toolCallId":"f1","toolName":"fill"');
+    expect(text).toContain('[inputs are not saved after the user answered a question]');
+  });
+
+  it('a checkpoint of a conversation without an answer keeps its tool inputs', async () => {
+    provider([callTool('c1', 'request_user_input', {}), callTool('c2', 'fill', { ref: 'e1', code: 482913 }), done()]);
+    const { conversation } = await converse([
+      tool('request_user_input', async () => ({ status: 'rejected', summary: 'The user declined to answer.' })),
+      tool('fill', async () => ok()),
+    ]);
+    await run(conversation);
+    const text = await saved(conversation);
+    expect(text).toContain('"input":{"ref":"e1","code":482913}');
+    expect(text).not.toContain('not saved');
+  });
+
   it('hides a very short answer in its own result only', async () => {
     provider([callTool('c1', 'request_user_input', {}), done('Going on.')]);
     const { conversation } = await converse([tool('request_user_input', async () => ({ status: 'success', summary: 'The user answered.', data: { answer: 'on' } }))]);
