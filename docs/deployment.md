@@ -42,9 +42,11 @@ version for a fix. Never reuse a version: the stores refuse it.
    - Set the version in `package.json`.
    - In `CHANGELOG.md`, move the `Unreleased` entries under the new version with today's date, and add its link at the
      bottom. Say what has not been tested.
-   - Update the version in `README.md` (the badge and two mentions) and `store/listing.md`.
-   - Run `pnpm compile && pnpm test && pnpm build`, then commit.
-2. **Run CI on the branch.** It runs the unit tests, the build and the browser tests on Linux:
+   - Update the version in `README.md` (the badge and two mentions; the unit test count is there too) and
+     `store/listing.md`.
+   - Run `pnpm compile && pnpm test && pnpm build && pnpm test:e2e`, then commit.
+2. **Run CI on the branch.** It runs the unit tests, the build and the browser tests on Linux, where a test
+   that passes on a Mac can still fail:
 
    ```sh
    git push -u origin <branch>
@@ -59,7 +61,8 @@ version for a fix. Never reuse a version: the stores refuse it.
    git switch main && git merge --ff-only <branch> && git push origin main
    ```
 
-4. **Tag it.** The tag must match `package.json`, or the workflow stops.
+4. **Tag it,** once CI has passed on `main`: the release workflow does not run the browser tests. The tag must match
+   `package.json`, or the workflow stops.
 
    ```sh
    git tag -a v<version> -m "Sidehands AI <version>" && git push origin v<version>

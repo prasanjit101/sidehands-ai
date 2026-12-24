@@ -1,40 +1,27 @@
 # Publishing Sidehands AI
 
-Two things to publish, in this order: the **source repository**, then the **Chrome Web Store listing**. Edge Add-ons
-takes the same zip and is optional.
+The source and the releases are on GitHub already. What is left is the **Chrome Web Store listing**. Edge Add-ons takes
+the same zip and is optional.
 
 Everything below is a checklist you run from your own accounts. CI does the building
 ([.github/workflows/release.yml](../.github/workflows/release.yml)); the store upload needs your credentials.
 
 ---
 
-## 1. First-time repository setup
+## 1. Repository settings
 
-The repo is ready to push. What is left is what only the owner can do.
+The repository is public at <https://github.com/prasanjit101/sidehands-ai>. What only the owner can do, in **Settings** on
+GitHub:
 
-```sh
-# 1. Create github.com/prasanjit101/sidehands-ai (empty: no README, no license, no .gitignore).
-git remote add origin git@github.com:prasanjit101/sidehands-ai.git
-git branch -M main
-git push -u origin main
-
-# 2. Tag the release; CI builds, packages, and creates the GitHub release.
-git tag -a v0.1.0 -m "Sidehands AI 0.1.0 — first public preview"
-git push origin v0.1.0
-```
-
-Then, in **Settings** on GitHub:
-
-- **General → Description:** `An AI agent in a sidebar bound to one tab: drives it over the DevTools Protocol, uses your own model provider key, no backend.`
 - **General → Website:** the store listing URL once it exists.
 - **General → Topics:** `chrome-extension`, `browser-agent`, `ai`, `manifest-v3`, `chrome-devtools-protocol`, `webmcp`, `typescript`, `wxt`.
 - **General → Releases → Features:** enable Discussions if you want questions to land somewhere other than issues.
 - **Security → Private vulnerability reporting:** turn it on (SECURITY.md points at it).
-- **Branches:** protect `main`; require the `Typecheck, unit tests, build` and `End-to-end` checks before merging.
-  The CI badge in the README starts working after the first run.
+- **Branches:** protect `main`; before merging, require the checks `Typecheck, unit tests, build` and
+  `End-to-end (real extension, scripted provider)`.
 - **Secrets:** see §3 for the store credentials; nothing else is needed.
 
-**Housekeeping after the push:** the old working notes (`.env`, `.pi/`, scratch plans) are not in the repo and were
+**Housekeeping:** the old working notes (`.env`, `.pi/`, scratch plans) are not in the repo and were
 never committed. The `.env` file that used to sit in the working tree held a real `QWEN_TOKEN` and has been deleted;
 nobody needs to rotate anything unless that file was ever copied elsewhere.
 
@@ -111,8 +98,8 @@ never into the repository, and revoke it after the review.
 
 ### 3.5 Distribution
 
-For 0.1.0, publish **Unlisted** first: the listing is reachable only by direct link, so a broken install does not reach
-search results. Move it to Public once the manual checks in
+For the first submission, publish **Unlisted**: the listing is reachable only by direct link, so a broken install does
+not reach search results. Move it to Public once the manual checks in
 [acceptance-matrix.md](implementation/acceptance-matrix.md#manual-checks-before-release) are done.
 
 If you want the listing to be visible but flagged, mention the preview status in the description (it already does) and
