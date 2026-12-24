@@ -1902,7 +1902,7 @@ test('J30 a helper tab is opened, read and closed in the background; a tab of th
   const snaps: string[] = [];
   stub!.script(
     async () => {
-      await expect.poll(() => activeTabId(ext), { timeout: 20_000 }).not.toBe(a.tabId);
+      await expect.poll(() => b?.tabId, { timeout: 20_000 }).toBeDefined(); // userTab() is done, not only its tab in front
       return callTool('open_tab', { url: fixtureUrl('table.html') });
     },
     async (req) => {
@@ -3257,22 +3257,29 @@ test('J40 steps that come back into the box are still sent as a recording', asyn
   await expect(box(sb)).toHaveValue(/Add note" twice$/);
   expect(await sentMark(sb, watched)).toBe(true);
 
-  // Sent, then brought back by undo in the emptied box.
+  // Sent, then brought back into the emptied box by pasting. (Undo there reaches an older, edited text, not this one.)
   await box(sb).fill('');
   await recordOne();
+  await box(sb).focus();
+  await key('a');
+  await key('c');
   await watched.accept();
   stub!.script(done('ok'));
   await sb.getByRole('button', { name: 'Start', exact: true }).click();
   await expect(box(sb)).toHaveValue('');
   await expect(statusOf(sb)).toHaveText(/Idle/, { timeout: 30_000 });
   await box(sb).focus();
-  await key('z');
-  await expect(box(sb)).toHaveValue(/Add note/);
+  await key('v');
+  await expect(box(sb)).toHaveValue(/Add note"$/);
+  // A word only this message holds, on a line of its own: the routine of the first send already names the step.
+  await box(sb).evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(0, 0));
+  await sb.keyboard.type('zebra');
+  await sb.keyboard.press('Shift+Enter');
   stub!.script(done('ok'));
   await sb.getByRole('button', { name: 'Send', exact: true }).click();
   await expect(box(sb)).toHaveValue('');
   // The follow-up is a `message`: its mark shows in what the session keeps of it (section 5).
-  await expect.poll(async () => (await sessionOf(ext, a.tabId)).routine).toContain('Add note');
+  await expect.poll(async () => (await sessionOf(ext, a.tabId)).routine).toContain('zebra');
 });
 
 test('J41 a tidied text that arrives out of sight waits, and can be undone', async ({ ext }) => {
@@ -3346,7 +3353,12 @@ test('J43 a sidebar shown over another tab takes no steps and holds the tidy tex
   await uncover(other);
   await sleep(500);
   await addNote(a, sb, 2);
-  await expect(box(sb)).not.toHaveValue(/\n3\. /);
+  // Events arrive in order: once a later action is a step, anything taken while covered would be in the box too.
+  await a.page.locator('#company').click();
+  await a.page.keyboard.type('after');
+  await a.page.keyboard.press('Enter');
+  await expect(box(sb)).toHaveValue(/Press Enter/);
+  expect((await box(sb).inputValue()).match(/Click button "Add note"/g)).toHaveLength(2);
 
   const recorded = await box(sb).inputValue();
   const tidy = hold(TIDIED);

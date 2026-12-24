@@ -176,7 +176,7 @@ The user shows a routine once; the extension writes it as numbered steps in the 
 
 - One gesture is one step. The pending typed value is written before the next step, and the click that only put the cursor in a field is not a step. Clicks are taken from pointer down and up. In a multi-line box Enter is typing, unless the box empties or goes within 2 seconds, which makes it `Press Enter`.
 - A step inside a table row, list item or card says its position and first text: `(row 3, "Acme Ltd", table "Contacts")`.
-- A secret's value never leaves the page: password, one-time-code and card fields, a field that was ever a password field, and one whose label or surrounding text looks secret. The step reads `Type a hidden value in "Password" (ask me)`.
+- A value recognised as secret never leaves the page: password, one-time-code and card fields, a field that was ever a password field, one whose label or surrounding text looks secret, and a row of one-character boxes. A number that looks like a card number is hidden once it is complete (the digits before that have already reached the worker; the step is replaced). Recognition can miss, and the user reads the steps before sending. The step reads `Type a hidden value in "Password" (ask me)`.
 - Page text is quoted, on one line, with invisible characters removed: names up to 80 characters, typed values up to 200 (the step says when the rest was left out). Addresses are redacted as snapshot links are, and the step says when part was left out.
 - A recording is at most 4,500 characters, so that the steps and the instruction fit the 6,000 characters of task text the agent always keeps. A longer one says that later steps were left out.
 

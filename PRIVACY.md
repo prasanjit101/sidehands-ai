@@ -51,11 +51,13 @@ Recording happens only when you start it, on the one tab whose sidebar you start
   Escape and arrow keys, which keyboard shortcut you pressed, and the addresses you go to, in that tab and the frames
   inside it. Each step also holds text from
   the page: the name of what you used and, in a table, list or card, its position and first text. That text can include
-  information about other people, such as a contact's name.
+  information about other people, such as a contact's name. Text the page shows is part of a step, a key or code shown
+  beside or on what you click included.
 - **What is left out:** the value of a password, one-time code or card field, and of a field whose label looks secret.
-  The step says a hidden value was typed. A secret is recognised by its field and its label only, so one typed into a
-  field that does not look secret is recorded like any other text: read the steps before you send them. Parts of an
-  address that look secret are removed. Long names and values are cut short.
+  The step says a hidden value was typed. A secret is recognised by its field and its label; a row of one-character
+  boxes is taken for a code, and a number that looks like a card number is hidden once it is complete. Recognition can
+  miss: a secret it does not recognise is recorded like any other text, so read the steps before you send them. Parts of
+  an address that look secret are removed. Long names and values are cut short.
 - **When it runs:** steps are kept only while the sidebar is on screen. Hiding it does not end the recording: the
   debugger stays attached and the listener in the page keeps running until the recording is ended, and what happens
   meanwhile is dropped. It ends when you press **Done** or **Cancel**, when you leave the sidebar's conversation view or
@@ -73,8 +75,10 @@ Recording happens only when you start it, on the one tab whose sidebar you start
   your model provider with every new conversation of that session, for example when you resume a task or send a
   follow-up after one has finished.
 - **What diagnostics hold:** that a recording started and ended, the browser's number for the tab, why it ended and how
-  many steps it had; when a page cannot be recorded, the browser's own message with addresses removed; and for the
-  tidy-up request, the provider's address, the status code and the time it took. Never the steps.
+  many steps it had; that the debugger was attached to a tab and detached, with the reason; when a page cannot be
+  recorded, or part of it cannot be reached, the browser's own message with addresses removed; when stopping fails, the
+  kind of error; and for the tidy-up request, the provider's address, the status code and the time it took. Never the
+  steps.
 
 ## Where data goes
 

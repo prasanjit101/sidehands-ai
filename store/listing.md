@@ -48,7 +48,7 @@ HOW IT STAYS IN ITS LANE
 NO BACKEND, NO ACCOUNT, NO TELEMETRY
 
 - There is no server behind this extension and no sign-in. Nothing is collected by the developer.
-- A recording is made only when you press Record, of that one tab. Pressing Done, or sending the steps, sends them to your model provider. Password and secret-looking fields are recognised by their field and label and their values left out.
+- A recording is made only when you press Record, of that one tab. Pressing Done, or sending the steps, sends them to your model provider. Password, code and card fields and secret-looking fields are recognised where possible and their values left out; a card number is hidden once it is complete.
 - You bring your own API key for one of three model providers: Vercel AI Gateway, OpenRouter, or OpenCode Go. Requests go to that provider only; a request wrapper refuses any other host, cross-origin redirects and cookies, so a key can never reach a different provider. The Content Security Policy lists exactly three network origins.
 - Keys live in the browser only: session-only by default, or remembered on this device encrypted under a passkey you enrol (Touch ID / Windows Hello). You can forget a key at any time.
 - Sessions, logs, datasets and settings stay in the extension's own storage. Clear them from Settings. There is no analytics, no ad, no third-party script, no remote code in the extension's own context.

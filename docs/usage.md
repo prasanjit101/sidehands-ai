@@ -154,13 +154,16 @@ wrong), or **Stop task**. If the agent never reports progress, the same card app
 if you **Resume** the task.
 
 **What is recorded:** your clicks, typing, choices in lists, checkboxes and radio buttons, the Enter, Escape and arrow
-keys, the addresses you go to, and the name of the row, item or card you clicked in.
+keys, the addresses you go to, and the name of the row, item or card you clicked in. Text the page shows is part of a
+step, a key or code shown beside or on what you click included. If a step does not say which entry it was, add it by
+hand.
 
 **What it leaves out**
 
-- The value of a password, one-time code or card field, and of a field whose label looks secret. The step says a hidden
-  value was typed, and the agent asks you for it. A secret typed into an ordinary field is recorded as it is, so read the
-  steps.
+- The value of a password, one-time code or card field, and of a field whose label looks secret. A row of one-character
+  boxes is taken for a code, and a number that looks like a card number is hidden once it is complete. The step says a
+  hidden value was typed, and the agent asks you for it. Recognition can miss: a secret it does not recognise is recorded
+  as it is, so read the steps.
 - Drag, hover, scroll, right-click, double-click, shortcuts, file uploads and what you do in a new tab. Some of these
   leave a *(Not recorded: …)* line, so you can describe the step yourself.
 - Other tabs. A recording covers one tab.
