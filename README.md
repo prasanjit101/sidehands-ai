@@ -12,7 +12,7 @@ forms, scrolls, runs scraping and action scripts, and calls tools the page offer
 There is no backend and no account. Everything runs in the extension, and models are reached with **your own API key**
 through Vercel AI Gateway, OpenRouter, or OpenCode Go.
 
-> **0.1.0 is an early preview.** The code is tested (1,208 unit tests, a Playwright suite that drives the real extension),
+> **0.1.0 is an early preview.** The code is tested (1,200 unit tests, a Playwright suite that drives the real extension),
 > but some release checks still need a real branded Chrome, a real Edge, or a live provider key — they are listed in
 > [acceptance-matrix.md](docs/implementation/acceptance-matrix.md#manual-checks-before-release). Read
 > [Known limitations](#known-limitations) before you rely on it.
@@ -280,9 +280,8 @@ version:
   The key is sent only as the request's authorization.
 - **Not sent:** your other tabs, full datasets (they stay local), diagnostics, and the key inside any prompt or log.
 - **Stored locally,** in the extension's own IndexedDB rather than any website's storage: sessions, the activity log,
-  the action journal (fill values and secret-named arguments are not recorded), datasets, and the latest conversation
-  checkpoint per session. Preferences go in `chrome.storage.local`. Clear them with Clear history, Clear everything,
-  Delete, or the 30-day retention.
+  the action journal (fill values and secret-named arguments are not recorded), and datasets. Preferences go in
+  `chrome.storage.local`. Clear them with Clear history, Clear everything, Delete, or the 30-day retention.
 - Page text and page-tool descriptions are treated as untrusted. Tab ownership, the tool set, approvals, and network
   destinations are enforced in code, not by the prompt (spec §13).
 
@@ -309,9 +308,10 @@ version:
   `new URL`, `document.createElement`), and the agent is told this.
 - A long conversation is summarized as it goes. A detail the summary drops is gone for the model; your own messages and
   the last six steps are kept.
-- After you delete a dataset, the bounded preview the model already saw stays in that session's conversation and
-  checkpoint until you clear the session's history.
-- Resume starts a fresh conversation with a summary. There is no checkpoint-based resume yet (Phase 2).
+- After you delete a dataset, the bounded preview the model already saw stays in that session's conversation until you
+  clear the session's history.
+- Resume starts a fresh conversation with a summary. The conversation itself is not saved;
+  checkpoint-based resume is Phase 2.
 - Budgets per turn: 30 minutes (not counting time spent waiting for you), 150 model requests, 300 actions. A task that
   keeps reporting progress gets a fresh budget, and a summarized conversation, at 80% of a limit, at most 10 times per
   message. A provider that keeps returning 429 or 5xx fails the turn after about a minute; a `Retry-After` under 60 s

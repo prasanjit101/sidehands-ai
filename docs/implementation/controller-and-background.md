@@ -24,7 +24,6 @@ the host tools, one instance per run, bound to that run's fence.
 | §7.4 single turn consumer, batched activity | `consume()`, `activity()` / `flushActivity()` |
 | §7.7 user attachments | `attachmentsInput()` on `start`/`message`, `imagesAllowed()` before the turn, `promptInput()` in `startTurn()`; `files` names on the user entry |
 | §7.5 cancel | `endRun()`: generation++, abort, `turn.cancel()`, `STOP_GRACE_MS` |
-| §7.6 idle checkpoint (restore is Phase 2) | `checkpoint()` after a settled or completed turn |
 | §8.2 status only through `state.ts` | `move()` |
 | §8.3 run fence | `stale()`, `gate()`, generation advance first in `endRun()` |
 | §10, §12.1, A15, A16, A17 attention, notices | `raise()`, `show()`, `respond()`, `answer()`, `dialogGone()`, global badge (`badge()`), notice through `showAttentionNotice()` / `clearAttentionNotice()` (`lib/shared/attention-notice.ts`); `entrypoints/background.ts` registers the click listener and calls the startup sweep |
@@ -121,7 +120,7 @@ or a recording's: a recording is stored nowhere. Every handler waits for `ready`
   (`!stale()`, the same check `continueRun()` makes).
 - `delete_session` deletes one earlier session with all its rows (`store.clearSessionData`).
 - `clear_history {all: true}` deletes every session that is not running, in every lifetime, and resets prefs
-  (`infobarNoticeSeen`, `lastModelId`): spec §13 "clear conversation history, checkpoints, and settings". The key has
+  (`infobarNoticeSeen`, `lastModelId`): spec §13 "clear conversation history and settings". The key has
   its own Lock and Forget.
 - Retention: `init()` deletes unreachable sessions untouched for `LIMITS.historyRetentionMs` (30 days), datasets
   included (spec §11.3 storage growth).
@@ -136,8 +135,8 @@ or a recording's: a recording is stored nowhere. Every handler waits for `ready`
    everything.
 4. `startTurn()` resets the per-turn budget. Messages the user sent during setup or a reattach (`run.queued`) are
    appended to the turn input (A47). The clock starts just before the turn does (the engine asks `beforeStep` at once), and `consume()` drains the events.
-5. Turn end: `finished` → `complete()` (result, grants cleared, checkpoint, release). No finish → `settle()` to
-   `idle`, checkpoint, then the debugger detaches until the next turn. An error → `fail`. A cancel nobody asked for →
+5. Turn end: `finished` → `complete()` (result, grants cleared, release). No finish → `settle()` to
+   `idle`, then the debugger detaches until the next turn. An error → `fail`. A cancel nobody asked for →
    `interrupt`. Messages queued while the turn ended are sent as a follow-up.
 
 A follow-up on a live conversation is a new turn of the same run (same fence), after reattaching. Once the
@@ -374,8 +373,8 @@ the dataset `incomplete` until the turn that added to it ends cleanly (`closeDat
 a failure, or worker loss leave it set, and the sidebar shows "partial" (spec §9.5.5). `dataset_delete` runs on the
 run's dataset chain, after any batch being added, so the batch cannot write the deleted dataset back. Deleting a
 session (Clear history, Delete, Clear all) likewise waits for its run's dataset chain, so a just-settled turn's
-`closeDatasets()` cannot write a dataset back as an orphan. A checkpoint saved, or an activity row noted, after the
-session was deleted is dropped as well (`checkpoint()` clears again; `flushActivity()` skips unknown sessions). A CSV
+`closeDatasets()` cannot write a dataset back as an orphan. An activity row noted after the
+session was deleted is dropped as well (`flushActivity()` skips unknown sessions). A CSV
 export of
 a dataset with more than 500 columns is refused (JSON keeps every field) instead of silently dropping columns.
 
@@ -493,7 +492,7 @@ pnpm exec vitest run tests/unit/controller-boundary.test.ts tests/unit/controlle
   turn of a Resume with an unsafe unfinished action; earlier-lifetime sessions listed, opened here, resumed explicitly,
   deleted, cleared with Clear all, and pruned after the retention period; a CSV wider than CSV allows refused; a
   dataset deleted while a batch is being added staying deleted; history cleared while a settled turn still marks its
-  dataset complete leaving no dataset behind, and no checkpoint or `result` activity row either; the page limit; `incomplete` after Stop but not after
+  dataset complete leaving no dataset behind, and no `result` activity row either; the page limit; `incomplete` after Stop but not after
   a clean turn end; a panel close with no view connected stopping the run; a replaced tab keeping panel options; a
   failed attach in user terms; a Stop from a lagging view refused;
   grants ending with the turn; page tools rediscovered after navigation; a session displaced by Open and reopened

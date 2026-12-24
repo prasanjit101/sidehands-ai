@@ -1,31 +1,34 @@
 // Local persistence (spec §6.5): IndexedDB for sessions, activity, the action journal (§11.1),
-// datasets (§9.5.5) and checkpoints; chrome.storage.local for prefs; chrome.storage.session for
+// datasets (§9.5.5); chrome.storage.local for prefs; chrome.storage.session for
 // the browser-lifetime id (§8.1). The service worker can be torn down at any moment, so nothing
 // here relies on in-memory state surviving: the DB is opened lazily and reopened after it closes.
 // Credentials never pass through this module (§13.1 lives in lib/credentials/vault.ts).
 
 import type { ActionRecord, ActivityEntry, DatasetRecord, DatasetSummary, SessionRecord } from '../shared/types';
 
-type StoreName = 'sessions' | 'activity' | 'actions' | 'datasets' | 'checkpoints';
-const STORE_NAMES: StoreName[] = ['sessions', 'activity', 'actions', 'datasets', 'checkpoints'];
+type StoreName = 'sessions' | 'activity' | 'actions' | 'datasets';
+const STORE_NAMES: StoreName[] = ['sessions', 'activity', 'actions', 'datasets'];
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
 function openDb(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise;
   const p = new Promise<IDBDatabase>((resolve, reject) => {
-    const req = indexedDB.open('sidehands', 1);
+    const req = indexedDB.open('sidehands', 2);
     const forget = () => {
       if (dbPromise === p) dbPromise = null;
     };
-    req.onupgradeneeded = () => {
+    req.onupgradeneeded = (e) => {
       const db = req.result;
-      db.createObjectStore('sessions', { keyPath: 'sessionId' });
-      // Ordered by first-write time; `seq` breaks same-millisecond ties (see appendActivity).
-      db.createObjectStore('activity', { keyPath: 'id' }).createIndex('bySessionAt', ['sessionId', 'sortAt', 'seq']);
-      db.createObjectStore('actions', { keyPath: 'actionId' }).createIndex('bySession', 'sessionId');
-      db.createObjectStore('datasets', { keyPath: 'datasetId' }).createIndex('bySession', 'sessionId');
-      db.createObjectStore('checkpoints', { keyPath: 'id' }).createIndex('bySession', 'sessionId');
+      if (e.oldVersion === 0) {
+        db.createObjectStore('sessions', { keyPath: 'sessionId' });
+        // Ordered by first-write time; `seq` breaks same-millisecond ties (see appendActivity).
+        db.createObjectStore('activity', { keyPath: 'id' }).createIndex('bySessionAt', ['sessionId', 'sortAt', 'seq']);
+        db.createObjectStore('actions', { keyPath: 'actionId' }).createIndex('bySession', 'sessionId');
+        db.createObjectStore('datasets', { keyPath: 'datasetId' }).createIndex('bySession', 'sessionId');
+      }
+      // Version 1 kept a copy of each conversation, which holds what the user and pages said; v1 saves none (spec §7.6).
+      if (db.objectStoreNames.contains('checkpoints')) db.deleteObjectStore('checkpoints');
     };
     req.onsuccess = () => {
       const db = req.result;
@@ -192,19 +195,7 @@ export const store = {
     return del('datasets', id);
   },
 
-  /**
-   * Keeps only the session's latest checkpoint: just the last idle one is ever restored (spec §8.1,
-   * §7.6), and one is saved per settled turn, so keeping all of them is unbounded growth (§11.3).
-   */
-  putCheckpoint: (c: { id: string; sessionId: string; engineId: string; engineVersion: string; bytes: Uint8Array; createdAt: number }) =>
-    run<void>('checkpoints', 'readwrite', (tx) => {
-      const s = tx.objectStore('checkpoints');
-      const older = s.index('bySession').getAllKeys(c.sessionId);
-      older.onsuccess = () => older.result.forEach((k) => k !== c.id && s.delete(k));
-      s.put(c);
-    }),
-
-  /** Clear history (spec §9.5.5, §13): session, activity, journal, datasets, checkpoints — atomically. */
+  /** Clear history (spec §9.5.5, §13): session, activity, journal, datasets — atomically. */
   clearSessionData(sessionId: string): Promise<void> {
     datasetChanged();
     return run<void>(STORE_NAMES, 'readwrite', (tx) => {
@@ -213,7 +204,6 @@ export const store = {
         ['activity', 'bySessionAt', activityRange(sessionId)],
         ['actions', 'bySession', IDBKeyRange.only(sessionId)],
         ['datasets', 'bySession', IDBKeyRange.only(sessionId)],
-        ['checkpoints', 'bySession', IDBKeyRange.only(sessionId)],
       ];
       for (const [name, index, range] of related) {
         const s = tx.objectStore(name);

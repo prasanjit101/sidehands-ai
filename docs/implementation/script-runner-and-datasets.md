@@ -311,7 +311,7 @@ pause). Observation errs toward reporting: any frame and any request count, incl
 - **Delete:** `dataset_delete` runs on the run's dataset chain, after any batch being added, so that batch cannot
   write the deleted dataset back (A35, regression).
 - **What delete does not remove:** the bounded preview the model already saw (`LIMITS.modelPreviewMaxBytes`) stays in
-  the live conversation and in its idle checkpoint until the session's history is cleared (Clear history, Delete in
+  the live conversation until the session's history is cleared (Clear history, Delete in
   Earlier sessions, Clear all, or retention). The dataset record itself is gone.
 
 ## 5. Edge cases handled

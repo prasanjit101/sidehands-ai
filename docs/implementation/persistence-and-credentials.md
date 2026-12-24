@@ -9,8 +9,8 @@
 
 ## 1. Purpose
 
-- `store.ts` handles local persistence. Sessions, activity history, the action journal, datasets
-  and checkpoints go in IndexedDB. Prefs go in `chrome.storage.local`. The browser-lifetime id goes
+- `store.ts` handles local persistence. Sessions, activity history, the action journal and datasets
+  go in IndexedDB. Prefs go in `chrome.storage.local`. The browser-lifetime id goes
   in `chrome.storage.session`.
 - `vault.ts` holds the Gateway key. By default it keeps a session-only copy. With the opt-in
   "remember on this device", it also stores the key encrypted under a passkey's WebAuthn PRF output.
@@ -22,9 +22,9 @@ only a cache, and storage is the source of truth. Neither module uses CDP.
 
 | Spec | Where |
 | --- | --- |
-| §6.5 Local storage | IndexedDB for history, journal, datasets and checkpoints; `storage.local` for prefs; `storage.session` for the unlocked key; `TRUSTED_CONTEXTS` before writing secrets |
+| §6.5 Local storage | IndexedDB for history, journal and datasets; `storage.local` for prefs; `storage.session` for the unlocked key; `TRUSTED_CONTEXTS` before writing secrets |
 | §7.4 Streaming (batched activity) | `appendActivity` upserts a whole flush batch in one transaction |
-| §7.6, §11.3 Checkpoints, limits | `putCheckpoint` keeps only the latest checkpoint per session |
+| §7.6 No saved conversation | no store holds the conversation |
 | §8.1 Session record, browser restart | `putSession`/`getSession`/`allSessions`; `getBrowserSessionId` |
 | §9.5.5, §13, A35 Clear history | `clearSessionData` (atomic across all stores), `deleteDataset`; the controller uses them for Clear history, Delete in Earlier sessions, Clear all, and retention |
 | §11.1 Action records | `putAction`, `actions` |
@@ -48,7 +48,6 @@ export const store: {
   getDataset(id: string): Promise<DatasetRecord | undefined>;
   datasetsFor(sessionId: string): Promise<DatasetSummary[]>;      // oldest createdAt first
   deleteDataset(id: string): Promise<void>;
-  putCheckpoint(c: { id: string; sessionId: string; engineId: string; engineVersion: string; bytes: Uint8Array; createdAt: number }): Promise<void>;
   clearSessionData(sessionId: string): Promise<void>;
 };
 export interface Prefs { infobarNoticeSeen: boolean; lastModelId: string | null }
@@ -75,7 +74,7 @@ These signatures match `00-architecture.md` exactly.
 
 ## 4. How it works
 
-### 4.1 IndexedDB schema: database `sidehands`, version 1
+### 4.1 IndexedDB schema: database `sidehands`, version 2
 
 | Store | keyPath | Index | Holds |
 | --- | --- | --- | --- |
@@ -83,10 +82,12 @@ These signatures match `00-architecture.md` exactly.
 | `activity` | `id` | `bySessionAt` = `['sessionId', 'sortAt', 'seq']` | `ActivityEntry` + internal `sortAt`, `seq` |
 | `actions` | `actionId` | `bySession` = `sessionId` | `ActionRecord` |
 | `datasets` | `datasetId` | `bySession` = `sessionId` | `DatasetRecord` |
-| `checkpoints` | `id` | `bySession` = `sessionId` | `{ id, sessionId, engineId, engineVersion, bytes, createdAt }` |
 
-The database lives in the extension's own origin, not in any website's storage (§6.5). The schema
-has not shipped. Any change from here on must bump the version and migrate in `onupgradeneeded`.
+The database lives in the extension's own origin, not in any website's storage (§6.5). Any schema
+change must bump the version and migrate in `onupgradeneeded`, which creates the four stores for a
+new database only (`oldVersion` 0) and deletes the `checkpoints` store of a version 1 database
+(spec §7.6). Only the service worker opens the database, and a connection closes on `versionchange`,
+so the upgrade is not blocked.
 
 ### 4.2 Connection and transactions
 
@@ -120,8 +121,7 @@ has not shipped. Any change from here on must bump the version and migrate in `o
 | `deleteSession` | Deletes the session record only. History stays until `clearSessionData`. |
 | `datasetsFor` | `rowCount = rows.length`, `batches = sources.length`, plus `label`, `fields`, `truncated`, `updatedAt` |
 | `deleteDataset` | Deletes the dataset. Activity entries that reference it through `datasetId` remain, so the UI must handle a missing dataset. |
-| `putCheckpoint` | Writes the checkpoint and, in the same transaction, deletes that session's other checkpoints. Only the last idle one is ever restored (§7.6, §8.1), and keeping all of them grows without bound (§11.3). Re-saving the same `id` keeps it. |
-| `clearSessionData` | One readwrite transaction over all five stores: the session record plus every activity, action, dataset and checkpoint row of that session. It is all or nothing. |
+| `clearSessionData` | One readwrite transaction over all four stores: the session record plus every activity, action and dataset row of that session. It is all or nothing. |
 
 ### 4.5 Prefs and browser-session id
 
@@ -276,7 +276,7 @@ is `vi.resetModules()` followed by a re-import. A "browser restart" also clears 
   a batch with a non-finite `at` is rejected whole.
 - `clearSessionData`: the test scans the raw DB, finds no row of the cleared session in any store,
   and finds the other session intact.
-- Only the latest checkpoint per session is kept. `datasetsFor` summaries and `deleteDataset`.
+- An upgrade from version 1 drops `checkpoints` and keeps the other stores. `datasetsFor` summaries and `deleteDataset`.
   `actions` order and update in place.
 - Data survives a worker restart, and the store reopens after `deleteDatabase`.
 - Prefs: defaults, concurrent patches, corrupt value.

@@ -63,7 +63,7 @@ Final, reviewed APIs (with behavior details and integration obligations) are in 
 
 ### lib/engine/ai-sdk.ts
 ```ts
-export const aiSdkEngine: AgentEngine;   // id 'ai-sdk', version '7.0.180', capabilities {checkpoint:true, steer:true, imageToolResults:true}
+export const aiSdkEngine: AgentEngine;   // id 'ai-sdk', version '7.0.180', capabilities {steer:true, imageToolResults:true}
 export function redactError(error: unknown, secret: string): Error;
 ```
 - One `streamText` call per step over a JSON history the conversation keeps; `toolCallConcurrency: 1`, so browser-control calls run one at a time.
@@ -196,8 +196,7 @@ export const store: {
   putAction(a: ActionRecord): Promise<void>; actions(sessionId: string): Promise<ActionRecord[]>;
   putDataset(d: DatasetRecord): Promise<void>; getDataset(id: string): Promise<DatasetRecord | undefined>;
   datasetsFor(sessionId: string): Promise<DatasetSummary[]>; deleteDataset(id: string): Promise<void>;
-  putCheckpoint(c: { id: string; sessionId: string; engineId: string; engineVersion: string; bytes: Uint8Array; createdAt: number }): Promise<void>;
-  clearSessionData(sessionId: string): Promise<void>;   // activity, actions, datasets, checkpoints, session
+  clearSessionData(sessionId: string): Promise<void>;   // activity, actions, datasets, session
 };
 export interface Prefs { infobarNoticeSeen: boolean; lastModelId: string | null }
 export const prefs: { get(): Promise<Prefs>; set(patch: Partial<Prefs>): Promise<void> };

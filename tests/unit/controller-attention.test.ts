@@ -48,8 +48,6 @@ const h = vi.hoisted(() => ({
   steerRefusal: null as null | Promise<void>,
   /** Route, key, provider label and image input of every conversation created. */
   configs: [] as Pick<import('../../lib/engine/types').CreateConversationConfig, 'route' | 'apiKey' | 'providerLabel' | 'imageInput'>[],
-  /** When set, the engine saves checkpoints and this produces their bytes. */
-  checkpoint: null as null | (() => Promise<Uint8Array>),
   /** The latest conversation's compaction hook, and the steers marked as the extension's own notes. */
   beforeStep: (_info: { contextTokens: number }): string | undefined => undefined,
   hostSteers: [] as string[],
@@ -113,9 +111,6 @@ vi.mock('../../lib/engine/ai-sdk', () => ({
     id: 'ai-sdk',
     version: 'test',
     capabilities: {
-      get checkpoint() {
-        return h.checkpoint !== null;
-      },
       steer: true,
       imageToolResults: false,
     },
@@ -129,7 +124,6 @@ vi.mock('../../lib/engine/ai-sdk', () => ({
         o.fetch(url, { method: 'POST', headers: { authorization: `Bearer ${o.apiKey}` }, body: '{}' });
       return {
         close: async () => void h.closed++,
-        checkpoint: () => h.checkpoint!(),
         compact: () => h.compact?.() ?? Promise.resolve({ summarized: true, replaced: 2 }),
         startTurn: (input: string) => {
           h.inputs.push(input);
@@ -211,27 +205,12 @@ beforeEach(() => {
   h.closed = 0;
   h.steerRefusal = null;
   h.configs = [];
-  h.checkpoint = null;
   h.url = URL0;
   // Startup reconciliation lists debugger targets; nothing stale here.
   vi.spyOn(fakeBrowser.debugger, 'getTargets').mockImplementation((async () => []) as never);
   // The Gateway behind h.request(): an empty answer, no network.
   vi.spyOn(globalThis, 'fetch').mockImplementation((async () => new Response('{}')) as never);
 });
-
-/** The session's stored checkpoints, read straight from IndexedDB (the store has no reader for them). */
-function checkpointsOf(sessionId: string): Promise<unknown[]> {
-  return new Promise((resolve, reject) => {
-    const open = indexedDB.open('sidehands', 1);
-    open.onerror = () => reject(open.error);
-    open.onsuccess = () => {
-      const db = open.result;
-      const req = db.transaction('checkpoints').objectStore('checkpoints').index('bySession').getAll(sessionId);
-      req.onsuccess = () => (db.close(), resolve(req.result));
-      req.onerror = () => (db.close(), reject(req.error));
-    };
-  });
-}
 
 /** A sidebar for a fresh tab, talking to a fresh controller over a fake port (messages cloned like a real port). */
 async function sidebar(opts: { active?: boolean; url?: string } = {}) {
@@ -425,14 +404,14 @@ describe('a queued message that meets a recording', () => {
     // A steer that lands as the turn ends is queued, and sent once the turn has settled.
     h.steerRefusal = Promise.resolve();
     expect(await p.send({ type: 'message', sessionId, text: 'Use my work email' })).toMatchObject({ ok: true });
-    let saved!: () => void;
-    const held = new Promise<void>((r) => (saved = r));
-    h.checkpoint = () => held.then(() => new Uint8Array());
+    let detached!: () => void;
+    const held = new Promise<void>((r) => (detached = r));
+    h.target!.detach = () => held;
     h.end({ stopReason: 'end_turn' });
     await vi.waitFor(() => expect(p.state()?.session?.status).toBe('idle'));
     const recording = p.send({ type: 'record_start', tabId: p.state()!.tabId });
     await new Promise((r) => setTimeout(r, 20));
-    saved();
+    detached();
     expect(await recording).toMatchObject({ ok: true });
     await vi.waitFor(() => expect(p.activity().some((e) => e.kind === 'error' && /being recorded/.test(e.text))).toBe(true));
     expect(h.inputs).toHaveLength(1);
@@ -593,7 +572,6 @@ describe('earlier sessions (spec §4, §8.1, §13, A19)', () => {
       generation: 3,
       desiredPanelOpen: true,
       documentEpoch: 0,
-      lastCheckpointId: null,
       webmcp: { available: false },
       pageTools: [],
       grants: [],
@@ -816,26 +794,19 @@ describe('datasets (spec §9.5.5, A34, A35)', () => {
     expect(await store.getDataset(id)).toBeUndefined();
   });
 
-  test('clearing history while a settled turn is still saving its checkpoint leaves no checkpoint behind (regression)', async () => {
-    let release!: () => void;
-    const held = new Promise<void>((r) => (release = r));
-    let reached!: () => void;
-    const inside = new Promise<void>((r) => (reached = r));
-    h.checkpoint = async () => {
-      reached();
-      await held;
-      return new Uint8Array([1, 2, 3]);
-    };
+  test('a finished turn stores the session, its activity, actions and datasets, and no copy of the conversation', async () => {
     const p = await sidebar();
-    const sessionId = await p.start('Look around');
+    await p.start('Look around');
     await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
     h.end({ stopReason: 'end_turn' });
-    await inside;
-    const clear = p.send({ type: 'clear_history', tabId: p.tabId });
-    await new Promise((r) => setTimeout(r, 20));
-    release();
-    expect(await clear).toMatchObject({ ok: true });
-    await vi.waitFor(async () => expect(await checkpointsOf(sessionId)).toEqual([]));
+    await vi.waitFor(() => expect(h.target?.attached).toBe(false));
+
+    const names = await new Promise<string[]>((resolve, reject) => {
+      const open = indexedDB.open('sidehands');
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => (resolve([...open.result.objectStoreNames].sort()), open.result.close());
+    });
+    expect(names).toEqual(['actions', 'activity', 'datasets', 'sessions']);
   });
 
   test('clearing history while a finished task still marks its dataset complete keeps no activity (regression)', async () => {

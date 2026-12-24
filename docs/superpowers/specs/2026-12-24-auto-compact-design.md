@@ -114,6 +114,8 @@ One new host tool, `update_progress`:
 The saved copy of a conversation (`checkpoint()`) includes what the user typed in answer to `request_user_input`, which can
 be a password or a code. Nothing reads that copy yet. Replace those answers with a placeholder when saving it.
 
+The saved copy was dropped altogether on 2026-12-24 (spec §7.6).
+
 ### 5. Code changes
 
 | Where | Change |

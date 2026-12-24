@@ -14,7 +14,7 @@ The session controller uses only the exports below. Nothing outside `lib/engine/
 
 | File | Role |
 | --- | --- |
-| `lib/engine/ai-sdk.ts` | `aiSdkEngine: AgentEngine`: the loop, tool outcomes, steering, images, compaction, errors, checkpoint |
+| `lib/engine/ai-sdk.ts` | `aiSdkEngine: AgentEngine`: the loop, tool outcomes, steering, images, compaction, errors |
 | `lib/engine/providers.ts` | `languageModel()`: the AI SDK model for a route (provider and, for OpenCode Go, API family). See [providers.md](providers.md). |
 | `lib/engine/gateway-fetch.ts` | `createGatewayFetch()`, the destination-restricted `fetch` every provider package uses |
 | `lib/engine/types.ts` | The contract |
@@ -23,13 +23,13 @@ The session controller uses only the exports below. Nothing outside `lib/engine/
 
 ## Spec sections implemented
 
-- **§6.3 Engine adapter.** Conversation creation, turn events, terminal outcome, cancel, steer, checkpoint, close.
+- **§6.3 Engine adapter.** Conversation creation, turn events, terminal outcome, cancel, steer, close.
 - **§7.1 Runtime.** Pinned packages, plain bundled JavaScript, zod set `jitless`.
 - **§7.2 Model access.** A model per route, the restricted transport, retries, error mapping, compaction.
 - **§7.3 Instructions.** The system instruction and the host tools passed at creation; one tool call at a time.
 - **§7.4 Streaming.** The host-owned loop, a single consumer, normalized events, reasoning dropped, steering.
 - **§7.5 Cancellation.** `cancel()`, the `AbortSignal`, or leaving the event loop early.
-- **§7.6 Checkpoint.** JSON history without images, idle only.
+- **§7.6 No saved conversation.** The history stays in memory.
 - **§7.7 Images and attachments.** Prompt image blocks, text tool results, screenshots in a following user message.
 - **§9.2 Outcome statuses.** These map to tool-error flags.
 - **§11.3 Host-owned limits.** The retry window, and the transport's header and idle timeouts.
@@ -40,7 +40,7 @@ The session controller uses only the exports below. Nothing outside `lib/engine/
 
 ```ts
 // lib/engine/ai-sdk.ts
-export const aiSdkEngine: AgentEngine; // id 'ai-sdk', version '7.0.180', capabilities {checkpoint, steer, imageToolResults}: all true
+export const aiSdkEngine: AgentEngine; // id 'ai-sdk', version '7.0.180', capabilities {steer, imageToolResults}: all true
 export function redactError(error: unknown, secret: string): Error;
 export function providerStatus(status: number, error: { code?: unknown; type?: unknown; message?: unknown } | undefined): number;
 // aiSdkEngine.complete({ route, apiKey, instructions, input, signal, fetch, providerLabel? }): Promise<string>
@@ -103,7 +103,6 @@ const turn = conversation.startTurn(promptInput(task, files), runAbort.signal); 
 for await (const event of turn.events) { /* batch into activity (spec §7.4) */ }
 try { const { stopReason, usage } = await turn.result; }
 catch (e) { /* e.name === 'GatewayHttpError' → e.status; otherwise transport/engine failure */ }
-const bytes = await conversation.checkpoint?.();      // idle only
 await conversation.close();
 ```
 
@@ -242,7 +241,7 @@ Screenshots and page observations make up most of the context (spec §7.2).
   only once the response is complete, so this is a connection that broke while a tool ran.
 - Cancelling during a backoff resolves the turn `{stopReason:'cancelled'}`, not as a provider failure.
 
-### Results, cancellation, checkpoints
+### Results, cancellation
 
 - **Result.** `{stopReason, usage}`. Usage is summed across steps: input, output, cache-read, cache-write and reasoning
   tokens.
@@ -253,11 +252,6 @@ Screenshots and page observations make up most of the context (spec §7.2).
 - **`events` single consumer.** A second `[Symbol.asyncIterator]()` throws. Finishing the loop normally leaves the turn
   alone; leaving it early (`break` or a throw) cancels it. A failed turn ends the stream quietly, and its error is
   reported once, through `result`. The event queue is unbounded, so the loop never waits for a slow reader.
-- **`checkpoint()`.** Idle only. The history as UTF-8 JSON, with image data replaced by `[image omitted]`. What the user
-  typed for `request_user_input` can be a password or a code (spec §7.6): the answer is replaced in its result, and its
-  text (as typed or JSON-escaped, 3 characters or more) wherever else it appears. After any answer, every tool call's
-  input is saved as a placeholder, because an answer travels in inputs in shapes no text match finds. `ponytail:` an
-  answer the model rewrites in its own words can still be there. Nothing restores this copy yet (Phase 2).
 - **`compact()`.** Idle only. The same compaction as inside a turn, without a note (see Compaction). Resolves
   with the summary's `usage` (a rejection carries it too), or `{summarized: false}` when there is nothing older than the last 6 steps; rejects on a provider failure or an unusable
   summary, leaving the history untouched.
@@ -394,8 +388,6 @@ transport for its session's provider ([providers.md](providers.md)).
 - **Retry window.** It follows the SDK's backoff schedule (about 62 s), and a long `Retry-After` stretches it. During
   backoff the turn shows no activity; only `gateway.request` diagnostics with the status appear. Upgrade: a normalized
   "retrying" event the UI can show.
-- **Checkpoints are written, never restored.** The history holds provider-shaped parts (reasoning, provider options), so
-  restoring it into another model may need cleanup. Phase 2.
 - **`tested: true` on curated models** means each is committed to the acceptance suite (spec §16). The browser-tool
   acceptance runs have not happened yet.
 - **Error messages are in English.** The UI can map `status` to its own text.
@@ -429,7 +421,7 @@ pnpm exec vitest run tests/unit/{ai-sdk-engine,gateway-fetch,models,instructions
   - a quota sent as 429 becoming 402; overflow compacting and succeeding; a second overflow rejecting with 413
   - giving up on persistent 5xx after about a minute, and cancelling during a 429 backoff
   - content-filter and `length` finishes
-  - checkpoint idle only and without image data; `close()` cancelling and idempotent
+  - `close()` cancelling and idempotent
   - through other providers: OpenRouter (title header, output cap, never the Gateway), Go chat completions (Bearer key,
     stable `x-opencode-session`, reasoning passed back), Go messages (tool round trip with the screenshot after the
     tool result), Go errors named and 403 kept, and a Go transport refusing every other origin

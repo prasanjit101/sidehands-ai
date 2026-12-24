@@ -436,7 +436,7 @@ interface Run {
    * (steering_applied), or until it reaches the agent as the input of a new turn.
    */
   unread: string | null;
-  /** Checkpoint + detach after a settled turn; the next turn waits for it. */
+  /** Closing datasets + detach after a settled turn; the next turn waits for it. */
   idle: Promise<void>;
   /** `/compact` in flight: a new turn waits for it, and a second compact is refused. */
   compaction?: Promise<void>;
@@ -1162,7 +1162,7 @@ export class SessionController {
     if (!run || !c?.compact) throw new Error('There is no conversation to compact. Start a task or Resume first.');
     if (isActive(s.status)) throw new Error('The task is running; compaction happens between steps.');
     if (run.compaction) throw new Error('The conversation is already being compacted.');
-    // After an idle checkpoint/detach: the summary call must not overlap the previous turn's cleanup.
+    // After an idle detach: the summary call must not overlap the previous turn's cleanup.
     await run.idle;
     if (this.stale(s, run) || run.conversation !== c) throw new Error('The conversation changed; try again.');
     if (isActive(s.status)) throw new Error('The task is running; compaction happens between steps.');
@@ -1221,7 +1221,7 @@ export class SessionController {
     this.markAll();
   }
 
-  /** Deletes a session that is not running, with its activity, journal, datasets, and checkpoint (spec §9.5.5, §13). */
+  /** Deletes a session that is not running, with its activity, journal, and datasets (spec §9.5.5, §13). */
   private async forget(s: SessionRecord): Promise<void> {
     const run = this.runs.get(s.sessionId);
     this.dropRun(s);
@@ -1839,7 +1839,6 @@ export class SessionController {
     this.endGrants(s, 'task_end'); // grants end with the task (spec §10.1)
     this.note(s, run.runId, { kind: 'result', text: s.result.text, evidence: f.evidence });
     this.changed(s);
-    await this.checkpoint(s, run);
     await this.finalize(s, run);
   }
 
@@ -1851,7 +1850,7 @@ export class SessionController {
     // debugger is detached goes unseen (spec §10.1, A46).
     this.endGrants(s, 'turn_end');
     this.changed(s);
-    run.idle = Promise.all([this.closeDatasets(run), this.checkpoint(s, run)]).then(async () => {
+    run.idle = this.closeDatasets(run).then(async () => {
       if (run.target?.attached) {
         await run.target.detach();
         diag('cdp.detach', { sessionId: s.sessionId, idle: true });
@@ -1874,23 +1873,6 @@ export class SessionController {
     });
     run.datasetChain = next.catch(() => {});
     return next.catch((e) => diag('store.dataset_failed', { error: errName(e) }));
-  }
-
-  /** Optional idle checkpoint (spec §7.6); restoring it is Phase 2. */
-  private async checkpoint(s: SessionRecord, run: Run): Promise<void> {
-    const c = run.conversation;
-    if (!engine.capabilities.checkpoint || !c?.checkpoint) return;
-    try {
-      const bytes = await c.checkpoint();
-      const id = crypto.randomUUID();
-      await store.putCheckpoint({ id, sessionId: s.sessionId, engineId: engine.id, engineVersion: engine.version, bytes, createdAt: Date.now() });
-      // History was cleared while this was saved: remove it again, as the user asked (spec §13).
-      if (this.sessions.get(s.sessionId) !== s) return void (await store.clearSessionData(s.sessionId));
-      s.lastCheckpointId = id;
-      void this.save(s);
-    } catch (e) {
-      diag('checkpoint.failed', { error: errName(e) });
-    }
   }
 
   /**
@@ -2835,7 +2817,6 @@ export class SessionController {
       generation: 0,
       desiredPanelOpen: this.ports.has(tabId),
       documentEpoch: 0,
-      lastCheckpointId: null,
       webmcp: { available: false },
       pageTools: [],
       grants: [],

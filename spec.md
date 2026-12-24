@@ -59,7 +59,7 @@ These choices keep the first implementation bounded and can be expanded later:
 - Include JavaScript scraping in the MVP. Extraction scripts are synchronous and side-effect-checked; pagination, scrolling, and other page changes use browser tools or approved action scripts between extraction calls.
 - Include WebMCP tool calling in the MVP, enabled only when feature detection finds a usable API. The v1 audience runs an unpacked build and may enable Chrome's WebMCP testing flag.
 - Fix the model for the life of a session. Mid-session model switching is Phase 2.
-- After an interruption, Resume starts a fresh run from a new page observation and a recovery summary. Restoring an engine checkpoint into a resumed run is Phase 2.
+- After an interruption, Resume starts a fresh run from a new page observation and a recovery summary. Saving the conversation and restoring that checkpoint into a resumed run is Phase 2.
 - Run tasks only while the browser is running. Browser restart must not automatically resume external actions.
 - Keep credentials for the browser session by default. Users may opt in to local storage unlocked by a passkey (WebAuthn PRF).
 
@@ -284,7 +284,7 @@ A recording (§3.8) needs no classification: a hidden sidebar only stops steps b
 - Persistent injected scripts, arbitrary remote library imports, and unrestricted asynchronous page-script jobs.
 - External MCP servers and skills discovery; they can be added later through the same engine boundary. Page-provided WebMCP tools are in scope (§9.6).
 - Mid-session model switching.
-- Restoring an engine checkpoint into a resumed run.
+- Saving an engine checkpoint and restoring it into a resumed run.
 - Chrome Web Store publication.
 
 ## 6. Architecture
@@ -341,20 +341,18 @@ Expose an application-owned, engine-neutral interface so browser control, tools,
 
 The adapter must support:
 
-- Creating a conversation with instructions, model route, tools, and credential. Restoring a checkpoint is Phase 2.
+- Creating a conversation with instructions, model route, tools, and credential. Saving and restoring a checkpoint are Phase 2 (§7.6).
 - Starting a turn and continuously consuming its events.
 - Publishing normalized text, tool activity, usage, and terminal outcome events.
 - Cancelling the current turn.
 - Steering a running turn, where supported.
 - Compacting the history between two steps of a turn and on request (§7.2).
-- Saving a checkpoint when idle, where supported.
 - Closing and releasing the engine.
 
 Illustrative shape (our types, not AI SDK exports):
 
 ```ts
 interface EngineCapabilities {
-  checkpoint: boolean;        // the JSON message history, idle only
   steer: boolean;             // queued, delivered before the turn's next model request
   imageToolResults: boolean;  // per engine; the model's own image support is ours (§7.2)
 }
@@ -383,7 +381,6 @@ interface AgentEngine {
 
 interface EngineConversation {
   startTurn(input: EnginePrompt, signal: AbortSignal): EngineTurn;
-  checkpoint?(): Promise<Uint8Array>;
   compact?(): Promise<{ summarized: boolean; replaced: number; usage?: EngineUsage }>;  // on request, idle only
   close(): Promise<void>;
 }
@@ -401,7 +398,6 @@ Rules:
 - `HostToolSpec` is the only tool format. The AI SDK implementation wraps each one with the SDK's `tool()` and `jsonSchema()` helpers; each tool still validates its own input.
 - `EngineEvent` and `EngineTurnResult` are normalized (text delta, tool start/end, steering applied, retry, compacted, usage, stop reason). No engine-specific event leaves the adapter.
 - Callers check `capabilities` instead of the engine `id`. Features built on optional capabilities must define their behavior when the capability is absent.
-- Checkpoint bytes are opaque and tagged with the engine `id` and package version. They are never fed to a different engine.
 - Keep the actual SDK calls limited to the verified installed API.
 
 ### 6.4 Browser driver
@@ -420,12 +416,12 @@ Content scripts are used only for the WebMCP fallback path (§9.6) when Phase 0 
 
 ### 6.5 Local storage
 
-- Use IndexedDB for conversation checkpoints, activity history, action records, and larger session data.
+- Use IndexedDB for activity history, action records, datasets, and larger session data.
 - Use `chrome.storage.local` for small preferences and indexes where appropriate.
 - Use `chrome.storage.session` or equivalent extension-owned session memory for the unlocked Gateway credential.
 - Store a remembered credential only as ciphertext in `chrome.storage.local`, encrypted under a passkey's PRF output (§13.1).
 - Restrict storage access to trusted extension contexts where the API supports it.
-- Do not store checkpoints or credentials in the website's storage.
+- Do not store session data or credentials in the website's storage.
 
 The service worker may lose all in-memory variables. Persist everything needed to display history and safely reconcile an interrupted run.
 
@@ -548,13 +544,11 @@ Mid-run user messages go to `turn.steer(text)` (§3.6). The engine queues the te
 
 Use `turn.cancel()` or the prompt's `AbortSignal`, continue draining the turn, and await settlement. Cancelling aborts the in-flight model request, any retry backoff, and a running tool's signal; the turn resolves as cancelled. Host tools must honor their own cancellation signal and the session's run-generation fence.
 
-Before calling `conversation.close()`, save an idle checkpoint if appropriate and available. Closing a conversation cancels its running turn, but does not stop JavaScript work that ignores cancellation, so the browser driver must independently refuse stale commands.
+Closing a conversation cancels its running turn, but does not stop JavaScript work that ignores cancellation, so the browser driver must independently refuse stale commands.
 
-### 7.6 Checkpoint limitations
+### 7.6 No saved conversation
 
-`conversation.checkpoint()` works only while the conversation is idle. It returns the conversation's message history as JSON, with image data replaced by a note. What the user typed in answer to `request_user_input` can be a password or a code, so the copy holds a placeholder for it, wherever its text went since (an answer under 3 characters only in the result itself); once a conversation holds any such answer, no tool input is saved at all. An answer the model rewrote in its own words can still be in the copy. It does not contain the credential, model choice, tools, instructions, or a durable browser-action log. Nothing restores it yet.
-
-v1 does not depend on checkpoints: Resume after an interruption starts a fresh conversation from a new observation and a recovery summary (§11.2). v1 may still save checkpoints after settled turns so Phase 2 restoration can be tested against real data. Maintain our own per-action journal throughout execution. Do not describe a checkpoint as a resumable snapshot of an in-flight browser operation.
+v1 saves no copy of the conversation. Nothing would read it, and it would hold what the user and pages said. Resume after an interruption starts a fresh conversation from a new observation and a recovery summary built from the action journal and the activity log (§11.2). Saving a checkpoint of the conversation comes with restoring one, in Phase 2. Maintain our own per-action journal throughout execution.
 
 ### 7.7 Images and user attachments
 
@@ -588,7 +582,6 @@ Persist at least:
 | `currentRunId`, `generation` | Identify and invalidate an execution attempt. |
 | `desiredPanelOpen` | Product intent, separate from temporary visibility. |
 | `documentEpoch` | Invalidates references after document replacement/navigation. |
-| `lastCheckpointId` | Last idle engine checkpoint, if saved (restoration is Phase 2). |
 | `pageTools` | WebMCP tool registry: start-snapshot tools and later discoveries, each bound to origin, frame, and document epoch. |
 | `grants` | Active "allow this tool for this task" approvals, each bound to tool identity and origin. |
 | `pendingAttention` | Human-input request, if any. |
@@ -959,7 +952,7 @@ Sensitive values should be retained only when needed for the task. Prefer value 
 
 ### 11.2 Interruption handling
 
-An action can reach the website before the extension records its result. Local checkpoints cannot guarantee exactly-once execution against arbitrary websites.
+An action can reach the website before the extension records its result. Local records cannot guarantee exactly-once execution against arbitrary websites.
 
 On explicit resume after an interruption:
 
@@ -969,7 +962,7 @@ On explicit resume after an interruption:
 4. Check for evidence that an action already completed.
 5. Repeat only operations known to be safe in the observed state.
 6. Request human input for ambiguous consequential outcomes.
-7. Start a fresh engine conversation with the original task, a concise recovery summary built from the session history and journal (verified, failed, and uncertain actions, and the latest progress the agent reported since the last finish), and the new observation. Restoring the last idle engine checkpoint instead is Phase 2.
+7. Start a fresh engine conversation with the original task, a concise recovery summary built from the session history and journal (verified, failed, and uncertain actions, and the latest progress the agent reported since the last finish), and the new observation. Restoring a saved conversation instead is Phase 2 (§7.6).
 
 Never blindly replay a form submission, purchase, send, delete, or other potentially duplicate-producing action.
 
@@ -1050,7 +1043,7 @@ Microsoft Edge keeps at most one extension panel per window, so a toolbar click 
 - Keep credentials out of content scripts, page DOM, prompts, activity logs, exports, and notifications.
 - Do not embed an application-owned shared API key.
 - Clearly explain that page observations and supplied task information, including any attached images or files, can be sent to the chosen provider (Gateway, OpenRouter, or OpenCode Go) and the model's maker.
-- Allow users to clear conversation history, checkpoints, and settings.
+- Allow users to clear conversation history and settings.
 - Keep screenshots transient by default; retain only when needed and under an explicit retention policy.
 - Render model and page text safely in the sidebar. Treat HTML from tools as text unless passed through a suitable sanitizer.
 - Validate extension messages, sender context, session identity, and command schema.
@@ -1125,7 +1118,7 @@ Capture structured, redacted diagnostics for:
 - Debugger attachment/detachment.
 - Tool attempts, outcomes, verification, and retry decisions.
 - Human-input requests and responses.
-- Checkpoint and journal persistence failures.
+- Journal persistence failures.
 
 Keep diagnostics local by default. No hosted telemetry service is required. A user-triggered export should redact credentials, sensitive field values, and unnecessary page content.
 

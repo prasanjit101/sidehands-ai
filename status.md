@@ -81,7 +81,7 @@ committed.
 
 ### Next
 
-1. Checkpoint-based resume (restore the saved conversation) and mid-session model switching.
+1. Checkpoint-based resume (save and restore the conversation) and mid-session model switching.
 2. The remaining iframe and verification items:
 
    | # | Item | Size | State |

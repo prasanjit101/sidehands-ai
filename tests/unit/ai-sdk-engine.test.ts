@@ -588,20 +588,6 @@ describe('aiSdkEngine on the AI Gateway', () => {
     expect(await next.result).toMatchObject({ stopReason: 'max_output_tokens' });
   });
 
-  it('checkpoints only between turns, as JSON history without image data', async () => {
-    provider([callTool('c1', 'capture_page', {}), done()]);
-    const { conversation } = await converse([tool('capture_page', async () => shot())]);
-    const turn = conversation.startTurn('Look', new AbortController().signal);
-    await expect(conversation.checkpoint!()).rejects.toThrow(/between turns/);
-    await drain(turn);
-    await turn.result;
-    const text = new TextDecoder().decode(await conversation.checkpoint!());
-    const history = JSON.parse(text) as Msg[];
-    expect(history.map((m) => m.role)).toEqual(['user', 'assistant', 'tool', 'user', 'assistant']);
-    expect(text).not.toContain(PNG_1PX);
-    expect(text).not.toContain(API_KEY);
-  });
-
   it('compact() replaces the older steps with a model-written summary, between turns only', async () => {
     const requests = provider([...looks(7), done('The page says 42.'), done('TASK-SUMMARY-MARKER'), done('Carrying on.')]);
     let n = 0;
@@ -625,7 +611,7 @@ describe('aiSdkEngine on the AI Gateway', () => {
     expect(sent).not.toContain(NOTE);
   });
 
-  it('compact() refuses overlapping turns and compactions, and checkpoints wait for it', async () => {
+  it('compact() refuses overlapping turns and compactions', async () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
     const requests = provider([...looks(7), done('First.'), async () => (await gate, done('SUMMARY-MARKER')), done('After.')]);
@@ -635,7 +621,6 @@ describe('aiSdkEngine on the AI Gateway', () => {
     await vi.waitFor(() => expect(requests).toHaveLength(9));
     expect(() => conversation.startTurn('Too soon', new AbortController().signal)).toThrow(/being compacted/);
     await expect(conversation.compact!()).rejects.toThrow(/already being compacted/);
-    await expect(conversation.checkpoint!()).rejects.toThrow(/between turns/);
     release();
     expect(await summarizing).toMatchObject({ summarized: true, replaced: 4 });
     await drain(conversation.startTurn('After', new AbortController().signal));
@@ -894,20 +879,6 @@ describe('aiSdkEngine compaction inside a turn', () => {
     expect(seen).toEqual([0]);
   });
 
-  it('a checkpoint holds no answer the user gave; the live conversation keeps it', async () => {
-    const requests = provider([callTool('c1', 'request_user_input', {}), done(), done()]);
-    const { conversation } = await converse([
-      tool('request_user_input', async () => ({ status: 'success', summary: 'The user answered.', data: { answer: 'hunter2-SECRET-CODE' } })),
-    ]);
-    await run(conversation);
-    const saved = new TextDecoder().decode(await conversation.checkpoint!());
-    expect(saved).not.toContain('hunter2');
-    expect(saved).toContain("[the user's answer is not saved]");
-    expect(saved).toContain('The user answered.');
-    await run(conversation, 'Next');
-    expect(requests[2]!.raw).toContain('hunter2-SECRET-CODE');
-  });
-
   it("keeps a later turn's message and image, unchanged and once, through two compactions", async () => {
     const requests = provider([done('First.'), ...looks(7), done('SUMMARY-ONE'), ...looks(2, 7), done('SUMMARY-TWO'), done()]);
     const { conversation } = await converse([inspect()], { beforeStep: compactBefore(9, 11).beforeStep });
@@ -1007,101 +978,6 @@ describe('aiSdkEngine compaction inside a turn', () => {
     expect(requests[8]!.raw).toContain('SIGNATURE-7');
     expect(requests[9]!.raw).toContain('SUMMARY');
     expect(requests[9]!.raw).not.toMatch(/SIGNATURE|THOUGHT|reasoning_details/);
-  });
-
-  // A password or code the user typed travels on: into a fill call, the model's words and a summary (spec §13).
-  const ANSWER = 'pa"ss\nword-9137';
-  const asks = () => tool('request_user_input', async () => ({ status: 'success', summary: 'The user answered.', data: { answer: ANSWER } }));
-  const saved = async (conversation: EngineConversation) => new TextDecoder().decode(await conversation.checkpoint!());
-  /** Every string in the saved copy, with JSON inside strings (tool results) read too. */
-  const strings = (value: unknown): string[] => {
-    if (typeof value === 'string') {
-      try {
-        const inner: unknown = JSON.parse(value);
-        if (inner && typeof inner === 'object') return [value, ...strings(inner)];
-      } catch {
-        // plain text
-      }
-      return [value];
-    }
-    return value && typeof value === 'object' ? Object.values(value).flatMap(strings) : [];
-  };
-  const expectHidden = (text: string) => {
-    expect(text).not.toContain('word-9137');
-    expect(strings(JSON.parse(text)).filter((t) => t.includes('word-9137'))).toEqual([]);
-    expect(text).toContain("[the user's answer is not saved]");
-  };
-
-  it('a checkpoint hides an answer wherever it went; the model still gets it', async () => {
-    const requests = provider([
-      callTool('c1', 'request_user_input', {}),
-      [...thought(0), ...say('t', `Typing ${ANSWER} now`), ...callTool('c2', 'fill', { ref: ANSWER, type: ANSWER })],
-      done(),
-      done(),
-    ]);
-    const { conversation } = await converse([asks(), tool('fill', async () => ({ status: 'success', summary: `Filled ${JSON.stringify(ANSWER)}` }))]);
-    await run(conversation);
-    const text = await saved(conversation);
-    expectHidden(text);
-    const history = JSON.parse(text) as Msg[];
-    expect(history.map((m) => m.role)).toEqual(['user', 'assistant', 'tool', 'assistant', 'tool', 'assistant']);
-    expect(text).toContain('"toolName":"request_user_input"');
-    expect(text).toContain('"toolCallId":"c2"');
-    await run(conversation, 'Next');
-    const call = prompt(requests[3]!).flatMap((m) => (Array.isArray(m.content) ? (m.content as { type: string; toolCallId?: string; input?: unknown }[]) : []));
-    expect(call.find((p) => p.type === 'tool-call' && p.toolCallId === 'c2')!.input).toEqual({ ref: ANSWER, type: ANSWER });
-  });
-
-  it('still hides an answer after its result was compacted away and a summary quotes it', async () => {
-    const requests = provider([callTool('c1', 'request_user_input', {}), ...looks(7), done(`The user gave ${ANSWER}.`), done(), done()]);
-    const { conversation } = await converse([asks(), inspect()], { beforeStep: compactBefore(9).beforeStep });
-    await run(conversation);
-    const text = await saved(conversation);
-    expect(text).not.toContain('"toolName":"request_user_input"');
-    expectHidden(text);
-    await run(conversation, 'Next');
-    expect(userTexts(requests.at(-1)!).join()).toContain(ANSWER);
-  });
-
-  // A code can travel in shapes no text match finds, so no input is saved once the user has answered.
-  it.each<[string, number]>([
-    ['', 0],
-    [', also after the answered result was compacted away', 7],
-  ])('a checkpoint keeps no tool input after an answer%s', async (_what, between) => {
-    const sent = { code: 482913, '482913': true, first: '482', last: '913' };
-    provider([callTool('a1', 'request_user_input', {}), ...looks(between), ...(between ? [done('SUMMARY')] : []), callTool('f1', 'fill', sent), done()]);
-    const { conversation } = await converse(
-      [tool('request_user_input', async () => ({ status: 'success', summary: 'The user answered.', data: { answer: '482913' } })), inspect(), tool('fill', async () => ok())],
-      // Compacts before the fill call is asked for.
-      { beforeStep: compactBefore(between ? 9 : -1).beforeStep },
-    );
-    await run(conversation);
-    const text = await saved(conversation);
-    expect(text.includes('"toolName":"request_user_input"')).toBe(!between);
-    expect(text).not.toMatch(/482|913/);
-    expect(text).toContain('"toolCallId":"f1","toolName":"fill"');
-    expect(text).toContain('[inputs are not saved after the user answered a question]');
-  });
-
-  it('a checkpoint of a conversation without an answer keeps its tool inputs', async () => {
-    provider([callTool('c1', 'request_user_input', {}), callTool('c2', 'fill', { ref: 'e1', code: 482913 }), done()]);
-    const { conversation } = await converse([
-      tool('request_user_input', async () => ({ status: 'rejected', summary: 'The user declined to answer.' })),
-      tool('fill', async () => ok()),
-    ]);
-    await run(conversation);
-    const text = await saved(conversation);
-    expect(text).toContain('"input":{"ref":"e1","code":482913}');
-    expect(text).not.toContain('not saved');
-  });
-
-  it('hides a very short answer in its own result only', async () => {
-    provider([callTool('c1', 'request_user_input', {}), done('Going on.')]);
-    const { conversation } = await converse([tool('request_user_input', async () => ({ status: 'success', summary: 'The user answered.', data: { answer: 'on' } }))]);
-    await run(conversation);
-    const text = await saved(conversation);
-    expect(text).toContain("[the user's answer is not saved]");
-    expect(text).toContain('Going on.');
   });
 
   type Body = Record<string, unknown> & { messages?: { role: string; content: unknown }[] };

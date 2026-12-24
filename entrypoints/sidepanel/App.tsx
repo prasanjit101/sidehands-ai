@@ -640,7 +640,7 @@ function ClearHistory({ state, send }: { state: PanelState; send: Send }) {
           onConfirm={() => void run({ type: 'clear_history', tabId: state.tabId })}
         />
       </div>
-      {/* Spec §13: clear conversation history, checkpoints, and settings. A running task is kept. */}
+      {/* Spec §13: clear conversation history and settings. A running task is kept. */}
       <div className="split">
         <div>
           <div className="text">Everything</div>

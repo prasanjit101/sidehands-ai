@@ -73,7 +73,7 @@ export type PanelCommandBody =
    * explicit user action, never automatic (spec §8.1). It does not resume; Resume or a follow-up does that.
    */
   | { type: 'open_session'; tabId: number; sessionId: string }
-  /** Delete one earlier session with its history, journal, datasets, and checkpoint (spec §9.5.5, §13). */
+  /** Delete one earlier session with its history, journal, and datasets (spec §9.5.5, §13). */
   | { type: 'delete_session'; sessionId: string }
   | { type: 'ack_infobar_notice' }
   | { type: 'diagnostics_export' };

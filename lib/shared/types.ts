@@ -279,7 +279,6 @@ export interface SessionRecord {
   generation: number;
   desiredPanelOpen: boolean;
   documentEpoch: number;
-  lastCheckpointId: string | null;
   webmcp: { available: boolean; apiShape?: string; toolSetHash?: string };
   pageTools: PageToolRecord[];
   grants: Grant[];

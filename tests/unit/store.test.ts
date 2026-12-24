@@ -66,7 +66,6 @@ const session = (sessionId: string): SessionRecord => ({
   generation: 1,
   desiredPanelOpen: true,
   documentEpoch: 1,
-  lastCheckpointId: null,
   webmcp: { available: false },
   pageTools: [],
   grants: [],
@@ -163,27 +162,61 @@ test('clearSessionData removes every record of that session and nothing else', a
     await store.appendActivity([status(id, `${id}-a`, 1), status(id, `${id}-b`, 2)]);
     await store.putAction(action(id, `${id}-act`, 1));
     await store.putDataset(dataset(id, `${id}-ds`, 2, 1));
-    await store.putCheckpoint({ id: `${id}-cp`, sessionId: id, engineId: 'ai-sdk', engineVersion: '7.0.180', bytes: new Uint8Array([1, 2, 3]), createdAt: 1 });
   }
-  expect((await recordsFor('s1')).length).toBe(6);
+  expect((await recordsFor('s1')).length).toBe(5);
 
   await store.clearSessionData('s1');
 
   expect(await recordsFor('s1')).toEqual([]);
   expect(await store.getSession('s1')).toBeUndefined();
   expect(await store.getDataset('s1-ds')).toBeUndefined();
-  expect((await recordsFor('s2')).length).toBe(6);
+  expect((await recordsFor('s2')).length).toBe(5);
   expect((await store.activity('s2', 10)).length).toBe(2);
 });
 
-test('only the latest checkpoint per session is kept', async () => {
-  const cp = (id: string, sessionId: string) => ({ id, sessionId, engineId: 'ai-sdk', engineVersion: '7.0.180', bytes: new Uint8Array([1]), createdAt: 1 });
-  await mod.store.putCheckpoint(cp('old', 's1'));
-  await mod.store.putCheckpoint(cp('other', 's2'));
-  await mod.store.putCheckpoint(cp('new', 's1'));
-  await mod.store.putCheckpoint(cp('new', 's1')); // re-saving the same id is not a deletion
-  expect((await recordsFor('s1')).map((r) => (r as { id: string }).id)).toEqual(['new']);
-  expect((await recordsFor('s2')).length).toBe(1);
+/** A database as version 1 wrote it: the four stores of today plus `checkpoints`, one record of `s1` in each. */
+function version1(): Promise<void> {
+  const rows = {
+    sessions: { ...session('s1'), lastCheckpointId: 'cp' },
+    activity: { ...status('s1', 'a', 1), sortAt: 1, seq: 1 },
+    actions: action('s1', 'act', 1),
+    datasets: dataset('s1', 'ds', 2, 1),
+    checkpoints: { id: 'cp', sessionId: 's1', bytes: new Uint8Array([1, 2, 3]) },
+  };
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open('sidehands', 1);
+    open.onerror = () => reject(open.error);
+    open.onupgradeneeded = () => {
+      const db = open.result;
+      db.createObjectStore('sessions', { keyPath: 'sessionId' });
+      db.createObjectStore('activity', { keyPath: 'id' }).createIndex('bySessionAt', ['sessionId', 'sortAt', 'seq']);
+      db.createObjectStore('actions', { keyPath: 'actionId' }).createIndex('bySession', 'sessionId');
+      db.createObjectStore('datasets', { keyPath: 'datasetId' }).createIndex('bySession', 'sessionId');
+      db.createObjectStore('checkpoints', { keyPath: 'id' }).createIndex('bySession', 'sessionId');
+    };
+    open.onsuccess = () => {
+      const db = open.result;
+      const tx = db.transaction(Object.keys(rows), 'readwrite');
+      for (const [name, row] of Object.entries(rows)) tx.objectStore(name).put(row);
+      tx.oncomplete = () => resolve(db.close());
+    };
+  });
+}
+
+test('an upgrade from version 1 drops the saved conversations and keeps everything else', async () => {
+  await version1();
+  const { store } = await restartWorker();
+
+  expect(await store.getSession('s1')).toEqual({ ...session('s1'), lastCheckpointId: 'cp' });
+  expect(await store.activity('s1', 10)).toEqual([status('s1', 'a', 1)]);
+  expect(await store.actions('s1')).toEqual([action('s1', 'act', 1)]);
+  expect(await store.getDataset('ds')).toEqual(dataset('s1', 'ds', 2, 1));
+  expect((await store.datasetsFor('s1')).length).toBe(1);
+  const names = await new Promise<string[]>((resolve) => {
+    const open = indexedDB.open('sidehands');
+    open.onsuccess = () => (resolve([...open.result.objectStoreNames].sort()), open.result.close());
+  });
+  expect(names).toEqual(['actions', 'activity', 'datasets', 'sessions']);
 });
 
 test('datasetsFor summarizes datasets of one session', async () => {

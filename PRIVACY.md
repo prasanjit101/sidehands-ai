@@ -33,7 +33,7 @@ on, and any background tab the agent opens itself for that task (at most 5).
 | Text extracted from that tab, and script sources and results | During a task | Extraction and scraping results. Previews sent to the model are capped at 8 KiB per batch. |
 | Names, descriptions, schemas, and results of tools the page offers through WebMCP | Only when the page offers them and the agent calls one | To call a page-provided tool. Page-provided text is treated as untrusted. |
 | Your API key | When you save it | To authenticate your own requests to your own provider. |
-| Sessions, activity log, action journal, datasets, and a conversation checkpoint | As you use it | So the sidebar can show history, resume a session, export data you scraped, and recover after an interruption. The saved conversation leaves out what you typed when the agent asked you a question, and everything the agent typed or sent in its actions once you have answered one, but an answer of only one or two characters, or one the agent repeated in other words, can still appear in it. |
+| Sessions, activity log, action journal, and datasets | As you use it | So the sidebar can show history, resume a session, export data you scraped, and recover after an interruption. |
 | Your preferences (chosen provider and model, theme, notifications, onboarding) | As you change them | To remember your settings. |
 | Redacted diagnostics | Only when you click **Export diagnostics** | A local JSON file for bug reports. It contains no key, no field values, and no page text. |
 
@@ -109,7 +109,7 @@ All of it is local, in the extension's own IndexedDB, `chrome.storage` and `loca
 | --- | --- | --- |
 | API key, default | Service-worker memory and `chrome.storage.session` (trusted extension contexts only) | Until the browser restarts or the extension is reloaded, updated, or disabled. Survives the service worker being stopped. |
 | API key, with **Remember on this device** | `chrome.storage.local`, as AES-GCM-256 ciphertext | Until you click **Forget**. After each browser restart it reads as *locked* and is unlocked with your passkey (Touch ID, Windows Hello, or an equivalent authenticator). Only the passkey's 32-byte PRF output is used, and it is never stored. |
-| Sessions (with the latest recorded message you sent, and whether the agent still has to pause for you after the first entry), activity log, action journal, datasets, checkpoints | Extension IndexedDB | Until you delete them, or 30 days of no use (at startup). A session removed from every open tab appears under **Earlier sessions** first. |
+| Sessions (with the latest recorded message you sent, and whether the agent still has to pause for you after the first entry), activity log, action journal, datasets | Extension IndexedDB | Until you delete them, or 30 days of no use (at startup). A session removed from every open tab appears under **Earlier sessions** first. |
 | Preferences | `chrome.storage.local`; the theme in the extension's own `localStorage` | Until **Clear everything**, or you change them. |
 | Diagnostics | `chrome.storage.session`, redacted, bounded ring | Cleared when the browser closes. |
 

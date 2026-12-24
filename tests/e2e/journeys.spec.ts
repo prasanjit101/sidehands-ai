@@ -1010,7 +1010,7 @@ test('J9 a key never appears in storage, journal, or diagnostics; Remember needs
   expect(local.gatewayKeyEncrypted).toBeUndefined();
   expect(JSON.stringify(local)).not.toContain(SECRET);
 
-  // IndexedDB: no store holds the key, checkpoint bytes included (A25).
+  // IndexedDB: no store holds the key (A25).
   const leaks = await ext.sw.evaluate(
     (needles) =>
       new Promise<string[]>((resolve, reject) => {

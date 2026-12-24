@@ -145,7 +145,6 @@ function session(patch: Partial<SessionRecord> = {}): SessionRecord {
     generation: 1,
     desiredPanelOpen: true,
     documentEpoch: 1,
-    lastCheckpointId: null,
     webmcp: { available: false },
     pageTools: [],
     grants: [],

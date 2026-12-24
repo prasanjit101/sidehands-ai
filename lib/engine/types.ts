@@ -9,7 +9,6 @@ export type EnginePromptBlock = { type: 'text'; text: string } | { type: 'image'
 export type EnginePrompt = string | EnginePromptBlock[];
 
 export interface EngineCapabilities {
-  checkpoint: boolean;
   steer: boolean;
   /** Per engine; the model's own image support is tracked in lib/agent/models.ts. */
   imageToolResults: boolean;
@@ -63,8 +62,6 @@ export interface EngineTurn {
 
 export interface EngineConversation {
   startTurn(input: EnginePrompt, signal: AbortSignal): EngineTurn;
-  /** Present only when capabilities.checkpoint. Idle only. */
-  checkpoint?(): Promise<Uint8Array>;
   /**
    * Replaces the history with a model-written summary of it, now (spec §7.2). Idle only: this is the on-demand
    * `/compact`. Reports what happened, so the host can tell the user; a false `summarized` means there was nothing to
