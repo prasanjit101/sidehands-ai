@@ -216,13 +216,15 @@ test('no kind of secret field ever yields its value, shown or not', async ({ pag
   await page.locator('#host input').focus();
   await page.click('text=Reveal');
   await page.locator('#host input').fill(secret(11));
-  await page.locator('#pw').press('Control+k');
+  // Edits on every system: Ctrl+K deletes only on a Mac.
+  await page.locator('#pw').press('ControlOrMeta+a');
+  await page.keyboard.press('Control+Backspace');
   const steps = await r.settled();
   expect(r.messages.join('\n')).not.toMatch(/zq\d+x9|2031/);
   expect(steps.filter((s) => s.startsWith('Type') || s.startsWith('Choose'))).toEqual(
     [
       'Password', 'Password', 'One-time', 'Card', 'Card expiry year', 'PIN', 'Security code', 'API token', 'Field A', 'Field B', 'Swapped', 'Vault key',
-      'Password', // the chord deleted to the end of the line
+      'Password', // the shortcut emptied the box
     ].map((name) => (name === 'Card expiry year' ? `Choose a hidden value in "${name}" (ask me)` : `Type a hidden value in "${name}" (ask me)`)),
   );
 });
