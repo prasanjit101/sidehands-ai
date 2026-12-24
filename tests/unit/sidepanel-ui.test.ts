@@ -452,9 +452,11 @@ describe('Record (record and repeat §1, §4)', () => {
     expect(record(html)).toContain(`title="${reason}"`);
   });
 
-  it('is not there without a usable key, like the rest of the box', () => {
+  it('is out of sight without a usable key, with the rest of the box, which is kept', () => {
     const credentials = { ...panelState().credentials, gateway: { state: 'not_set' as const, remembered: false, passkey: null } };
-    expect(record(renderApp(fresh({ credentials })))).toBe('');
+    const html = renderApp(fresh({ credentials }));
+    expect(html).toContain('<footer class="composer" hidden="">');
+    expect(html.indexOf('id="msg"')).toBeGreaterThan(html.indexOf('<footer class="composer" hidden="">'));
   });
 
   it('says in the debugging-bar note that recording shows the bar too', () => {

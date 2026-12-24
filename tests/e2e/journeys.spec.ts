@@ -3535,3 +3535,66 @@ test('J46 Stop and Resume after a recording sent as a follow-up: the model still
   await card(sb).getByRole('button', { name: 'Stop task' }).click();
   await expect(statusOf(sb)).toHaveText(/Stopped/);
 });
+
+// Final review: the box is kept, out of sight, while its provider has no key; what is in it stays, and a recording ends
+// with its steps as it does when the chat view is left.
+test('J47 picking a provider without a key loses neither a typed draft nor a recording', async ({ ext }) => {
+  const a = await tab(ext, 'routine.html');
+  const sb = await sidebarWindow(ext, a.tabId);
+  const toKeyless = async () => {
+    await openProviderMenu(sb, 'openrouter');
+    await expect.poll(() => menuRows(sb)).not.toHaveLength(0);
+    await sb.locator('.model-menu button:not(.model-back):not(.model-retry)').first().click();
+    await expect(sb.getByLabel('OpenRouter API key')).toBeVisible();
+    await expect(box(sb)).toBeHidden();
+  };
+  const back = async () => {
+    await sb.locator('#setup-model').click();
+    await sb.locator('.model-menu button.model-back').click();
+    await sb.locator('.model-menu button').filter({ hasText: 'Vercel AI Gateway' }).click();
+    await sb.locator('.model-menu button:not(.model-back):not(.model-retry)').first().click();
+    await expect(box(sb)).toBeVisible();
+    await expect(box(sb)).toBeFocused();
+  };
+  try {
+    await box(sb).fill('A half-typed draft');
+    await toKeyless();
+    await back();
+    await expect(box(sb)).toHaveValue('A half-typed draft');
+
+    await record(sb);
+    await addNote(a, sb, 1);
+    await toKeyless();
+    await expect.poll(() => attached(ext, a.tabId)).toBe(false);
+    await back();
+    await expect(box(sb)).toHaveValue(`A half-typed draft\n\nRecorded steps, starting at ${fixtureUrl('routine.html')}:\n1. Click button "Add note"`);
+    await expect(box(sb)).not.toHaveAttribute('readonly');
+    await expect(sb.getByText('Recording stopped. The steps are as recorded.')).toBeVisible();
+    expect(stub!.requests).toHaveLength(0);
+  } finally {
+    await ext.sw.evaluate(async () => {
+      const p = (await chrome.storage.local.get('prefs')).prefs as Record<string, unknown> | undefined;
+      await chrome.storage.local.set({ prefs: { ...p, lastModelId: null } });
+    });
+  }
+});
+
+test('J48 steps left in the box and sent with Resume are kept as the routine', async ({ ext }) => {
+  const a = await tab(ext, 'routine.html');
+  const sb = await sidebarWindow(ext, a.tabId);
+  await record(sb);
+  await addNote(a, sb, 1);
+  stub!.script(400);
+  await press(sb, 'Done');
+  await expect(sb.getByText('The steps couldn’t be tidied up')).toBeVisible({ timeout: 15_000 });
+  // A task begins and is stopped with the steps still in the box, which now guides its Resume.
+  const running = hold('Too late.');
+  await sendRaw(sb, a.tabId, { id: 'j48', type: 'start', tabId: a.tabId, task: 'Look.', modelId: 'openai/gpt-6.1-sol' });
+  await expect.poll(() => running.request()).toBeDefined();
+  await sb.getByRole('button', { name: 'Stop', exact: true }).click();
+  await expect(statusOf(sb)).toHaveText(/Stopped/, { timeout: 20_000 });
+  running.release();
+  stub!.script(done('ok'));
+  await sb.getByRole('button', { name: 'Resume', exact: true }).click();
+  await expect.poll(async () => (await sessionOf(ext, a.tabId)).routine).toContain('Add note');
+});

@@ -188,6 +188,8 @@ function Sidebar({ client, tabId, offscreen, helperView }: { client: PanelClient
   // The conversation is where the work happens, so it is what the panel opens on (spec §6.1, §14).
   const providerLocked = !!(s && isActive(s.status));
   const resumable = !!s && canResume(s.status, null);
+  // Whether there is something a message could do: without the provider's key, only steer or resume.
+  const usable = keyReady || (!!s && isActive(s.status)) || resumable;
 
   return (
     <div className="app">
@@ -313,24 +315,25 @@ function Sidebar({ client, tabId, offscreen, helperView }: { client: PanelClient
 
       {/* Steering stays usable for the whole run (spec §3.6, A47), even if the key is locked meanwhile; after a run ends
           the same box offers Resume. It belongs to the conversation: hidden (not unmounted) in the other views, so a
-          half-typed message survives a look at the output or the settings. */}
-      {(keyReady || (s && isActive(s.status)) || resumable) && (
-        <footer className="composer" hidden={view !== 'chat'}>
-          <Composer
-            client={client}
-            state={state}
-            connected={connected}
-            left={view !== 'chat'}
-            offscreen={offscreen}
-            helperView={helperView}
-            modelId={modelId}
-            imageCapable={modelOption(sessionModel ?? modelId, state.models).image}
-          >
-            {/* Where requests go is part of choosing a model, so it is one menu: the provider, then its models. */}
-            <ModelPicker models={models} provider={provider} value={modelId} onChange={setChoice} session={s} tabId={tabId} send={send} />
-          </Composer>
-        </footer>
-      )}
+          half-typed message survives a look at the output or the settings. Likewise while the chosen provider has no key:
+          it is out of sight, and a recording ends with its steps in it (record and repeat design, section 4). */}
+      <footer className="composer" hidden={view !== 'chat' || !usable}>
+        <Composer
+          client={client}
+          state={state}
+          connected={connected}
+          usable={usable}
+          left={view !== 'chat' || !usable}
+          offscreen={offscreen}
+          helperView={helperView}
+          modelId={modelId}
+          imageCapable={modelOption(sessionModel ?? modelId, state.models).image}
+        >
+          {/* Where requests go is part of choosing a model, so it is one menu: the provider, then its models. Until then
+              the picker is the one in the conversation. */}
+          {usable && <ModelPicker models={models} provider={provider} value={modelId} onChange={setChoice} session={s} tabId={tabId} send={send} />}
+        </Composer>
+      </footer>
     </div>
   );
 }
@@ -859,6 +862,7 @@ function Composer({
   client,
   state,
   connected,
+  usable,
   left,
   offscreen,
   helperView,
@@ -869,7 +873,9 @@ function Composer({
   client: PanelClient;
   state: PanelState;
   connected: boolean;
-  /** Another view is shown, so the box is out of sight. */
+  /** The provider's key allows a message from here; otherwise the box is kept, hidden. */
+  usable: boolean;
+  /** The box is out of sight: another view is shown, or it is not usable. */
   left: boolean;
   /** The sidebar is shown over another tab. */
   offscreen: boolean;
@@ -938,8 +944,14 @@ function Composer({
                 ? 'This message is too long to send. Shorten it.'
                 : null;
 
+  // The panel is opened to type in it: the box takes the caret instead of asking for a click, each time it appears (a
+  // view switch leaves it usable, so not then).
+  useEffect(() => {
+    if (usable) input.current?.focus();
+  }, [usable]);
+
   // Why Record can't be used, in the order the user can act on it (record and repeat design, section 4). A missing key
-  // needs no line here: the box is not there without one.
+  // needs no line here: the box is out of sight without one.
   const noRecording = helperView
     ? 'Open the sidebar on this task’s own tab to record.'
     : state.environmentError
@@ -1010,11 +1022,11 @@ function Composer({
     if (blocked || busy || (!t && !resumeMode)) return;
     setText('');
     const held = recording.sent(text);
-    const mark = held.recorded && { recorded: true };
+    const mark = held.recorded && { recorded: true as const };
     const attached = carryFiles && files.length > 0 ? files : undefined;
     const r = await run(
       resumeMode
-        ? { type: 'resume', sessionId: s!.sessionId, generation: s!.generation, ...(t && { text: t }), ...(attached && { attachments: attached }) }
+        ? { type: 'resume', sessionId: s!.sessionId, generation: s!.generation, ...(t && { text: t }), ...(attached && { attachments: attached }), ...mark }
         : fresh || !s
           ? { type: 'start', tabId: state.tabId, task: t, modelId, ...(attached && { attachments: attached }), ...mark }
           : { type: 'message', sessionId: s.sessionId, generation: s.generation, text: t, ...(attached && { attachments: attached }), ...mark },
@@ -1143,9 +1155,6 @@ function Composer({
         id="msg"
         ref={input}
         rows={1}
-        // The panel is opened to type in it: the box takes the caret instead of asking for a click (a view switch
-        // keeps the element mounted, so this happens once).
-        autoFocus
         value={text}
         readOnly={recording.active}
         placeholder={recording.active ? 'Use the page. Each step appears here.' : placeholder}
