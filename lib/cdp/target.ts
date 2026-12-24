@@ -1,6 +1,8 @@
 // Contract for the debugger-backed target of one assigned tab (spec §6.4).
 // Implemented by lib/cdp/driver.ts; consumed by snapshot, actions, script runner, and WebMCP bridge.
 
+import type { Glow } from './glow';
+
 export type CdpListener = (method: string, params: any, sessionId?: string) => void;
 
 export interface CdpTarget {
@@ -86,6 +88,8 @@ export interface ConsoleEntry {
 }
 
 export interface TabTarget extends CdpTarget {
+  /** The glow around the page: the agent works in it, waits for the user, or neither (spec §14). detach() removes it. */
+  setGlow(glow: Glow | null): void;
   /** Idempotent. Releases all listeners. */
   detach(): Promise<void>;
   /** Respond to the currently open confirm/prompt/beforeunload dialog. */

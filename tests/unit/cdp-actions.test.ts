@@ -143,6 +143,7 @@ function fakeTab(handlers: Record<string, Handler> = {}, page: Record<string, an
       return () => listeners.delete(l);
     },
     detach: async () => {},
+    setGlow: () => {},
     handleDialog: async () => {},
     expectNavigation: vi.fn(),
     inFront: async () => page.inFront === true,

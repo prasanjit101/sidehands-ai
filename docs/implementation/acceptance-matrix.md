@@ -212,6 +212,8 @@ Run these on branded Chrome 142 and on current stable, with the unpacked build (
 
    Repeat with an extension reload.
 8. **Badge** (A15). With the action pinned, the `•`/`!` badge is visible while on B and survives A's navigations.
+   - **Glow** (spec §14). On A it is blue while working and red while waiting; Cancel on the debugging bar ends it within
+     about 5 seconds.
 9. **Sidebar UI:**
    - contrast of the warning, chip, and pill colours;
    - keyboard order: header, then attention card, then composer;

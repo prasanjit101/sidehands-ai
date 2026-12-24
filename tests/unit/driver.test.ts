@@ -390,6 +390,99 @@ const oopif = (sessionId: string) =>
   dbg.emit({ tabId: TAB }, 'Target.attachedToTarget', { sessionId, targetInfo: { type: 'iframe', targetId: `F-${sessionId}` }, waitingForDebugger: false });
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
+// Spec §14: the glow around the page the agent works in. What it looks like is journeys J49 to J53; here, when it is sent.
+describe('setGlow', () => {
+  const WORLD = 41;
+  const glow = () => dbg.sent.filter((s) => s.params?.contextId === WORLD);
+  beforeEach(() => {
+    vi.useFakeTimers();
+    const base = dbg.api.sendCommand.getMockImplementation()!;
+    dbg.api.sendCommand.mockImplementation(async (target: any, method: string, params?: any): Promise<any> => {
+      const r = await base(target, method, params);
+      return method === 'Page.createIsolatedWorld' && params.worldName === 'sidehands-glow' ? { executionContextId: WORLD } : r;
+    });
+  });
+  afterEach(() => void vi.useRealTimers());
+
+  test('the page is told to drop it before the debugger lets go, and is not told anything after', async () => {
+    const t = await attach();
+    t.setGlow('working');
+    await vi.advanceTimersByTimeAsync(0);
+    const before = glow().length;
+    expect(before).toBeGreaterThan(0);
+    let atDetach = 0;
+    dbg.api.detach.mockImplementationOnce(async () => void (atDetach = glow().length));
+    await t.detach();
+    expect(atDetach).toBe(before + 1);
+    t.setGlow('attention');
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(glow()).toHaveLength(before + 1);
+  });
+
+  test('a lost connection ends it', async () => {
+    const t = await attach();
+    t.setGlow('working');
+    await vi.advanceTimersByTimeAsync(0);
+    dbg.detach({ tabId: TAB }, 'canceled_by_user');
+    const sent = dbg.sent.length;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(dbg.sent).toHaveLength(sent);
+  });
+
+  test('nothing piles up behind an open dialog, which holds every answer; it is back when the dialog closes', async () => {
+    const t = await attach();
+    t.setGlow('attention');
+    await vi.advanceTimersByTimeAsync(0);
+    dbg.emit({ tabId: TAB }, 'Page.javascriptDialogOpening', { type: 'confirm', message: 'Delete?', url: 'https://a.test/' });
+    const open = glow().length;
+    t.setGlow('working');
+    t.setGlow('attention');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(glow()).toHaveLength(open);
+    dbg.emit({ tabId: TAB }, 'Page.javascriptDialogClosed', { result: true });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(glow().length).toBeGreaterThan(open);
+  });
+
+  test('a screenshot given up on does not bring it back into the next one', async () => {
+    const t = await attach();
+    t.setGlow('working');
+    await vi.advanceTimersByTimeAsync(0);
+    const base = dbg.api.sendCommand.getMockImplementation()!;
+    const shots: (() => void)[] = [];
+    dbg.api.sendCommand.mockImplementation((target: any, method: string, params?: any): Promise<any> =>
+      method === 'Page.captureScreenshot' ? new Promise((r) => shots.push(() => r({}))) : base(target, method, params),
+    );
+    const shown = glow()[0]!.params.expression;
+    void t.send('Page.captureScreenshot', {});
+    await vi.advanceTimersByTimeAsync(5_000);
+    void t.send('Page.captureScreenshot', {});
+    await vi.advanceTimersByTimeAsync(0);
+    shots[0]!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(glow().at(-1)!.params.expression).not.toBe(shown);
+    shots[1]!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(glow().at(-1)!.params.expression).toBe(shown);
+  });
+
+  test('a screenshot that never comes back does not keep it away', async () => {
+    const t = await attach();
+    t.setGlow('working');
+    await vi.advanceTimersByTimeAsync(0);
+    const base = dbg.api.sendCommand.getMockImplementation()!;
+    dbg.api.sendCommand.mockImplementation((target: any, method: string, params?: any): Promise<any> =>
+      method === 'Page.captureScreenshot' ? new Promise(() => {}) : base(target, method, params),
+    );
+    const shown = glow()[0]!.params.expression;
+    void t.send('Page.captureScreenshot', {});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(glow().at(-1)!.params.expression).not.toBe(shown); // dropped for the picture
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(glow().at(-1)!.params.expression).toBe(shown);
+  });
+});
+
 // Record and repeat, sections 3 and 4: the recorder watches the tab; the page behaves as if nothing was attached.
 describe('passive attach', () => {
   test('answers no dialog, catches no file chooser, fakes no focus and leaves the lifecycle alone', async () => {

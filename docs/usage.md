@@ -224,6 +224,9 @@ session keeps its model, so its provider is locked while a session has a task; s
 - **Composer:** while the agent works it reads **Steer**, and what you type adjusts the current turn. After the task
   finishes it reads **Send** and starts a follow-up in the same session.
 - **Toolbar badge:** `•` while a task runs, `!` when it needs you.
+- **Glow around the page:** blue while the agent works in the tab you are looking at, red when it needs you. It never takes
+  a click, isn't in the agent's screenshots, and goes away when the task ends or stops. While the page shows its own pop-up
+  question it can't turn red; the badge does. A site's own scripts can tell the glow is there.
 
 ### Using other tabs
 

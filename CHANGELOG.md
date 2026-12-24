@@ -9,6 +9,12 @@ Versions below 1.0 are a preview: behaviour can change between minor versions, a
 
 ## [Unreleased]
 
+### Added
+
+- **A glow around the page the agent works in.** Blue while it works, red when it needs you, gone when the task ends or
+  stops. It follows the agent into the tabs it opens, never takes a click, and is left out of the agent's screenshots. It is
+  an element in the page, so a site's own scripts can tell it is there.
+
 ## [0.2.0] — 2026-12-24
 
 Record a routine once and have the agent repeat it. Still a preview: recording and longer tasks are tested in Chromium

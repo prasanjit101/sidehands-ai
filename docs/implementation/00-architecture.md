@@ -24,6 +24,7 @@ lib/
   agent/attachments.ts          attached files → one engine prompt: text blocks + image blocks (spec §7.7)
   cdp/recorder.ts               recording: passive debugger session, listener in every frame (spec §3.8)
   cdp/recorder-page.ts          the page listener itself: events and names, secrets decided in the page
+  cdp/glow.ts                   the glow around the page the agent works in (spec §14)
   cdp/target.ts                 CdpTarget/TabTarget contract
   cdp/driver.ts                 chrome.debugger transport, dialogs, epochs, console (spec §6.4, §9.4)
   cdp/snapshot.ts               semantic snapshot + element refs + extract (spec §9.1)

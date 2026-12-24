@@ -3612,3 +3612,218 @@ test('J48 steps left in the box and sent with Resume are kept as the routine', a
   await sb.getByRole('button', { name: 'Resume', exact: true }).click();
   await expect.poll(async () => (await sessionOf(ext, a.tabId)).routine).toContain('Add note');
 });
+
+// J49–J53 — spec §14: a glow around the page the agent works in, for a user looking at that tab.
+const WORKING = 'rgb(26, 115, 232)';
+const WAITING = 'rgb(217, 48, 37)';
+
+/** The colours of the glows on a page, as the browser paints them: none, or exactly one. */
+const glowOn = (p: Page) =>
+  p.evaluate(() => [...document.querySelectorAll('sidehands-glow')].map((el) => /rgb\([^)]*\)/.exec(getComputedStyle(el).boxShadow)?.[0]));
+
+/** One pixel of an image at (x, y); negative counts from the far edge. */
+const pixel = (p: Page, type: string, data: string, x: number, y: number) =>
+  p.evaluate(
+    async ([type, data, x, y]) => {
+      const img = new Image();
+      img.src = `data:${type};base64,${data}`;
+      await img.decode();
+      const c = document.createElement('canvas');
+      c.width = img.width;
+      c.height = img.height;
+      const ctx = c.getContext('2d')!;
+      ctx.drawImage(img, 0, 0);
+      return Array.from(ctx.getImageData(x < 0 ? img.width + x : x, y < 0 ? img.height + y : y, 1, 1).data).slice(0, 3);
+    },
+    [type, data, x, y] as const,
+  );
+
+test('J49 the task tab glows while the agent works, changes colour while it waits for the user, and stops with the task', async ({ ext }) => {
+  const a = await tab(ext, 'form.html');
+  const sb = track(await sidebarFor(ext, a.tabId));
+  await ensureReady(sb);
+  const [first, moved] = [gate(), gate()];
+  let read = '';
+  stub!.script(
+    async () => {
+      await first.wait;
+      return callTool('inspect_page', { mode: 'full' });
+    },
+    (req) => {
+      read = snapshotText(req);
+      return callTool('navigate', { url: fixtureUrl('table.html') });
+    },
+    async () => {
+      await moved.wait;
+      return callTool('request_user_input', { kind: 'information', question: 'Which product?', reason: 'The page lists several.' });
+    },
+    () => callTool('finish', { status: 'success', summary: 'Found it.', evidence: 'Products table' }),
+    done(),
+  );
+  expect(await glowOn(a.page)).toEqual([]);
+  await startTask(sb, 'Find the product.');
+  const b = track(await userTab(ext));
+  await expect.poll(() => glowOn(a.page), { timeout: 10_000 }).toEqual([WORKING]);
+  expect(await glowOn(b.page)).toEqual([]); // the user's own tab is left alone
+
+  // It never takes a click, and assistive technology never hears of it.
+  expect(await a.page.evaluate(() => document.elementsFromPoint(3, 3).map((e) => e.localName))).not.toContain('sidehands-glow');
+  await expect(a.page.locator('sidehands-glow')).toHaveAttribute('aria-hidden', 'true');
+
+  first.release();
+  await expect(a.page).toHaveURL(/table\.html/, { timeout: 15_000 });
+  expect(read).toContain('Contact form');
+  expect(read).not.toMatch(/glow/i); // what the agent reads is the page
+  await expect.poll(() => glowOn(a.page), { timeout: 10_000 }).toEqual([WORKING]); // back on the new page
+
+  moved.release();
+  await expect(card(sb)).toContainText('Which product?', { timeout: 15_000 });
+  await expect.poll(() => glowOn(a.page), { timeout: 1_500 }).toEqual([WAITING]);
+
+  await goTo(sb);
+  await card(sb).getByRole('textbox').fill('The first one');
+  await card(sb).getByRole('button', { name: 'Send answer' }).click();
+  await expect(statusOf(sb)).toHaveText(/Completed/, { timeout: 20_000 });
+  stub!.rethrow();
+  await expect.poll(() => glowOn(a.page), { timeout: 1_500 }).toEqual([]);
+});
+
+test('J50 a screenshot for the model leaves the glow out; the user sees it before and after', async ({ ext }) => {
+  const a = await tab(ext, 'capture.html');
+  const sb = track(await sidebarFor(ext, a.tabId));
+  await ensureReady(sb);
+  const [look, end] = [gate(), gate()];
+  let shot: ModelRequest | undefined;
+  stub!.script(
+    async () => {
+      await look.wait;
+      return callTool('capture_page', {});
+    },
+    async (req) => {
+      shot = req;
+      await end.wait;
+      return callTool('finish', { status: 'success', summary: 'The page is red.', evidence: 'Screenshot of the task tab.' });
+    },
+    done(),
+  );
+  await startTask(sb, 'What colour is the task page?');
+  await a.page.bringToFront(); // the user is looking at the task tab
+  await expect.poll(() => glowOn(a.page), { timeout: 10_000 }).toEqual([WORKING]);
+  const seen = (await a.page.screenshot()).toString('base64');
+  for (const [x, y] of [[1, 100], [-2, 100], [100, 1], [100, -2]] as const) {
+    const [r, , bl] = await pixel(sb, 'image/png', seen, x, y);
+    expect(bl, `blue at the edge the user sees (${x}, ${y})`).toBeGreaterThan(r!);
+  }
+
+  look.release();
+  await expect.poll(() => shot, { timeout: 20_000 }).toBeDefined();
+  const jpeg = /"(\/9j\/[A-Za-z0-9+/=]+)"/.exec(shot!.raw)![1]!;
+  for (const [x, y] of [[1, 100], [-2, 100], [100, 1], [100, -2]] as const) {
+    const [r, g, bl] = await pixel(sb, 'image/jpeg', jpeg, x, y);
+    expect(r, `the page's own red at (${x}, ${y})`).toBeGreaterThan(200);
+    expect(Math.max(g!, bl!)).toBeLessThan(60);
+  }
+  await expect.poll(() => glowOn(a.page), { timeout: 1_500 }).toEqual([WORKING]);
+  end.release();
+  await expect(statusOf(sb)).toHaveText(/Completed/, { timeout: 20_000 });
+  stub!.rethrow();
+});
+
+test('J51 the glow follows the agent into a helper tab and back', async ({ ext }) => {
+  const a = await tab(ext, 'form.html');
+  const sb = track(await sidebarFor(ext, a.tabId));
+  await ensureReady(sb);
+  const [there, back] = [gate(), gate()];
+  stub!.script(
+    callTool('open_tab', { url: fixtureUrl('table.html') }),
+    async () => {
+      await there.wait;
+      return callTool('switch_tab', { tab: a.tabId });
+    },
+    async () => {
+      await back.wait;
+      return callTool('finish', { status: 'success', summary: 'Checked it.', evidence: 'Products table' });
+    },
+    done(),
+  );
+  await startTask(sb, 'Look up the products in another tab.');
+  await stub!.waitForRequests(2);
+  const helper = track(ext.context.pages().find((p) => p.url().includes('table.html'))!);
+  await expect.poll(() => glowOn(helper), { timeout: 10_000 }).toEqual([WORKING]);
+  await expect.poll(() => glowOn(a.page), { timeout: 1_500 }).toEqual([]);
+  there.release();
+  await stub!.waitForRequests(3);
+  await expect.poll(() => glowOn(a.page), { timeout: 10_000 }).toEqual([WORKING]);
+  await expect.poll(() => glowOn(helper), { timeout: 1_500 }).toEqual([]);
+  back.release();
+  await expect(statusOf(sb)).toHaveText(/Completed/, { timeout: 20_000 });
+  stub!.rethrow();
+});
+
+test('J52 a glow whose agent is gone without a word fades by itself; Stop removes it at once', async ({ ext }) => {
+  const a = await tab(ext, 'form.html');
+  const sb = track(await sidebarFor(ext, a.tabId));
+  await ensureReady(sb);
+  const late = hold('Too late.');
+  await startTask(sb, 'Look at the form.');
+  await expect.poll(() => glowOn(a.page), { timeout: 10_000 }).toEqual([WORKING]);
+  await a.page.bringToFront();
+  // A framework that renders the whole document (React 18) rebuilds the page, typed text and all, over an extra root node.
+  expect(await a.page.evaluate(() => [...document.documentElement.children].map((e) => e.localName))).toEqual(['head', 'body']);
+  // A high-contrast theme and a page that moves its body leave it where it was.
+  await a.page.emulateMedia({ forcedColors: 'active' });
+  expect(await glowOn(a.page)).toEqual([WORKING]);
+  await a.page.emulateMedia({ forcedColors: null });
+  const [box, view] = await a.page.evaluate(() => {
+    document.body.style.cssText = 'transform: translate(40px, 40px); height: 3000px';
+    const r = document.querySelector('sidehands-glow')!.getBoundingClientRect();
+    return [[r.x, r.y, r.width, r.height], [0, 0, document.documentElement.clientWidth, document.documentElement.clientHeight]];
+  });
+  expect(box).toEqual(view);
+  // A page may watch its own document: keeping the glow up must not wake it.
+  await a.page.evaluate(() => {
+    const w = window as unknown as { __changes: number };
+    w.__changes = 0;
+    new MutationObserver((all) => (w.__changes += all.length)).observe(document, { subtree: true, childList: true, attributes: true });
+  });
+  await sleep(6_000); // longer than a glow lives on its own: the agent keeps it up
+  expect(await glowOn(a.page)).toEqual([WORKING]);
+  expect(await a.page.evaluate(() => (window as unknown as { __changes: number }).__changes)).toBe(0);
+
+  await goTo(sb);
+  await sb.getByRole('button', { name: 'Stop', exact: true }).click();
+  await expect.poll(() => glowOn(a.page), { timeout: 1_500 }).toEqual([]); // the model request is still open
+  late.release();
+  await expect(statusOf(sb)).toHaveText(/Stopped/, { timeout: 20_000 });
+
+  const again = hold('Too late.');
+  await sb.getByRole('button', { name: 'Resume', exact: true }).click();
+  await expect.poll(() => glowOn(a.page), { timeout: 10_000 }).toEqual([WORKING]);
+  await a.page.bringToFront();
+  // The connection drops with nobody told, as when the browser replaces the worker.
+  await ext.sw.evaluate((tabId) => chrome.debugger.detach({ tabId }), a.tabId);
+  await expect.poll(() => glowOn(a.page), { timeout: 8_000 }).toEqual([]);
+  again.release();
+});
+
+test('J53 a new run on a page that still has the glow of a lost one shows one glow', async ({ ext }) => {
+  const a = await tab(ext, 'form.html');
+  const sb = track(await sidebarFor(ext, a.tabId));
+  await ensureReady(sb);
+  const late = hold('Too late.');
+  await startTask(sb, 'Look at the form.');
+  await expect.poll(() => glowOn(a.page), { timeout: 10_000 }).toEqual([WORKING]);
+  await ext.sw.evaluate((tabId) => chrome.debugger.detach({ tabId }), a.tabId);
+  await goTo(sb);
+  await sb.getByRole('button', { name: 'Stop', exact: true }).click();
+  late.release();
+  await expect(statusOf(sb)).toHaveText(/Stopped/, { timeout: 20_000 });
+  expect(await glowOn(a.page)).toEqual([WORKING]); // nobody could tell the page
+  const again = hold('Done.');
+  await sb.getByRole('button', { name: 'Resume', exact: true }).click();
+  await expect.poll(() => again.request(), { timeout: 10_000 }).toBeDefined();
+  expect(await glowOn(a.page)).toEqual([WORKING]);
+  again.release();
+  await expect(statusOf(sb)).toHaveText(/Idle/, { timeout: 20_000 });
+  expect(await glowOn(a.page)).toEqual([]);
+});

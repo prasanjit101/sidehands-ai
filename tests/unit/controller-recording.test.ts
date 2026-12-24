@@ -60,6 +60,7 @@ vi.mock('../../lib/cdp/driver', async (orig) => ({
       },
       expectNavigation: () => {},
       consoleEntries: () => [],
+      setGlow: () => {},
     };
     return t;
   },

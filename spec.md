@@ -1101,6 +1101,8 @@ The sidebar should expose:
 
 Do not show implementation details such as CDP domains, engine internals, or raw provider errors in normal task flow. Keep technical diagnostics in a separate debug view/export.
 
+The page the agent works in has a glow around its edges for a user looking at that tab: blue while the agent works, red while the task waits for the user (the badge's colours), and none once the task ends or stops, or on any other tab. It moves with the agent into a helper tab (§3.7) and back. It takes no clicks or focus, is hidden from assistive technology and page observations, and is left out of the agent's screenshots. A page gets it once its HTML has arrived, or after a few seconds. While the page shows a dialog of its own (`confirm`, `prompt`, leave-page) nothing in it can be redrawn, so the glow keeps the colour it had; the dialog, the badge and the card say that the task waits. If the worker or the debugger is lost, it goes away by itself within seconds. It is an element in the page, so the page's scripts can see it: it informs the user and proves nothing. Recording (§3.8) shows none.
+
 The extension action should indicate an active task and pending attention. Routine token output must not cause notifications, sound, focus changes, or rapid badge changes.
 
 The UI must be keyboard-accessible, preserve readable focus order, and avoid announcing every streamed token through accessibility live regions.

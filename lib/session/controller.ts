@@ -16,6 +16,7 @@ import { buildInstructions, TIDY_INSTRUCTIONS } from '../agent/instructions';
 import { CURATED_MODELS, GATEWAY_MODELS_URL, gatewayModelIds, isValidModelId, modelOption, OPENCODE_GO_MODELS_URL, opencodeGoModels, OPENROUTER_MODELS_URL, openRouterModels, PROVIDERS, providerModelId, providerOf } from '../agent/models';
 import { redactSecrets } from '../cdp/actions';
 import { attachTabTarget } from '../cdp/driver';
+import { GLOW_COLOR } from '../cdp/glow';
 import { defang, inspectPage, RefRegistry } from '../cdp/snapshot';
 import type { TabTarget, TargetSignal } from '../cdp/target';
 import { keyVault } from '../credentials/vault';
@@ -1575,6 +1576,7 @@ export class SessionController {
     const origin = originOf(target.url);
     if (origin !== run.origin) s.grants = grantsAfterOriginChange(s.grants, origin, run.origin);
     run.origin = origin;
+    this.glow(s, run);
     if (tabId === s.ownerTabId) {
       s.documentEpoch = target.documentEpoch;
       s.tabUrl = clip(target.url, 2_048);
@@ -2853,6 +2855,7 @@ export class SessionController {
   private changed(s: SessionRecord): void {
     void this.save(s);
     this.badge();
+    this.glow(s, this.runs.get(s.sessionId));
     this.markAll();
   }
 
@@ -2860,6 +2863,11 @@ export class SessionController {
     if (this.sessions.get(s.sessionId) !== s) return; // cleared from history
     s.updatedAt = Date.now();
     await store.putSession(s).catch((e) => diag('store.session_failed', { error: errName(e) }));
+  }
+
+  /** The page the agent works in glows for a user looking at it, in the badge's colours (spec §14). */
+  private glow(s: SessionRecord, run: Run | undefined): void {
+    run?.target?.setGlow(s.status === 'running' ? 'working' : s.status === 'needs_attention' ? 'attention' : null);
   }
 
   /**
@@ -2873,7 +2881,7 @@ export class SessionController {
     if (this.badgeText === text) return; // no rapid repeats (spec §14)
     this.badgeText = text;
     browser.action.setBadgeText({ text }).catch(() => {});
-    if (text) browser.action.setBadgeBackgroundColor({ color: text === '!' ? '#d93025' : '#1a73e8' }).catch(() => {});
+    if (text) browser.action.setBadgeBackgroundColor({ color: GLOW_COLOR[text === '!' ? 'attention' : 'working'] }).catch(() => {});
     // One notice per entry into '!', cleared when it leaves it: routine progress never notifies (spec §10, §14).
     if (text === '!' && a) {
       const tabId = a.ownerTabId;

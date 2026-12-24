@@ -255,6 +255,7 @@ function pageTab(doc: FakeDoc, nodes: Record<number, El>) {
     },
     on: () => () => {},
     detach: async () => {},
+    setGlow: () => {},
     handleDialog: async () => {},
     expectNavigation: () => {},
     inFront: async () => false,

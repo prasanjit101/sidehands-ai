@@ -4,6 +4,7 @@
 
 import { diag, withoutAddresses } from '../shared/diag';
 import { LIMITS } from '../shared/limits';
+import { pageGlow } from './glow';
 import { stickyActivation, type CdpListener, type ConsoleEntry, type TabTarget, type TargetSignal } from './target';
 
 const PROTOCOL_VERSION = '1.3';
@@ -96,7 +97,9 @@ async function attachOnce(tabId: number, onSignal: (s: TargetSignal) => void, pa
     // Child sessions must belong to this tab's attachment; never route anywhere else.
     if (sessionId !== undefined && !sessions.has(sessionId)) throw new Error('Unknown CDP session for this tab');
     const target = sessionId === undefined ? debuggee : { tabId, sessionId };
-    return (await browser.debugger.sendCommand(target, method, params)) as T;
+    const command = () => browser.debugger.sendCommand(target, method, params) as Promise<T>;
+    // The model sees the page, not our glow on it (spec §14).
+    return method === 'Page.captureScreenshot' ? glow.away(command) : command();
   }
 
   function pushConsole(level: 'error' | 'warning', text: string, src?: string) {
@@ -197,6 +200,8 @@ async function attachOnce(tabId: number, onSignal: (s: TargetSignal) => void, pa
     }
     if (sid) return; // navigation state below tracks the tab's main frame only
     switch (method) {
+      case 'Page.domContentEventFired':
+        return glow.loaded();
       case 'Page.frameRequestedNavigation':
         if (p.frameId === mainFrameId && p.disposition === 'currentTab') requestedAt = Date.now();
         return;
@@ -236,6 +241,7 @@ async function attachOnce(tabId: number, onSignal: (s: TargetSignal) => void, pa
   };
 
   function release() {
+    glow.stop();
     closed = true;
     attached = false;
     listeners.clear();
@@ -280,6 +286,9 @@ async function attachOnce(tabId: number, onSignal: (s: TargetSignal) => void, pa
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
+    setGlow(next) {
+      if (!closed) glow.set(next);
+    },
     async detach() {
       if (closed) return;
       // A newer attach of this tab replaces `live`; detaching this stale target must not detach the new session.
@@ -307,6 +316,7 @@ async function attachOnce(tabId: number, onSignal: (s: TargetSignal) => void, pa
       return ring.slice();
     },
   };
+  const glow = pageGlow(target, () => !!dialog);
   frameSessions.set(target, frames);
 
   browser.debugger.onEvent.addListener(onEvent);

@@ -681,6 +681,25 @@ check whether leaving this page would show a leave-page prompt…".
   - An error, timeout, or empty result is `unsupported`. It never falls back to `captureVisibleTab` (A13).
   - Phase 0 P7: a hidden tab returns its own pixels in about 50 ms, so `capture_page` ships in v1 for image-capable
     models.
+  - The driver takes the glow off for the picture, whoever asks for one (see below).
+
+### Glow (`glow.ts`, spec §14)
+
+- `TabTarget.setGlow('working' | 'attention' | null)`; the controller calls it on attach and from `changed()`. A passive
+  attach (recording) never does.
+- One `<sidehands-glow>`, drawn from the isolated world `sidehands-glow` with inline `!important` rules, which a page's CSP
+  does not block and its styles cannot override. A later debugger session gets the same world back, and so finds the
+  element an earlier one left (J53).
+- It is the last node of the body, never a child of `<html>`: React 18 hydrating a whole document replaces it, typed text
+  included, over an extra node there, and ignores one at the end of the body (checked with React 17.0.2 and 18.3.1). It
+  waits for the end of the HTML (`Page.domContentEventFired`), at most 5 s, so that it stays last.
+- It is a manual popover, so a page that transforms its body does not move it.
+- The worker repeats it every 2 s; the page drops it after 5 s without. That covers a lost worker, Cancel on the debugging
+  bar, and a page back from the cache. A repeat writes nothing to the document.
+- While a dialog is open nothing is drawn: the page would hold it until the dialog closes. So the glow cannot turn red for
+  a dialog card.
+- `detach()` sends the removal right before it lets go, without waiting: commands reach the page in order.
+- Known limits: a dialog or full-screen element the page opens later covers it; a bare SVG file shows none.
 
 ## Security and invariant notes
 

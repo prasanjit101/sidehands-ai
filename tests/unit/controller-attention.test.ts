@@ -100,6 +100,7 @@ vi.mock('../../lib/cdp/driver', async (orig) => ({
       userTouched: true, // as the driver says when it can't tell
       userActed: () => void (t.userTouched = true),
       consoleEntries: () => [],
+      setGlow: () => {},
     };
     h.target = t as unknown as typeof h.target;
     return t;

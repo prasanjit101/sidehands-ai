@@ -42,6 +42,7 @@ HOW IT STAYS IN ITS LANE
 
 - It never touches your other tabs. The sidebar belongs to the tab it was opened on. If a task needs another site, the agent opens its own background tabs, at most 5, in a collapsed group. One task runs at a time across the whole browser.
 - It asks before a script changes the page. Ordinary clicks, typing and navigation run without asking, so say "stop before paying" or "don't submit" when you want to check first. A script that would change the page is shown to you in full, with the effects the agent declares, and waits for your answer; you can allow similar low-risk scripts for the rest of the task. Page dialogs, popups, file uploads, uncertain outcomes and your own navigation of its tab also pause the task and ask you.
+- You can see where it is working. The page has a coloured glow around its edges while the agent works in it: blue while it works, red when it needs you, gone when the task ends or stops. It takes no clicks and is left out of the agent's screenshots.
 - Every step is listed, and anything that might have taken effect before a stop is flagged for you to check.
 - The page is treated as untrusted input, not as instructions. Which tabs the agent may use, which tools it may call, and where requests may go are enforced in code, not by asking the model nicely.
 
@@ -104,13 +105,13 @@ Sidehands AI gives one browser tab an AI agent, in a sidebar bound to that tab. 
 `debugger`
 
 ```
-chrome.debugger is the only supported way to read and operate a page in a tab that is not in front, which is the whole product: the agent works while the user does something else. It attaches only to the tab the user opened the sidebar on and to background tabs the agent opened for that task (at most 5), while a task is running, or to that tab while the user records it, and detaches when the task or recording ends. In a task it reads a text snapshot of the page (text, labels, links, form structure), performs the actions the task needs (click, type, select, scroll, navigate, wait), runs scripts in the page, takes a screenshot when the model reads images, and looks at the page after each action. While recording, a listener in the page and its frames reports the user's clicks, typing and navigation, without the values of password and secret-looking fields. The extension has no content scripts.
+chrome.debugger is the only supported way to read and operate a page in a tab that is not in front, which is the whole product: the agent works while the user does something else. It attaches only to the tab the user opened the sidebar on and to background tabs the agent opened for that task (at most 5), while a task is running, or to that tab while the user records it, and detaches when the task or recording ends. In a task it reads a text snapshot of the page (text, labels, links, form structure), performs the actions the task needs (click, type, select, scroll, navigate, wait), runs scripts in the page, takes a screenshot when the model reads images, and looks at the page after each action. It also draws a coloured glow around the page while it works there, so the user can see it. While recording, a listener in the page and its frames reports the user's clicks, typing and navigation, without the values of password and secret-looking fields. The extension has no content scripts.
 ```
 
 `sidePanel`
 
 ```
-The agent's entire user interface is a browser side panel. It is opened from the toolbar action for the tab the user is on, and is bound to that tab. There is no global panel and no injected UI.
+The agent's entire user interface is a browser side panel. It is opened from the toolbar action for the tab the user is on, and is bound to that tab. There is no global panel. The only thing shown outside it is a coloured glow around the page while the agent works in it, which takes no clicks and no input.
 ```
 
 `storage`
