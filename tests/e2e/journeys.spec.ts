@@ -3613,13 +3613,33 @@ test('J48 steps left in the box and sent with Resume are kept as the routine', a
   await expect.poll(async () => (await sessionOf(ext, a.tabId)).routine).toContain('Add note');
 });
 
-// J49–J53 — spec §14: a glow around the page the agent works in, for a user looking at that tab.
+// J49–J54 — spec §14: a glow around the page the agent works in, for a user looking at that tab.
 const WORKING = 'rgb(26, 115, 232)';
 const WAITING = 'rgb(217, 48, 37)';
 
-/** The colours of the glows on a page, as the browser paints them: none, or exactly one. */
-const glowOn = (p: Page) =>
-  p.evaluate(() => [...document.querySelectorAll('sidehands-glow')].map((el) => /rgb\([^)]*\)/.exec(getComputedStyle(el).boxShadow)?.[0]));
+/** The colours of the glows on a page as the browser paints them: none, or exactly one. The page itself can't tell. */
+async function glowOn(p: Page): Promise<string[]> {
+  const cdp = await p.context().newCDPSession(p);
+  try {
+    await cdp.send('DOM.enable');
+    await cdp.send('CSS.enable');
+    type Node = { nodeId: number; children?: Node[]; shadowRoots?: (Node & { shadowRootType?: string })[] };
+    const closed = (n: Node): Node[] => [
+      ...(n.shadowRoots ?? []).filter((r) => r.shadowRootType === 'closed').flatMap((r) => r.children ?? []),
+      ...(n.children ?? []).flatMap(closed),
+    ];
+    const { root } = await cdp.send('DOM.getDocument', { depth: -1, pierce: true });
+    const colours: string[] = [];
+    for (const n of closed(root as Node)) {
+      const { computedStyle } = await cdp.send('CSS.getComputedStyleForNode', { nodeId: n.nodeId });
+      const colour = /rgb\([^)]*\)/.exec(computedStyle.find((c) => c.name === 'box-shadow')?.value ?? '')?.[0];
+      if (colour) colours.push(colour);
+    }
+    return colours;
+  } finally {
+    await cdp.detach().catch(() => {});
+  }
+}
 
 /** One pixel of an image at (x, y); negative counts from the far edge. */
 const pixel = (p: Page, type: string, data: string, x: number, y: number) =>
@@ -3667,13 +3687,13 @@ test('J49 the task tab glows while the agent works, changes colour while it wait
   expect(await glowOn(b.page)).toEqual([]); // the user's own tab is left alone
 
   // It never takes a click, and assistive technology never hears of it.
-  expect(await a.page.evaluate(() => document.elementsFromPoint(3, 3).map((e) => e.localName))).not.toContain('sidehands-glow');
-  await expect(a.page.locator('sidehands-glow')).toHaveAttribute('aria-hidden', 'true');
+  expect(await a.page.evaluate(() => document.elementsFromPoint(3, 3).map((e) => e.localName))).not.toContain('aside');
+  await expect(a.page.locator('body > aside')).toHaveAttribute('aria-hidden', 'true');
 
   first.release();
   await expect(a.page).toHaveURL(/table\.html/, { timeout: 15_000 });
   expect(read).toContain('Contact form');
-  expect(read).not.toMatch(/glow/i); // what the agent reads is the page
+  expect(read).not.toMatch(/complementary|glow/i); // what the agent reads is the page
   await expect.poll(() => glowOn(a.page), { timeout: 10_000 }).toEqual([WORKING]); // back on the new page
 
   moved.release();
@@ -3776,7 +3796,7 @@ test('J52 a glow whose agent is gone without a word fades by itself; Stop remove
   await a.page.emulateMedia({ forcedColors: null });
   const [box, view] = await a.page.evaluate(() => {
     document.body.style.cssText = 'transform: translate(40px, 40px); height: 3000px';
-    const r = document.querySelector('sidehands-glow')!.getBoundingClientRect();
+    const r = document.querySelector('body > aside')!.getBoundingClientRect();
     return [[r.x, r.y, r.width, r.height], [0, 0, document.documentElement.clientWidth, document.documentElement.clientHeight]];
   });
   expect(box).toEqual(view);
@@ -3826,4 +3846,53 @@ test('J53 a new run on a page that still has the glow of a lost one shows one gl
   again.release();
   await expect(statusOf(sb)).toHaveText(/Idle/, { timeout: 20_000 });
   expect(await glowOn(a.page)).toEqual([]);
+});
+
+// Security review: taken off for a screenshot in plain sight, the glow told the page when the model looks, so a hostile
+// page could show the model something the user never sees.
+test('J54 a page cannot tell from the glow when the agent takes a screenshot or waits for the user', async ({ ext }) => {
+  const a = await tab(ext, 'capture.html');
+  const sb = track(await sidebarFor(ext, a.tabId));
+  await ensureReady(sb);
+  const look = gate();
+  let shot: ModelRequest | undefined;
+  stub!.script(
+    async () => {
+      await look.wait;
+      return callTool('capture_page', {});
+    },
+    (req) => {
+      shot = req;
+      return callTool('request_user_input', { kind: 'information', question: 'Which colour?', reason: 'There are two.' });
+    },
+    () => callTool('finish', { status: 'success', summary: 'Red.', evidence: 'Screenshot' }),
+    done(),
+  );
+  await startTask(sb, 'What colour is the task page?');
+  await expect.poll(() => glowOn(a.page), { timeout: 10_000 }).toEqual([WORKING]);
+  // Everything a page can see of an element that is not its own: changes, attributes, styles, size, shadow root.
+  const visible = () =>
+    a.page.evaluate(() => {
+      const el = document.body.lastElementChild!;
+      const css = getComputedStyle(el);
+      const r = el.getBoundingClientRect();
+      return JSON.stringify([el.outerHTML, [...css].map((k) => css.getPropertyValue(k)), r.width, r.height, el.childNodes.length, el.shadowRoot === null]);
+    });
+  await a.page.evaluate(() => {
+    const w = window as unknown as { __seen: string[] };
+    w.__seen = [];
+    new MutationObserver((all) => w.__seen.push(...all.map((m) => m.type))).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+  });
+  const before = await visible();
+  look.release();
+  await expect(card(sb)).toContainText('Which colour?', { timeout: 20_000 });
+  expect(shot!.raw).toMatch(/"\/9j\//); // a screenshot was taken
+  await expect.poll(() => glowOn(a.page), { timeout: 1_500 }).toEqual([WAITING]);
+  expect(await a.page.evaluate(() => (window as unknown as { __seen: string[] }).__seen)).toEqual([]);
+  expect(await visible()).toBe(before);
+  await goTo(sb);
+  await card(sb).getByRole('textbox').fill('Red');
+  await card(sb).getByRole('button', { name: 'Send answer' }).click();
+  await expect(statusOf(sb)).toHaveText(/Completed/, { timeout: 20_000 });
+  stub!.rethrow();
 });

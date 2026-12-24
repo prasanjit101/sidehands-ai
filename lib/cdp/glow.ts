@@ -1,5 +1,5 @@
 // The glow around the page the agent works in (spec §14), for a user looking at that tab. One element, drawn from an
-// isolated world, where the page's scripts can see it but not reach what draws it.
+// isolated world: the page's scripts can see that it is there, but not its state or what draws it.
 
 import type { CdpTarget } from './target';
 
@@ -17,29 +17,33 @@ const LOADING_MS = 5_000;
 /** The most a screenshot keeps it away; longer than the capture's own deadline (lib/cdp/actions.ts). */
 const CAPTURE_MS = 10_000;
 
-/** Every rule is `!important`, so no style of the page can change it. High-contrast themes drop shadows unless told not to. */
-const css = (color: string) =>
-  ['all:initial', 'forced-color-adjust:none', 'position:fixed', 'inset:0', 'z-index:2147483647', 'pointer-events:none', `box-shadow:inset 0 0 0 3px ${color},inset 0 0 24px ${color}`]
-    .map((rule) => `${rule} !important`)
-    .join(';');
+/** What the page can see: every rule is `!important`, so no style of the page can change it. */
+const HOST = ['all:initial', 'position:fixed', 'inset:0', 'z-index:2147483647', 'pointer-events:none'].map((rule) => `${rule} !important`).join(';');
+/** What it can't. High-contrast themes drop shadows unless told not to. */
+const EDGE = 'position:absolute;inset:0;forced-color-adjust:none;box-shadow:';
+const shadow = (color: string) => `inset 0 0 0 3px ${color},inset 0 0 24px ${color}`;
 
-// Nothing is written while the look stays the same: a page that watches its own document is not woken every beat.
+// `look` is a box-shadow, 'none' (there, unseen) or null (gone). It is set inside a closed shadow root, so the page sees one
+// element that never changes: a page that knew when a screenshot is taken could show the model something the user never
+// sees. An <aside>, since a page can define a custom element and be handed its shadow root.
 // It goes last in the body: React rebuilds a page it takes over, typed text and all, over an extra node anywhere else. As a
 // popover it is laid out against the window even when the page moves its body, and above what the page already shows.
 // ponytail: a dialog or full-screen element opened later covers it, and a bare SVG file shows none.
-const DRAW = `(function (css) {
-  var w = globalThis, el = w.__shGlow;
+const DRAW = `(function (look) {
+  var w = globalThis, host = w.__shGlow, make = function (tag) { return document.createElementNS('http://www.w3.org/1999/xhtml', tag); };
   clearTimeout(w.__shGlowTimer);
-  if (!css) { if (el) el.remove(); return; }
+  if (look === null) { if (host) host.remove(); return; }
   if (document.readyState === 'loading' && performance.now() < ${LOADING_MS}) return;
-  if (!el) {
-    el = w.__shGlow = document.createElementNS('http://www.w3.org/1999/xhtml', 'sidehands-glow');
-    el.setAttribute('aria-hidden', 'true');
-    el.setAttribute('popover', 'manual');
+  if (!host) {
+    host = w.__shGlow = make('aside');
+    host.setAttribute('aria-hidden', 'true');
+    host.setAttribute('popover', 'manual');
+    host.style.cssText = '${HOST}';
+    w.__shGlowEdge = host.attachShadow({ mode: 'closed' }).appendChild(make('div'));
   }
-  if (w.__shGlowCss !== css) el.style.cssText = w.__shGlowCss = css;
-  if (!el.isConnected) { document.body.appendChild(el); el.showPopover(); }
-  w.__shGlowTimer = setTimeout(function () { el.remove(); }, ${LIFE_MS});
+  w.__shGlowEdge.style.cssText = '${EDGE}' + look;
+  if (!host.isConnected) { document.body.appendChild(host); host.showPopover(); }
+  w.__shGlowTimer = setTimeout(function () { host.remove(); }, ${LIFE_MS});
 })`;
 
 /** `blocked`: a dialog is open, and the page answers nothing until it closes. */
@@ -47,13 +51,13 @@ export function pageGlow(t: Pick<CdpTarget, 'send' | 'mainFrameId' | 'documentEp
   let glow: Glow | null = null;
   let beat: ReturnType<typeof setInterval> | undefined;
   let awayUntil = 0;
-  /** The page was last told to show one. */
-  let shown = false;
+  /** The page was last told to have one, seen or not. */
+  let there = false;
   let world: { epoch: number; ready: Promise<number>; id?: number } | undefined;
 
-  const draw = (contextId: number, g: Glow | null) => {
-    shown = g !== null;
-    return t.send('Runtime.evaluate', { expression: `${DRAW}(${JSON.stringify(g && css(GLOW_COLOR[g]))})`, contextId, silent: true });
+  const draw = (contextId: number, look: string | null) => {
+    there = look !== null;
+    return t.send('Runtime.evaluate', { expression: `${DRAW}(${JSON.stringify(look)})`, contextId, silent: true });
   };
 
   /** Best effort: a page that is leaving, cannot be drawn on, or is under a dialog is tried again on the next beat. */
@@ -66,7 +70,7 @@ export function pageGlow(t: Pick<CdpTarget, 'send' | 'mainFrameId' | 'documentEp
     const w = world;
     try {
       w.id = await w.ready;
-      await draw(w.id, Date.now() < awayUntil ? null : glow);
+      await draw(w.id, glow && (Date.now() < awayUntil ? 'none' : shadow(GLOW_COLOR[glow])));
     } catch {
       if (world === w) world = undefined;
     }
@@ -102,7 +106,7 @@ export function pageGlow(t: Pick<CdpTarget, 'send' | 'mainFrameId' | 'documentEp
     /** Sent before it returns, so the debugger can be let go right after: what is sent first arrives first. */
     stop(): void {
       clearInterval(beat);
-      if (shown && world?.id !== undefined && world.epoch === t.documentEpoch) draw(world.id, null).catch(() => {});
+      if (there && world?.id !== undefined && world.epoch === t.documentEpoch) draw(world.id, null).catch(() => {});
       glow = null;
     },
   };

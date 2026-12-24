@@ -687,9 +687,12 @@ check whether leaving this page would show a leave-page prompt…".
 
 - `TabTarget.setGlow('working' | 'attention' | null)`; the controller calls it on attach and from `changed()`. A passive
   attach (recording) never does.
-- One `<sidehands-glow>`, drawn from the isolated world `sidehands-glow` with inline `!important` rules, which a page's CSP
+- One `<aside>`, drawn from the isolated world `sidehands-glow` with inline `!important` rules, which a page's CSP
   does not block and its styles cannot override. A later debugger session gets the same world back, and so finds the
   element an earlier one left (J53).
+- Colour and visibility live in its closed shadow root, so the page sees one element that never changes. Removing it for a
+  screenshot in plain sight told the page when the model looks (J54). Not a custom element: a page can define one and be
+  handed its shadow root.
 - It is the last node of the body, never a child of `<html>`: React 18 hydrating a whole document replaces it, typed text
   included, over an extra node there, and ignores one at the end of the body (checked with React 17.0.2 and 18.3.1). It
   waits for the end of the HTML (`Page.domContentEventFired`), at most 5 s, so that it stays last.

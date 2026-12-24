@@ -260,6 +260,7 @@ messages stream events. Such a request's body (`messages`) is also given a `prom
 | J51 | §14 §3.7 | The glow moves to a helper tab and back with the agent. |
 | J52 | §14 | It outlasts its own lifetime while the agent works and changes nothing in the document meanwhile; it adds nothing to the root element, keeps its colour in a high-contrast theme and its place when the body moves; Stop removes it at once; it fades by itself when the connection is lost. |
 | J53 | §14 | A run started on a page that still has a lost run's glow shows one, and removes it. |
+| J54 | §14 | A page watching its own document sees no change while the agent takes a screenshot and then waits for the user. |
 
 `recorder.spec.ts` runs the recorder's own page script on real pages without the extension: each kind of step, the secret
 rules, and that scripted events add nothing (A56).

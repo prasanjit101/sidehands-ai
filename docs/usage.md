@@ -226,7 +226,8 @@ session keeps its model, so its provider is locked while a session has a task; s
 - **Toolbar badge:** `•` while a task runs, `!` when it needs you.
 - **Glow around the page:** blue while the agent works in the tab you are looking at, red when it needs you. It never takes
   a click, isn't in the agent's screenshots, and goes away when the task ends or stops. While the page shows its own pop-up
-  question it can't turn red; the badge does. A site's own scripts can tell the glow is there.
+  question it can't turn red; the badge does. A site's own scripts can tell the glow is there, but
+  not its colour.
 
 ### Using other tabs
 

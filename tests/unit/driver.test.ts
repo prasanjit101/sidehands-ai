@@ -390,7 +390,7 @@ const oopif = (sessionId: string) =>
   dbg.emit({ tabId: TAB }, 'Target.attachedToTarget', { sessionId, targetInfo: { type: 'iframe', targetId: `F-${sessionId}` }, waitingForDebugger: false });
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
-// Spec §14: the glow around the page the agent works in. What it looks like is journeys J49 to J53; here, when it is sent.
+// Spec §14: the glow around the page the agent works in. What it looks like is journeys J49 to J54; here, when it is sent.
 describe('setGlow', () => {
   const WORLD = 41;
   const glow = () => dbg.sent.filter((s) => s.params?.contextId === WORLD);
