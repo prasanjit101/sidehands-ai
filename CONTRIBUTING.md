@@ -36,7 +36,7 @@ pnpm build      # production build
 
 Run `pnpm test:e2e` when you touched the service worker, the sidebar, the CDP driver, tools, or the session
 controller. It builds the extension, launches Chromium with it loaded, and drives real fixture pages without a key. See
-[tests/e2e/README.md](tests/e2e/README.md). It is slower and does not run in CI by default.
+[tests/e2e/README.md](tests/e2e/README.md). It is slower; CI runs it on every pull request.
 
 ## Tests
 

@@ -346,7 +346,7 @@ Each module doc ends with its own list of limitations.
 
 The first time on a machine, run `pnpm exec playwright install chromium`.
 
-CI runs `pnpm compile`, `pnpm test`, `pnpm build`, and `pnpm test:e2e` on every push and pull request
+CI runs `pnpm compile`, `pnpm test`, `pnpm build`, and `pnpm test:e2e` on pull requests and by hand
 ([.github/workflows/ci.yml](.github/workflows/ci.yml)). Pushing a `v*` tag builds the Chrome and Edge zips, the source
 archive, and a GitHub release ([.github/workflows/release.yml](.github/workflows/release.yml)); [docs/deployment.md](docs/deployment.md)
 has the steps, and `docs/PUBLISHING.md` the store's.

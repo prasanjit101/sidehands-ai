@@ -1,8 +1,7 @@
 name: CI
 
+# Not on a push to main. Run it by hand before a release: docs/deployment.md.
 on:
-  push:
-    branches: [main]
   pull_request:
   workflow_dispatch:
 
