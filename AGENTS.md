@@ -37,6 +37,8 @@ Deploying the landing page and releasing the extension: `docs/deployment.md`. St
   privacy answers in `store/listing.md#privacy-practices-tab`. Update them in the same change.
 - The manifest `description` is capped at 132 characters by Chrome; the store's long description lives in
   `store/listing.md`.
+- CI does not run on pushes to `main`, only on pull requests or by hand: `gh workflow run ci.yml --ref <branch>`. Before a
+  release, run it and tag only a commit it passed on; the release workflow skips the browser tests (`docs/deployment.md`).
 
 ## Testing rules
 
