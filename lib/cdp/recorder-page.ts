@@ -393,26 +393,29 @@ const SOURCE = String.raw`(function () {
     if (!/^insert(LineBreak|Paragraph)$/.test(e.inputType)) decide();
     if (!path.length) return;
     typing = hostOf(path[0]);
-    lookAgain(path[0], path);
+    // Not for a new line: an Enter the page then clears the box on is not an edit. An editor that writes the line itself
+    // is read with the next key.
+    if (!/^insert(LineBreak|Paragraph)$/.test(e.inputType)) lookAgain(path[0], path);
     setTimeout(function () { typing = null; }, 0); // the input event it announces comes at once, or not at all
   });
 
   // The field typed in last: one that the page replaces on every key keeps its identity, under the same name and in the
-  // same place, once the old one is gone.
-  var typedLast = null;
+  // same place, once the old one is gone. A secret field passes its secret on the same way, however long after and
+  // whatever was done in between.
+  var typedLast = null, secretAt = new Map();
   var typed = function (t, path) {
     // Emptied by the Enter that sent it: the value to keep is the one that was sent.
     if (sending && sending.field === t && !contentOf(t)) return;
     // A press that set a slider or a spinner is that value, not a click as well.
     if (press && press.control === t) press.event = null;
     var name = cut(nameOf(t)), place = placeOf(path), where = name + JSON.stringify(place), last = typedLast;
-    if (last && !ids.has(t) && last.where === where && !prop(last.field, 'isConnected')) {
-      ids.set(t, idOf(last.field));
-      if (wasPassword.has(last.field)) remember(t);
-    }
+    if (last && !ids.has(t) && last.where === where && !prop(last.field, 'isConnected')) ids.set(t, idOf(last.field));
+    var hidden = secretAt.get(where);
+    if (hidden && !prop(hidden, 'isConnected')) remember(t);
     typedLast = { field: t, where: where };
     if (isCardNumber(contentOf(t))) remember(t);
     var secret = isSecret(t), value = secret ? '' : rawOf(t);
+    if (secret) secretAt.set(where, t);
     send({ kind: 'typed', field: idOf(t), name: name, secret: secret || undefined, value: cut(value),
       cut: value.length > 300 || undefined, place: place });
   };

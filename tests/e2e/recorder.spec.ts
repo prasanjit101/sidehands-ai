@@ -759,3 +759,59 @@ test('a held Enter that sends is one step', async ({ page }) => {
   await page.waitForTimeout(200);
   expect(await r.settled()).toEqual(['Type "one" in "Slow send"', 'Press Enter']);
 });
+
+test('a redrawn secret field stays hidden, also after it was clicked again', async ({ page }) => {
+  // No name or id; redrawn when it loses the focus.
+  const r = await custom(page, '<div id="box"></div><button>Next</button><label>Town <input></label>', () => {
+    let value = '';
+    const draw = () => {
+      const box = document.getElementById('box')!;
+      box.innerHTML = '<label>Card details <input></label>';
+      const input = box.querySelector('input')!;
+      input.value = value;
+      input.oninput = () => (value = input.value);
+      input.onblur = () => setTimeout(draw);
+    };
+    draw();
+  });
+  const card = page.locator('#box input');
+  await card.click();
+  await page.keyboard.type('4111111111111111');
+  await page.click('button');
+  await card.click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Backspace');
+  // And with another field typed in between.
+  await page.getByLabel('Town').pressSequentially('Leeds');
+  await card.click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Backspace');
+  const steps = await r.settled();
+  expect(steps.filter((s) => s.includes('Card details') && s.startsWith('Type'))).toEqual(
+    Array(3).fill('Type a hidden value in "Card details" (ask me)'),
+  );
+  expect(steps.join('\n')).not.toMatch(/41111111111/);
+});
+
+test('a box that the page clears on Enter adds no empty typing step', async ({ page }) => {
+  const r = await custom(
+    page,
+    '<form><label>Message <input></label></form><div contenteditable="true" role="textbox" aria-multiline="false" aria-label="Reply"></div>',
+    () => {
+      const input = document.querySelector('input')!;
+      document.querySelector('form')!.addEventListener('submit', (e) => (e.preventDefault(), (input.value = '')));
+      const reply = document.querySelector<HTMLElement>('[aria-label="Reply"]')!;
+      reply.addEventListener('beforeinput', (e) => e.inputType === 'insertParagraph' && (e.preventDefault(), (reply.textContent = '')));
+    },
+  );
+  for (const words of ['One', 'Two']) {
+    await page.locator('input').pressSequentially(words);
+    await page.keyboard.press('Enter');
+  }
+  await page.locator('[aria-label="Reply"]').pressSequentially('Hi there');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(300);
+  expect(await r.settled()).toEqual([
+    'Type "One" in "Message"', 'Press Enter', 'Type "Two" in "Message"', 'Press Enter', 'Type "Hi there" in "Reply"', 'Press Enter',
+  ]);
+});

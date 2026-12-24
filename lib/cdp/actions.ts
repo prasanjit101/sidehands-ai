@@ -667,12 +667,20 @@ const HIT_FN = `function (x, y, forClick) {
   if (!hit) return { ok: false, reason: 'nothing is rendered at its position' };
   var reached = false;
   for (var n = hit; n && !reached; n = up(n)) reached = n === el;
+  // What names a control: its words, or, with none, its markup, so that one icon button is told from another.
+  var describe = function (c) {
+    var img = prop(c, 'querySelector').call(c, 'img[alt]');
+    var words = [String(prop(c, 'textContent') || '').trim(), attr(c, 'href'), attr(c, 'aria-label'), attr(c, 'title'), attr(c, 'name'),
+      attr(c, 'value'), attr(c, 'alt'), img && attr(img, 'alt')].map(function (w) { return String(w || '').slice(0, 100); });
+    var named = words.join('');
+    return [prop(c, 'nodeName'), attr(c, 'type') || ''].concat(words, named ? '' : String(prop(c, 'outerHTML')).slice(0, 500)).join('\\n');
+  };
   // The innermost control strictly inside the target that the point is in, described, or ''. Through slots too: a shadow
   // root may put its button around one.
   var control = '', roles = ${JSON.stringify([...INTERACTIVE])};
   for (var c = hit; reached && !control && c && c !== el; c = prop(c, 'assignedSlot') || up(c))
     if (prop(c, 'nodeType') === 1 && (is(c, 'a[href], area[href], button, input, select, textarea, label, summary') || roles.indexOf(attr(c, 'role')) !== -1))
-      control = [prop(c, 'nodeName'), String(prop(c, 'textContent') || '').trim().slice(0, 100), attr(c, 'href') || ''].join('\\n');
+      control = describe(c);
   var near = !reached && prop(hit, 'closest'), label = near ? near.call(hit, 'label') : null;
   if (reached || (label && label.control === el)) {
     if (!forClick) return own;

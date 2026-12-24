@@ -115,6 +115,18 @@ class El {
       return this.nodeName === m[1]!.toUpperCase() && (!m[2] || this.hasAttribute(m[2]));
     });
   }
+  /** Only `img[alt]`-like selectors: the first element below that matches. */
+  querySelector(sel: string): El | null {
+    for (const c of this.children) {
+      const hit = c.matches(sel) ? c : c.querySelector(sel);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  get outerHTML(): string {
+    const attrs = Object.entries(this.attrs).map(([k, v]) => ` ${k}="${v}"`).join('');
+    return `<${this.nodeName}${attrs}>${this.children.map((c): string => c.outerHTML).join('')}</${this.nodeName}>`;
+  }
   closest(sel: string) {
     for (let e: El | null = this; e; e = e.parentElement) if (e.matches(sel)) return e;
     return null;
@@ -612,6 +624,47 @@ describe('click by text (record and repeat §5)', () => {
     const out = await click(tab.t, tab.refs, { ref: tab.ref(9, 'table', 'Orders'), text: 'Acme Ltd Open' }, live());
     expect(out).toMatchObject({ status: 'not_interactable', summary: expect.stringContaining('a control appeared under the pointer') });
     expect(tab.mouse).toEqual(['mouseMoved']);
+  });
+
+  /** A row with `before` at its centre; hover puts `after` there in its place, as a page that renders again does. */
+  async function swapped(before: El, after: El) {
+    after.attrs.hidden = '';
+    const row = tr(td('Acme'), td('Ltd'), new El('TD', {}, before, after));
+    const doc = new FakeDoc(new El('TABLE', {}, row));
+    doc.hit = before;
+    const tab = pageTab(doc, { 9: doc.body.children[0]! });
+    tab.page.onMouse = () => {
+      before.attrs.hidden = '';
+      delete after.attrs.hidden;
+      doc.hit = after;
+    };
+    const out = await click(tab.t, tab.refs, { ref: tab.ref(9, 'table', 'Orders'), text: 'Acme Ltd' }, live());
+    return { out, mouse: tab.mouse };
+  }
+  /** An icon button: no text of its own. */
+  const icon = (attrs: Record<string, string>, ...kids: El[]) => new El('BUTTON', { type: 'button', ...attrs }, ...(kids.length ? kids : [new El('SVG')]));
+
+  test.each([
+    ['aria-label', () => [icon({ 'aria-label': 'Open' }), icon({ 'aria-label': 'Delete' })]],
+    ['title', () => [icon({ title: 'Open' }), icon({ title: 'Delete' })]],
+    ['name', () => [icon({ name: 'open' }), icon({ name: 'delete' })]],
+    ['value', () => [icon({ value: 'open' }), icon({ value: 'delete' })]],
+    ['the alt of its image', () => [icon({}, new El('IMG', { alt: 'Open' })), icon({}, new El('IMG', { alt: 'Delete' }))]],
+    ['markup alone', () => [icon({}, new El('SVG', { class: 'eye' })), icon({}, new El('SVG', { class: 'bin' }))]],
+  ] as const)('an icon button swapped on hover for one that differs in %s is not pressed', async (_, make) => {
+    const [before, after] = make();
+    const { out, mouse } = await swapped(before!, after!);
+    expect(out).toMatchObject({ status: 'not_interactable', summary: expect.stringContaining('a control appeared under the pointer') });
+    expect(mouse).toEqual(['mouseMoved']);
+  });
+
+  test.each([
+    ['with a name', { 'aria-label': 'Open' }],
+    ['without one', {}],
+  ])('the same icon button %s, rendered again on hover, is still pressed', async (_, attrs) => {
+    const { out, mouse } = await swapped(icon({ ...attrs }), icon({ ...attrs }));
+    expect(out.status).toBe('success');
+    expect(mouse).toEqual(clicked);
   });
 
   test('a control that was under the point before the hover, or appears away from it, does not stop the click', async () => {
