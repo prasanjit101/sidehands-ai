@@ -815,3 +815,40 @@ test('a box that the page clears on Enter adds no empty typing step', async ({ p
     'Type "One" in "Message"', 'Press Enter', 'Type "Two" in "Message"', 'Press Enter', 'Type "Hi there" in "Reply"', 'Press Enter',
   ]);
 });
+
+// Tag and recipient fields: the comma makes a tag and the page empties the box.
+for (const [how, comma] of [['cancels the comma', ''], ['clears the box in its input handler', ',']] as const) {
+  test(`each tag is a step of its own where the page ${how}, and none is empty`, async ({ page }) => {
+    const r = await custom(page, `<label data-comma="${comma}">Tags <input></label><label>API token <input></label><button>Save</button>`, () => {
+      const through = document.querySelector('label')!.dataset.comma;
+      for (const input of document.querySelectorAll('input')) {
+        if (through) input.addEventListener('input', () => input.value.endsWith(',') && (input.value = ''));
+        else input.addEventListener('keydown', (e) => e.key === ',' && (e.preventDefault(), (input.value = '')));
+      }
+    });
+    const tags = page.getByLabel('Tags');
+    await tags.click();
+    await page.keyboard.type('red,blue,');
+    // A click back into the emptied box only puts the cursor there.
+    await tags.click();
+    await page.keyboard.type('green,');
+    await page.getByLabel('API token').click();
+    await page.keyboard.type('s3cret,t0ken,');
+    await page.click('button');
+    const hidden = 'Type a hidden value in "API token" (ask me)';
+    expect(await r.settled()).toEqual([
+      `Type "red${comma}" in "Tags"`, `Type "blue${comma}" in "Tags"`, `Type "green${comma}" in "Tags"`, hidden, hidden, 'Click button "Save"',
+    ]);
+  });
+}
+
+test('a box the user empties and fills again is one step', async ({ page }) => {
+  const r = await custom(page, '<label>Town <input></label>', () => {});
+  await page.getByLabel('Town').click();
+  await page.keyboard.type('ab');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.type('Leeds');
+  expect(await r.settled()).toEqual(['Type "Leeds" in "Town"']);
+});

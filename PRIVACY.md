@@ -61,8 +61,9 @@ Recording happens only when you start it, on the one tab whose sidebar you start
 - **When it runs:** steps are kept only while the sidebar is on screen. Hiding it does not end the recording: the
   debugger stays attached and the listener in the page keeps running until the recording is ended, and what happens
   meanwhile is dropped. It ends when you press **Done** or **Cancel**, when you leave the sidebar's conversation view or
-  start a new session, when the debugger is detached (for example with **Cancel** on the browser's debugging bar), and
-  when you close the sidebar or the tab.
+  start a new session, when the chosen model provider has no key (you pick another provider, or **Forget key**), when the
+  debugger is detached (for example with **Cancel** on the browser's debugging bar), and when you close the sidebar or
+  the tab.
 - **What stays in the page:** **Done** and **Cancel** remove the listener. When the debugger is cut off instead (**Cancel**
   on the browser's bar, or the extension's background worker restarting), or a page does not answer in time, the extension
   cannot reach the page to remove it. The listener then stays until you next do something in that page, and removes itself

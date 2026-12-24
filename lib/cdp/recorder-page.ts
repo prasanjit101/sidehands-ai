@@ -257,6 +257,7 @@ const SOURCE = String.raw`(function () {
     return ids.get(e);
   };
   var clickOn = function (e, path) {
+    if (isField(e)) renew(e); // before its id is read: the click and the typing that follows it share one
     return { kind: 'click', role: roleOf(e), name: cut(nameOf(e)), field: isField(e) ? idOf(e) : undefined, place: placeOf(path) };
   };
   // The visible text of the smallest element around a target that has no role; longer than click-by-text takes, none.
@@ -403,6 +404,13 @@ const SOURCE = String.raw`(function () {
   // same place, once the old one is gone. A secret field passes its secret on the same way, however long after and
   // whatever was done in between.
   var typedLast = null, secretAt = new Map();
+  // The page emptied the box (the user doing it is reported, as empty text): what is typed next, as after a comma that
+  // made a tag, is a new entry and must not replace the last one. Its secrecy goes with the element, not the id.
+  var renew = function (field) {
+    if (!typedLast || typedLast.field !== field || !typedLast.text || contentOf(field)) return;
+    ids.delete(field);
+    typedLast.text = false;
+  };
   var typed = function (t, path) {
     // Emptied by the Enter that sent it: the value to keep is the one that was sent.
     if (sending && sending.field === t && !contentOf(t)) return;
@@ -412,7 +420,7 @@ const SOURCE = String.raw`(function () {
     if (last && !ids.has(t) && last.where === where && !prop(last.field, 'isConnected')) ids.set(t, idOf(last.field));
     var hidden = secretAt.get(where);
     if (hidden && !prop(hidden, 'isConnected')) remember(t);
-    typedLast = { field: t, where: where };
+    typedLast = { field: t, where: where, text: !!contentOf(t) };
     if (isCardNumber(contentOf(t))) remember(t);
     var secret = isSecret(t), value = secret ? '' : rawOf(t);
     if (secret) secretAt.set(where, t);
@@ -426,13 +434,15 @@ const SOURCE = String.raw`(function () {
   var lookNow = function () {
     var l = looking;
     looking = null;
-    if (l && !l.heard && prop(l.field, 'isConnected') && rawOf(l.field) !== l.before) typed(l.field, l.path);
+    // A box found empty is the page clearing it, not something typed.
+    if (l && !l.heard && prop(l.field, 'isConnected') && rawOf(l.field) !== l.before && contentOf(l.field)) typed(l.field, l.path);
   };
   var lookAgain = function (t, path) {
     if (!isField(t)) return;
     var field = hostOf(t);
     if (looking && looking.field === field) return;
     lookNow();
+    renew(field);
     var mine = looking = { field: field, path: path, before: rawOf(field), heard: false };
     setTimeout(function () { if (looking === mine) lookNow(); }, 0);
   };

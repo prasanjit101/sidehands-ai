@@ -175,7 +175,8 @@ hand.
 - Names are cut at 80 characters and typed values at 200.
 - You can't record while a task runs or while a stopped task can still be resumed (start a **New session**).
 - If the tidy-up fails or takes more than 20 seconds, the steps stay as recorded.
-- Leaving the conversation view (for example to open **Settings**) ends the recording and keeps the steps. Closing the
+- Leaving the conversation view (for example to open **Settings**), picking a provider that has no key, or **Forget key**
+  ends the recording and keeps the steps. Closing the
   sidebar or the tab loses them.
 - One model request per step, so long lists cost time and money. Each entry is done once if the page shows what is done;
   check the result.
