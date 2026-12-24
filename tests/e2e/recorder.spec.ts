@@ -852,3 +852,42 @@ test('a box the user empties and fills again is one step', async ({ page }) => {
   await page.keyboard.type('Leeds');
   expect(await r.settled()).toEqual(['Type "Leeds" in "Town"']);
 });
+
+// A card number recognised later hides what the same field showed before the page emptied it (spec §3.8).
+for (const how of ['a button of the page clears the box', 'the page handles deleting and clears the box'] as const) {
+  test(`a field that turns out to hold a card number hides its earlier text: ${how}`, async ({ page }) => {
+    const r = await custom(page, '<label>Card details <input></label><button>Clear</button>', () => {
+      const input = document.querySelector('input')!;
+      document.querySelector('button')!.addEventListener('click', () => (input.value = ''));
+      // Ctrl+Delete wipes the box, and only the next key finds it so.
+      input.addEventListener('keydown', (e) => e.key === 'Delete' && e.ctrlKey && (e.preventDefault(), (input.value = '')));
+    });
+    const card = page.getByLabel('Card details');
+    await card.click();
+    await page.keyboard.type('411111111112');
+    if (how.startsWith('a button')) await page.click('button');
+    else await page.keyboard.press('Control+Delete');
+    await card.click();
+    await page.keyboard.type('4111111111111111');
+    const steps = await r.settled();
+    expect(steps.join('\n')).not.toContain('411111111');
+    expect(steps.filter((s) => s.startsWith('Type'))).toEqual(Array(2).fill('Type a hidden value in "Card details" (ask me)'));
+  });
+}
+
+test('a masked field the user empties and fills again is one step', async ({ page }) => {
+  const r = await custom(page, '<label>Code <input></label>', () => {
+    const input = document.querySelector('input')!;
+    input.addEventListener('keydown', (e) => {
+      if (e.key !== 'Backspace' && !/^\d$/.test(e.key)) return;
+      e.preventDefault();
+      input.value = e.key === 'Backspace' ? input.value.slice(0, -1) : input.value + e.key;
+    });
+  });
+  await page.getByLabel('Code').click();
+  await page.keyboard.type('12');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.type('99');
+  expect(await r.settled()).toEqual(['Type "99" in "Code"']);
+});

@@ -396,7 +396,7 @@ const SOURCE = String.raw`(function () {
     typing = hostOf(path[0]);
     // Not for a new line: an Enter the page then clears the box on is not an edit. An editor that writes the line itself
     // is read with the next key.
-    if (!/^insert(LineBreak|Paragraph)$/.test(e.inputType)) lookAgain(path[0], path);
+    if (!/^insert(LineBreak|Paragraph)$/.test(e.inputType)) lookAgain(path[0], path, /^delete/.test(e.inputType));
     setTimeout(function () { typing = null; }, 0); // the input event it announces comes at once, or not at all
   });
 
@@ -405,10 +405,11 @@ const SOURCE = String.raw`(function () {
   // whatever was done in between.
   var typedLast = null, secretAt = new Map();
   // The page emptied the box (the user doing it is reported, as empty text): what is typed next, as after a comma that
-  // made a tag, is a new entry and must not replace the last one. Its secrecy goes with the element, not the id.
+  // made a tag, is a new entry and must not replace the last one. The new id is the old one marked: the worker still
+  // knows the field, to hide its earlier entries if it turns out secret.
   var renew = function (field) {
     if (!typedLast || typedLast.field !== field || !typedLast.text || contentOf(field)) return;
-    ids.delete(field);
+    ids.set(field, idOf(field) + "'");
     typedLast.text = false;
   };
   var typed = function (t, path) {
@@ -434,16 +435,16 @@ const SOURCE = String.raw`(function () {
   var lookNow = function () {
     var l = looking;
     looking = null;
-    // A box found empty is the page clearing it, not something typed.
-    if (l && !l.heard && prop(l.field, 'isConnected') && rawOf(l.field) !== l.before && contentOf(l.field)) typed(l.field, l.path);
+    // A box found empty is the page clearing it, not something typed, unless the user was deleting.
+    if (l && !l.heard && prop(l.field, 'isConnected') && rawOf(l.field) !== l.before && (l.erasing || contentOf(l.field))) typed(l.field, l.path);
   };
-  var lookAgain = function (t, path) {
+  var lookAgain = function (t, path, erasing) {
     if (!isField(t)) return;
     var field = hostOf(t);
     if (looking && looking.field === field) return;
     lookNow();
     renew(field);
-    var mine = looking = { field: field, path: path, before: rawOf(field), heard: false };
+    var mine = looking = { field: field, path: path, before: rawOf(field), heard: false, erasing: erasing };
     setTimeout(function () { if (looking === mine) lookNow(); }, 0);
   };
 
@@ -485,7 +486,7 @@ const SOURCE = String.raw`(function () {
     if (!e.repeat) decide(); // a held key is the same action
     note(t);
     var field = isField(t);
-    if (e.getModifierState('AltGraph') || (!e.ctrlKey && !e.metaKey && (k.length === 1 || k === 'Backspace' || k === 'Delete'))) lookAgain(t, path);
+    if (e.getModifierState('AltGraph') || (!e.ctrlKey && !e.metaKey && (k.length === 1 || k === 'Backspace' || k === 'Delete'))) lookAgain(t, path, k === 'Backspace' || k === 'Delete');
     if (e.ctrlKey || e.metaKey || e.altKey) {
       // AltGr and Option type characters, which are typing.
       if (e.getModifierState('AltGraph') || (e.altKey && k.length === 1)) return;

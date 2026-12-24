@@ -29,6 +29,19 @@ describe('the text of each action', () => {
     ]);
   });
 
+  // The mark the page adds to an id when it empties the box: a new entry, of the same field.
+  test('a field that turns out secret after the page emptied it hides its entries from before, not another field\'s', () => {
+    const r = record(typed('a', 'Card details', '411111111112'), typed('b', 'Town', 'Leeds'), typed("a'", 'Card details', '4111'),
+      click('Clear'), typed("a''", 'Card details', '', { secret: true }));
+    expect(steps(r)).toEqual([
+      '1. Type a hidden value in "Card details" (ask me)',
+      '2. Type "Leeds" in "Town"',
+      '3. Type a hidden value in "Card details" (ask me)',
+      '4. Click button "Clear"',
+      '5. Type a hidden value in "Card details" (ask me)',
+    ]);
+  });
+
   test('click, typing, select, checkbox, radio, keys and unsupported actions read as in the table of section 3', () => {
     const r = record(
       click('Save'),
