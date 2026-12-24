@@ -12,7 +12,7 @@ forms, scrolls, runs scraping and action scripts, and calls tools the page offer
 There is no backend and no account. Everything runs in the extension, and models are reached with **your own API key**
 through Vercel AI Gateway, OpenRouter, or OpenCode Go.
 
-> **0.1.0 is an early preview.** The code is tested (1,200 unit tests, a Playwright suite that drives the real extension),
+> **0.1.0 is an early preview.** The code is tested (1,199 unit tests, a Playwright suite that drives the real extension),
 > but some release checks still need a real branded Chrome, a real Edge, or a live provider key — they are listed in
 > [acceptance-matrix.md](docs/implementation/acceptance-matrix.md#manual-checks-before-release). Read
 > [Known limitations](#known-limitations) before you rely on it.
@@ -310,7 +310,7 @@ version:
   the last six steps are kept.
 - After you delete a dataset, the bounded preview the model already saw stays in that session's conversation until you
   clear the session's history.
-- Resume starts a fresh conversation with a summary. The conversation itself is not saved;
+- Resume starts a fresh conversation with a summary. The activity log is saved, the model's own conversation is not;
   checkpoint-based resume is Phase 2.
 - Budgets per turn: 30 minutes (not counting time spent waiting for you), 150 model requests, 300 actions. A task that
   keeps reporting progress gets a fresh budget, and a summarized conversation, at 80% of a limit, at most 10 times per

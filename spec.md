@@ -548,7 +548,7 @@ Closing a conversation cancels its running turn, but does not stop JavaScript wo
 
 ### 7.6 No saved conversation
 
-v1 saves no copy of the conversation. Nothing would read it, and it would hold what the user and pages said. Resume after an interruption starts a fresh conversation from a new observation and a recovery summary built from the action journal and the activity log (§11.2). Saving a checkpoint of the conversation comes with restoring one, in Phase 2. Maintain our own per-action journal throughout execution.
+v1 saves no copy of the model's conversation history; the activity log is kept (§6.5). Nothing would read the copy, and it would hold what the user and pages said. Resume after an interruption starts a fresh conversation from a new observation and a recovery summary built from the action journal and the activity log (§11.2). Saving a checkpoint of the conversation comes with restoring one, in Phase 2. Maintain our own per-action journal throughout execution.
 
 ### 7.7 Images and user attachments
 

@@ -9,11 +9,28 @@ Versions below 1.0 are a preview: behaviour can change between minor versions, a
 
 ## [Unreleased]
 
+### Added
+
+- **Record steps and repeat them.** Click **Record steps**, do a routine once in the tab, and click **Done**. Your model
+  provider tidies the steps, which land in the message box for you to edit and send with what should change each time.
+  When more than 3 entries are left, or it doesn't know how many, the agent stops once after the first so you can check
+  it. What you type in a password, one-time code or card field it recognizes is left out
+  ([details and limits](docs/usage.md#record-steps-and-repeat-them)).
+- **Longer tasks.** A long conversation is summarized while the task runs, and a task that keeps reporting progress gets
+  a fresh budget instead of ending at its limits, at most 10 times per message.
+- The agent can click a row or entry by its text, and checks what is under the pointer before it clicks.
+
 ### Changed
 
 - The privacy policy and store text now match the extension: the agent also works in background tabs it opens itself, a
   remembered key is locked with a passkey, the address of a task's tabs goes to your model provider, and the public model
-  lists are read before a task starts. The extension itself did not change.
+  lists are read before a task starts.
+
+### Removed
+
+- The extension no longer saves a copy of the model's conversation on your device, and deletes the copies it already
+  saved when it updates. Your sessions, activity log, action journal and datasets stay. An older version cannot open
+  them after this update.
 
 ## [0.1.0] — 2026-12-23
 

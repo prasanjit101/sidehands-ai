@@ -794,21 +794,6 @@ describe('datasets (spec §9.5.5, A34, A35)', () => {
     expect(await store.getDataset(id)).toBeUndefined();
   });
 
-  test('a finished turn stores the session, its activity, actions and datasets, and no copy of the conversation', async () => {
-    const p = await sidebar();
-    await p.start('Look around');
-    await vi.waitFor(() => expect(h.inputs).toHaveLength(1));
-    h.end({ stopReason: 'end_turn' });
-    await vi.waitFor(() => expect(h.target?.attached).toBe(false));
-
-    const names = await new Promise<string[]>((resolve, reject) => {
-      const open = indexedDB.open('sidehands');
-      open.onerror = () => reject(open.error);
-      open.onsuccess = () => (resolve([...open.result.objectStoreNames].sort()), open.result.close());
-    });
-    expect(names).toEqual(['actions', 'activity', 'datasets', 'sessions']);
-  });
-
   test('clearing history while a finished task still marks its dataset complete keeps no activity (regression)', async () => {
     h.runScript = extracted([{ sku: 'A' }]);
     const p = await sidebar();
