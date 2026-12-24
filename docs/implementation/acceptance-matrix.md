@@ -58,8 +58,9 @@ Snapshot taken 2026-10-12, around 22:45. Re-run everything before release.
     plus the full run above. J24 now prints each outcome's summary on failure; the cause is still unknown.
   - Edge 155.0.4283.62: the side-panel journeys J10, J14e, J15, J26 pass (the full Edge suite was not re-run).
 - **Auto-compact, and record and repeat, 2026-12-24:** unit tests 1,186 of 1,186 (35 files); compile and build clean.
-  e2e on Chromium, headless, every spec and both projects: 113 passed, 5 skipped. Neither feature has run on Chrome 142,
-  Edge, or a real model.
+  e2e on Chromium, headless, every spec and both projects: 113 passed, 5 skipped. Later the same day the
+  whole suite passed on Edge 159 ([edge-support.md](edge-support.md)). Neither feature has run on Chrome 142 or with a
+  real model.
 - **Not run:** `HEADED=1` for the whole suite (side-panel journeys ran headed on Edge), branded Chrome, and a real
   Gateway, OpenRouter, or OpenCode Go API.
 

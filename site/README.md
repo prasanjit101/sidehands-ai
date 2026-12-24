@@ -15,7 +15,9 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory site
 - `assets/fonts/` is Reddit Sans (SIL OFL 1.1), the same file the extension ships in `public/fonts/`.
 - The page's colours and type are the sidebar's (`entrypoints/sidepanel/styles.css`). Change them together.
 
-## Before it goes live
+## Deploying
+
+It is live on Cloudflare Pages; [docs/deployment.md](../docs/deployment.md#landing-page) has the steps. What it depends on:
 
 1. **DNS and hosting.** The page is written for `https://sidehands.wizsbuild.com/`: point that name at the host. To use
    another domain, change `canonical`, `og:url` and `og:image` in `<head>`.

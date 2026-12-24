@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/prasanjit101/sidehands-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/prasanjit101/sidehands-ai/actions/workflows/ci.yml)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.1.0-orange.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.2.0-orange.svg)](CHANGELOG.md)
 [![Chrome 142+](https://img.shields.io/badge/Chrome-142%2B-4285F4.svg)](https://www.google.com/chrome/)
 
 **An AI agent in a sidebar, bound to one tab.** You describe a task; the agent inspects and operates that tab through
@@ -12,7 +12,7 @@ forms, scrolls, runs scraping and action scripts, and calls tools the page offer
 There is no backend and no account. Everything runs in the extension, and models are reached with **your own API key**
 through Vercel AI Gateway, OpenRouter, or OpenCode Go.
 
-> **0.1.0 is an early preview.** The code is tested (1,199 unit tests, a Playwright suite that drives the real extension),
+> **0.2.0 is an early preview.** The code is tested (1,199 unit tests, a Playwright suite that drives the real extension),
 > but some release checks still need a real branded Chrome, a real Edge, or a live provider key — they are listed in
 > [acceptance-matrix.md](docs/implementation/acceptance-matrix.md#manual-checks-before-release). Read
 > [Known limitations](#known-limitations) before you rely on it.
@@ -36,7 +36,7 @@ through Vercel AI Gateway, OpenRouter, or OpenCode Go.
 
 ## Install
 
-0.1.0 is distributed as source and as a packaged zip. The Chrome Web Store and Edge Add-ons listings are not live yet.
+0.2.0 is distributed as source and as a packaged zip. The Chrome Web Store and Edge Add-ons listings are not live yet.
 
 ### From a release zip
 
@@ -348,8 +348,8 @@ The first time on a machine, run `pnpm exec playwright install chromium`.
 
 CI runs `pnpm compile`, `pnpm test`, `pnpm build`, and `pnpm test:e2e` on every push and pull request
 ([.github/workflows/ci.yml](.github/workflows/ci.yml)). Pushing a `v*` tag builds the Chrome and Edge zips, the source
-archive, and a GitHub release ([.github/workflows/release.yml](.github/workflows/release.yml)); `docs/PUBLISHING.md` has
-the store steps.
+archive, and a GitHub release ([.github/workflows/release.yml](.github/workflows/release.yml)); [docs/deployment.md](docs/deployment.md)
+has the steps, and `docs/PUBLISHING.md` the store's.
 
 **How e2e works without a key.** Playwright launches Chrome for Testing with the unpacked build loaded; branded Chrome
 137+ ignores `--load-extension`. It serves deterministic fixture pages from a loopback server and runs two projects:
@@ -381,7 +381,8 @@ coverage.
 - [SECURITY.md](SECURITY.md): how to report a vulnerability, and the threat model.
 - [status.md](status.md): what is done, what is next, and what is deliberately out of scope.
 - [tests/e2e/README.md](tests/e2e/README.md): e2e harness, fixtures, Phase 0 measurements, and journeys.
-- [docs/PUBLISHING.md](docs/PUBLISHING.md): how a release and a store submission are made.
+- [docs/deployment.md](docs/deployment.md): how the landing page is deployed and a release is made.
+- [docs/PUBLISHING.md](docs/PUBLISHING.md): how a store submission is made.
 - [site/](site/README.md): the landing page — one static `index.html`, publishable from GitHub Pages.
 
 ## Contributing

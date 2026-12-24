@@ -66,7 +66,7 @@ REQUIREMENTS AND HONEST LIMITS
 - The agent never opens a page's own popup silently: if a page opens a new tab, the task pauses and asks.
 - WebMCP page tools are experimental and behind a browser flag. Without it, the agent uses the page's regular controls.
 - No web search. It works from the tab and the pages it navigates to. Attachments are images and text files only.
-- It is an early preview (0.1.0). Treat it as a capable assistant that needs supervision, not as an unattended bot.
+- It is an early preview (0.2.0). Treat it as a capable assistant that needs supervision, not as an unattended bot.
 
 PERMISSIONS, AND WHY EACH ONE IS NEEDED
 

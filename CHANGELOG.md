@@ -9,6 +9,11 @@ Versions below 1.0 are a preview: behaviour can change between minor versions, a
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-12-24
+
+Record a routine once and have the agent repeat it. Still a preview: recording and longer tasks are tested in Chromium
+and Microsoft Edge 159 with a scripted model, not yet with a live one, so check the first entries of a long repeat.
+
 ### Added
 
 - **Record steps and repeat them.** Click **Record steps**, do a routine once in the tab, and click **Done**. Your model
@@ -96,5 +101,6 @@ See [README.md § Known limitations](README.md#known-limitations). The most rele
   the live APIs.
 - No web search; PDF and other binary attachments are refused.
 
-[Unreleased]: https://github.com/prasanjit101/sidehands-ai/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/prasanjit101/sidehands-ai/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/prasanjit101/sidehands-ai/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/prasanjit101/sidehands-ai/releases/tag/v0.1.0

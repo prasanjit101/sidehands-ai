@@ -1,6 +1,6 @@
 {
   "name": "sidehands-ai",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A Chrome and Edge sidebar agent that inspects and operates one tab through the DevTools Protocol, using your own model provider key",
   "type": "module",
   "license": "AGPL-3.0-or-later",

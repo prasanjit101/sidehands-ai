@@ -20,7 +20,7 @@ Sidehands AI is a Chrome and Microsoft Edge (MV3, 142+) extension: a tab-specifi
 - `.github/workflows/` — CI (compile, tests, build, e2e) and the tagged release (zips + source archive)
 - `.wxt/`, `.output/` — generated; don't edit
 
-Release and store procedure: `docs/PUBLISHING.md`. Privacy policy and the store's data-disclosure answers: `PRIVACY.md`.
+Deploying the landing page and releasing the extension: `docs/deployment.md`. Store submission: `docs/PUBLISHING.md`. Privacy policy and the store's data-disclosure answers: `PRIVACY.md`.
 
 ## Invariants
 

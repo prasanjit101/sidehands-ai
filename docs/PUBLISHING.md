@@ -40,28 +40,14 @@ nobody needs to rotate anything unless that file was ever copied elsewhere.
 
 ### 1b. The landing page
 
-`site/` is a static page with no build step, so any static host can serve the folder. On GitHub Pages, use a GitHub
-Actions workflow that uploads `site` (the "Static HTML" starter with `path: site`): a branch deploy offers only `/` and
-`/docs`.
-
-- It is written for `sidehands.wizsbuild.com`; [site/README.md](../site/README.md) lists what is left before it goes live.
-- Its captures come from the same run as the store's (`store/README.md`), so regenerate them together.
+It is live on Cloudflare Pages; [deployment.md](deployment.md#landing-page) has the steps. Its captures come from the same
+run as the store's (`store/README.md`), so regenerate them together.
 
 ---
 
 ## 2. Versioning and a release
 
-`package.json` is the version of record — WXT copies it into `manifest.json`.
-
-1. Bump `package.json` (`pnpm version minor` inside a clean tree works).
-2. Move the `Unreleased` entries in `CHANGELOG.md` under the new version with today's date.
-3. Update the version badge in `README.md`.
-4. `pnpm compile && pnpm test && pnpm build`.
-5. Commit, then tag and push the tag. CI asserts that the tag matches `package.json`, builds the Chrome and Edge zips,
-   zips the source (AGPL-3.0 §13: ship the corresponding source next to the binary), and creates the release.
-6. Download the zips from the release page.
-
-Chrome Web Store **rejects a package whose version is not greater than the published one**, so never reuse a version.
+See [deployment.md](deployment.md#extension-release). Download the zips for the stores from the release page.
 
 ---
 
