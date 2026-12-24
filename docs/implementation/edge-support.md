@@ -7,6 +7,9 @@ what still needs a person to check.
 Measured on 2026-10-12 with Microsoft Edge 155.0.4283.45 on macOS, headless and headed, through the e2e harness
 (`CHROME_PATH` pointing at Edge). Chromium 156.0.8078.4 was the comparison.
 
+Edge 159.0.4402.72 (macOS, headless) was run through the full suite on 2026-12-24. There E2 is gone: the first toolbar
+click on tab B opens B's own panel, and A's stays, hidden, as in Chrome. The product still handles E2 for older versions.
+
 ## What is the same
 
 - **One build.** `.output/chrome-mv3` loads in Edge as is. `wxt build -b edge` produces a byte-identical manifest, so
@@ -20,8 +23,7 @@ Measured on 2026-10-12 with Microsoft Edge 155.0.4283.45 on macOS, headless and 
 - **WebMCP.** Edge 155 contains the `enable-webmcp-testing` flag (`edge://flags/#enable-webmcp-testing`). With
   `--enable-features=WebMCP,WebMCPTesting`, every `@webmcp` test passes.
 - **Engine and network.** The agent engine, the destination-restricted fetch, `chrome.storage`, and IndexedDB behave
-  the same. This was measured with the earlier fx engine; the AI SDK engine that replaced it on 2026-11-24 is plain
-  JavaScript with no browser-specific API, and the Edge suite has not been re-run on it.
+  the same, with the AI SDK engine too (Edge 159, 2026-12-24).
 - **Extension URLs.** Edge displays extension pages as `extension://…`, but the scheme the APIs see is still
   `chrome-extension://`. Port-sender checks (`panelPortTabId`) work unchanged.
 - **The debugging bar.** Edge shows the same "started debugging this browser" bar, and its Cancel detaches with
@@ -108,8 +110,8 @@ Last full runs, 2026-10-12, both projects:
 
 `harness.ts` marks Edge as `ext.edge`, from the `Edg/` user-agent token. On Edge, `openSidePanel` clicks again only
 when the first click opened nothing while another panel is live (E2), as a user would; any other failure to open still
-fails the test. J26 also checks that A's task keeps running through the hand-over, and that Edge dropped A's panel
-document while Chrome kept it.
+fails the test. J26 also checks that A's task keeps running through the switch, and that A's panel document
+is dropped by a hand-over (E2) and kept otherwise.
 
 ## Manual checks on Edge
 

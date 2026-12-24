@@ -2287,8 +2287,9 @@ test('J26 the toolbar button on tab B gives B its own sidebar while A\'s task ru
     const b = await tab(ext, 'table.html');
     await b.page.bringToFront(); // the user switches to B, then clicks the toolbar button there
     await clickToolbarButton(ext, b);
-    if (ext.edge) {
-      expect(await sidePanelLoaded(ext, b.tabId, 1_500)).toBe(false);
+    // Edge 155 shows A's panel over B first; Edge 159 opens B's own at once, as Chrome does.
+    const handsOver = ext.edge && !(await sidePanelLoaded(ext, b.tabId, 1_500));
+    if (handsOver) {
       await expect.poll(() => panelText(panelA)).toContain(NOTICE);
       expect(await panelText(panelA)).not.toMatch(/\bStart\b|\bSend\b|\bStop\b|\bSteer\b/);
       await panelA.evaluate(`[...document.querySelectorAll('button')].find((x) => x.textContent === 'Open the sidebar for this tab').click()`, 5_000, true);
@@ -2300,9 +2301,9 @@ test('J26 the toolbar button on tab B gives B its own sidebar while A\'s task ru
     } finally {
       await panelB.detach();
     }
-    // Edge replaced A's panel document; Chrome keeps it, hidden. Either way A's task is untouched (a hide, spec §4.1).
+    // A hand-over replaced A's panel document; otherwise it is kept, hidden. Either way A's task is untouched (a hide, spec §4.1).
     const aUrl = `chrome-extension://${ext.extensionId}/sidepanel.html?tabId=${a.tabId}`;
-    expect((await sidePanelUrls(ext)).includes(aUrl)).toBe(!ext.edge);
+    expect((await sidePanelUrls(ext)).includes(aUrl)).toBe(!handsOver);
     await sleep(1_500); // past the close classification
     expect((await sessionOf(ext, a.tabId)).status).toBe('running');
     hold.release();
@@ -2317,6 +2318,7 @@ test('J26 the toolbar button on tab B gives B its own sidebar while A\'s task ru
 
 /** Choose `provider` from the model menu and connect it with a dummy key (only the stub ever sees it). */
 async function connectProvider(sb: Page, provider: 'openrouter' | 'opencode-go', keyLabel: string, key: string): Promise<void> {
+  await ensureReady(sb); // the message box's menu is there only once some key is set
   await openProviderMenu(sb, provider);
   // Its list comes from the worker (list_models) once the menu is on that provider; its first row is the pick.
   await expect.poll(() => menuRows(sb)).not.toHaveLength(0);
