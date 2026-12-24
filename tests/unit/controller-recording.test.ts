@@ -162,7 +162,9 @@ function connect(c: SessionController, tabId: number, on?: number) {
   const FENCED = new Set(['message', 'stop', 'resume']);
   const send = async (body: Record<string, unknown>) => {
     if (!FENCED.has(body.type as string)) return post(body);
-    await new Promise((r) => setTimeout(r, 80)); // the debounced state push
+    await new Promise((r) => setTimeout(r, 80)); // the debounced state push…
+    // …which takes longer on a busy machine: without it the command carries an old generation and is refused.
+    if (body.generation === undefined) await vi.waitFor(() => expect(state()?.session?.sessionId).toBe(body.sessionId), 10_000);
     return post({ generation: state()?.session?.generation ?? 0, ...body });
   };
   const streamed = () => events.flatMap((e) => (e.type === 'recording' ? [{ steps: e.steps, ended: e.ended }] : []));

@@ -248,6 +248,8 @@ function connect(c: SessionController, tabId: number, on?: number) {
     let generation = {};
     if (FENCED.has(body.type as string) && body.generation === undefined) {
       await new Promise((r) => setTimeout(r, 80));
+      // It takes longer on a busy machine: without it the command carries an old generation and is refused.
+      await vi.waitFor(() => expect(state()?.session?.sessionId).toBe(body.sessionId), 10_000);
       generation = { generation: state()?.session?.generation ?? 0 };
     }
     deliver({ id, ...body, ...generation });
