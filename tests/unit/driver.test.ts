@@ -390,19 +390,53 @@ const oopif = (sessionId: string) =>
   dbg.emit({ tabId: TAB }, 'Target.attachedToTarget', { sessionId, targetInfo: { type: 'iframe', targetId: `F-${sessionId}` }, waitingForDebugger: false });
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
-// Spec §14: the glow around the page the agent works in. What it looks like is journeys J49 to J54; here, when it is sent.
+// Spec §14: the glow around the page the agent works in. What it looks like is journeys J49 to J55; here, when it is sent.
 describe('setGlow', () => {
   const WORLD = 41;
   const glow = () => dbg.sent.filter((s) => s.params?.contextId === WORLD);
+  /** The page was last told to show the working colour. */
+  const blue = () => glow().at(-1)!.params.expression.includes('#1a73e8');
+  /** The tab is the selected one of its window. */
+  let front: boolean;
+  const select = (tabId: number) => {
+    front = tabId === TAB;
+    return fakeBrowser.tabs.onActivated.trigger({ tabId, windowId: 1 });
+  };
   beforeEach(() => {
     vi.useFakeTimers();
+    front = true;
+    vi.spyOn(fakeBrowser.tabs, 'get').mockImplementation(async () => ({ active: front }) as any);
     const base = dbg.api.sendCommand.getMockImplementation()!;
     dbg.api.sendCommand.mockImplementation(async (target: any, method: string, params?: any): Promise<any> => {
       const r = await base(target, method, params);
       return method === 'Page.createIsolatedWorld' && params.worldName === 'sidehands-glow' ? { executionContextId: WORLD } : r;
     });
   });
-  afterEach(() => void vi.useRealTimers());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.mocked(fakeBrowser.tabs.get).mockRestore();
+  });
+
+  test('a tab nobody looks at is sent nothing; selecting it shows the glow, and leaving it takes it off', async () => {
+    front = false;
+    const t = await attach();
+    t.setGlow('working');
+    await vi.advanceTimersByTimeAsync(10_000);
+    t.setGlow('attention');
+    t.setGlow('working');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(glow()).toEqual([]);
+    expect(dbg.sent.filter((s) => s.params?.worldName === 'sidehands-glow')).toEqual([]);
+    await select(TAB);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(blue()).toBe(true);
+    await select(TAB + 1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(blue()).toBe(false);
+    const sent = glow().length;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(glow()).toHaveLength(sent);
+  });
 
   test('the page is told to drop it before the debugger lets go, and is not told anything after', async () => {
     const t = await attach();
@@ -444,6 +478,17 @@ describe('setGlow', () => {
     expect(glow().length).toBeGreaterThan(open);
   });
 
+  test('waiting for the user does not shift the beat, which a page can time', async () => {
+    const t = await attach();
+    t.setGlow('working');
+    await vi.advanceTimersByTimeAsync(1_000);
+    t.setGlow('attention');
+    await vi.advanceTimersByTimeAsync(999);
+    const before = glow().length;
+    await vi.advanceTimersByTimeAsync(1);
+    expect(glow()).toHaveLength(before + 1);
+  });
+
   test('a screenshot given up on does not bring it back into the next one', async () => {
     const t = await attach();
     t.setGlow('working');
@@ -453,17 +498,17 @@ describe('setGlow', () => {
     dbg.api.sendCommand.mockImplementation((target: any, method: string, params?: any): Promise<any> =>
       method === 'Page.captureScreenshot' ? new Promise((r) => shots.push(() => r({}))) : base(target, method, params),
     );
-    const shown = glow()[0]!.params.expression;
+    expect(blue()).toBe(true);
     void t.send('Page.captureScreenshot', {});
     await vi.advanceTimersByTimeAsync(5_000);
     void t.send('Page.captureScreenshot', {});
     await vi.advanceTimersByTimeAsync(0);
     shots[0]!();
     await vi.advanceTimersByTimeAsync(0);
-    expect(glow().at(-1)!.params.expression).not.toBe(shown);
+    expect(blue()).toBe(false);
     shots[1]!();
     await vi.advanceTimersByTimeAsync(0);
-    expect(glow().at(-1)!.params.expression).toBe(shown);
+    expect(blue()).toBe(true);
   });
 
   test('a screenshot that never comes back does not keep it away', async () => {
@@ -474,12 +519,12 @@ describe('setGlow', () => {
     dbg.api.sendCommand.mockImplementation((target: any, method: string, params?: any): Promise<any> =>
       method === 'Page.captureScreenshot' ? new Promise(() => {}) : base(target, method, params),
     );
-    const shown = glow()[0]!.params.expression;
+    expect(blue()).toBe(true);
     void t.send('Page.captureScreenshot', {});
     await vi.advanceTimersByTimeAsync(0);
-    expect(glow().at(-1)!.params.expression).not.toBe(shown); // dropped for the picture
+    expect(blue()).toBe(false); // dropped for the picture
     await vi.advanceTimersByTimeAsync(15_000);
-    expect(glow().at(-1)!.params.expression).toBe(shown);
+    expect(blue()).toBe(true);
   });
 });
 

@@ -42,7 +42,7 @@ HOW IT STAYS IN ITS LANE
 
 - It never touches your other tabs. The sidebar belongs to the tab it was opened on. If a task needs another site, the agent opens its own background tabs, at most 5, in a collapsed group. One task runs at a time across the whole browser.
 - It asks before a script changes the page. Ordinary clicks, typing and navigation run without asking, so say "stop before paying" or "don't submit" when you want to check first. A script that would change the page is shown to you in full, with the effects the agent declares, and waits for your answer; you can allow similar low-risk scripts for the rest of the task. Page dialogs, popups, file uploads, uncertain outcomes and your own navigation of its tab also pause the task and ask you.
-- You can see where it is working. The page has a coloured glow around its edges while the agent works in it: blue while it works, red when it needs you, gone when the task ends or stops. It takes no clicks and is left out of the agent's screenshots.
+- You can see where it is working. The page in front of you has a coloured glow around its edges while the agent works in it: blue while it works, red when it needs you, gone when the task ends or stops. It takes no clicks and is left out of the agent's screenshots.
 - Every step is listed, and anything that might have taken effect before a stop is flagged for you to check.
 - The page is treated as untrusted input, not as instructions. Which tabs the agent may use, which tools it may call, and where requests may go are enforced in code, not by asking the model nicely.
 
@@ -67,7 +67,7 @@ REQUIREMENTS AND HONEST LIMITS
 - The agent never opens a page's own popup silently: if a page opens a new tab, the task pauses and asks.
 - WebMCP page tools are experimental and behind a browser flag. Without it, the agent uses the page's regular controls.
 - No web search. It works from the tab and the pages it navigates to. Attachments are images and text files only.
-- It is an early preview (0.2.0). Treat it as a capable assistant that needs supervision, not as an unattended bot.
+- It is an early preview (0.3.0). Treat it as a capable assistant that needs supervision, not as an unattended bot.
 
 PERMISSIONS, AND WHY EACH ONE IS NEEDED
 

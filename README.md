@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/prasanjit101/sidehands-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/prasanjit101/sidehands-ai/actions/workflows/ci.yml)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.2.0-orange.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.3.0-orange.svg)](CHANGELOG.md)
 [![Chrome 142+](https://img.shields.io/badge/Chrome-142%2B-4285F4.svg)](https://www.google.com/chrome/)
 
 **An AI agent in a sidebar, bound to one tab.** You describe a task; the agent inspects and operates that tab through
@@ -12,7 +12,7 @@ forms, scrolls, runs scraping and action scripts, and calls tools the page offer
 There is no backend and no account. Everything runs in the extension, and models are reached with **your own API key**
 through Vercel AI Gateway, OpenRouter, or OpenCode Go.
 
-> **0.2.0 is an early preview.** The code is tested (1,199 unit tests, a Playwright suite that drives the real extension),
+> **0.3.0 is an early preview.** The code is tested (1,206 unit tests, a Playwright suite that drives the real extension),
 > but some release checks still need a real branded Chrome, a real Edge, or a live provider key — they are listed in
 > [acceptance-matrix.md](docs/implementation/acceptance-matrix.md#manual-checks-before-release). Read
 > [Known limitations](#known-limitations) before you rely on it.
@@ -36,7 +36,7 @@ through Vercel AI Gateway, OpenRouter, or OpenCode Go.
 
 ## Install
 
-0.2.0 is distributed as source and as a packaged zip. The Chrome Web Store and Edge Add-ons listings are not live yet.
+0.3.0 is distributed as source and as a packaged zip. The Chrome Web Store and Edge Add-ons listings are not live yet.
 
 ### From a release zip
 

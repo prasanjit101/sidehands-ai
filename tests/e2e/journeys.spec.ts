@@ -3613,7 +3613,7 @@ test('J48 steps left in the box and sent with Resume are kept as the routine', a
   await expect.poll(async () => (await sessionOf(ext, a.tabId)).routine).toContain('Add note');
 });
 
-// J49–J54 — spec §14: a glow around the page the agent works in, for a user looking at that tab.
+// J49–J55 — spec §14: a glow around the page the agent works in, for a user looking at that tab.
 const WORKING = 'rgb(26, 115, 232)';
 const WAITING = 'rgb(217, 48, 37)';
 
@@ -3631,8 +3631,9 @@ async function glowOn(p: Page): Promise<string[]> {
     const { root } = await cdp.send('DOM.getDocument', { depth: -1, pierce: true });
     const colours: string[] = [];
     for (const n of closed(root as Node)) {
-      const { computedStyle } = await cdp.send('CSS.getComputedStyleForNode', { nodeId: n.nodeId });
-      const colour = /rgb\([^)]*\)/.exec(computedStyle.find((c) => c.name === 'box-shadow')?.value ?? '')?.[0];
+      // Refused when the node went away since the look above.
+      const style = await cdp.send('CSS.getComputedStyleForNode', { nodeId: n.nodeId }).catch(() => null);
+      const colour = /rgb\([^)]*\)/.exec(style?.computedStyle.find((c) => c.name === 'box-shadow')?.value ?? '')?.[0];
       if (colour) colours.push(colour);
     }
     return colours;
@@ -3683,8 +3684,16 @@ test('J49 the task tab glows while the agent works, changes colour while it wait
   expect(await glowOn(a.page)).toEqual([]);
   await startTask(sb, 'Find the product.');
   const b = track(await userTab(ext));
-  await expect.poll(() => glowOn(a.page), { timeout: 10_000 }).toEqual([WORKING]);
+  await stub!.waitForRequests(1);
+  await sleep(2_500);
+  expect(await a.page.locator('body > aside').count()).toBe(0); // nobody looks at the task tab: nothing is added to it
+  await a.page.bringToFront();
+  await expect.poll(() => glowOn(a.page), { timeout: 1_500 }).toEqual([WORKING]);
+  await b.page.bringToFront();
+  await expect.poll(() => a.page.locator('body > aside').count(), { timeout: 1_500 }).toBe(0);
   expect(await glowOn(b.page)).toEqual([]); // the user's own tab is left alone
+  await a.page.bringToFront();
+  await expect.poll(() => glowOn(a.page), { timeout: 1_500 }).toEqual([WORKING]);
 
   // It never takes a click, and assistive technology never hears of it.
   expect(await a.page.evaluate(() => document.elementsFromPoint(3, 3).map((e) => e.localName))).not.toContain('aside');
@@ -3705,13 +3714,17 @@ test('J49 the task tab glows while the agent works, changes colour while it wait
   await card(sb).getByRole('button', { name: 'Send answer' }).click();
   await expect(statusOf(sb)).toHaveText(/Completed/, { timeout: 20_000 });
   stub!.rethrow();
-  await expect.poll(() => glowOn(a.page), { timeout: 1_500 }).toEqual([]);
+  await a.page.bringToFront();
+  await sleep(2_500);
+  expect(await glowOn(a.page)).toEqual([]);
 });
 
 test('J50 a screenshot for the model leaves the glow out; the user sees it before and after', async ({ ext }) => {
   const a = await tab(ext, 'capture.html');
   const sb = track(await sidebarFor(ext, a.tabId));
   await ensureReady(sb);
+  // On Linux and Windows a scrollbar takes the right edge of the window; the glow stands inside it.
+  await a.page.evaluate(() => void (document.documentElement.style.overflow = 'hidden'));
   const [look, end] = [gate(), gate()];
   let shot: ModelRequest | undefined;
   stub!.script(
@@ -3769,12 +3782,17 @@ test('J51 the glow follows the agent into a helper tab and back', async ({ ext }
   await startTask(sb, 'Look up the products in another tab.');
   await stub!.waitForRequests(2);
   const helper = track(ext.context.pages().find((p) => p.url().includes('table.html'))!);
-  await expect.poll(() => glowOn(helper), { timeout: 10_000 }).toEqual([WORKING]);
-  await expect.poll(() => glowOn(a.page), { timeout: 1_500 }).toEqual([]);
+  await helper.bringToFront();
+  await expect.poll(() => glowOn(helper), { timeout: 1_500 }).toEqual([WORKING]);
+  await a.page.bringToFront();
+  await sleep(2_500);
+  expect(await glowOn(a.page)).toEqual([]); // the agent is not in this one now
   there.release();
   await stub!.waitForRequests(3);
-  await expect.poll(() => glowOn(a.page), { timeout: 10_000 }).toEqual([WORKING]);
-  await expect.poll(() => glowOn(helper), { timeout: 1_500 }).toEqual([]);
+  await expect.poll(() => glowOn(a.page), { timeout: 1_500 }).toEqual([WORKING]);
+  await helper.bringToFront();
+  await sleep(2_500);
+  expect(await glowOn(helper)).toEqual([]);
   back.release();
   await expect(statusOf(sb)).toHaveText(/Completed/, { timeout: 20_000 });
   stub!.rethrow();
@@ -3786,8 +3804,8 @@ test('J52 a glow whose agent is gone without a word fades by itself; Stop remove
   await ensureReady(sb);
   const late = hold('Too late.');
   await startTask(sb, 'Look at the form.');
-  await expect.poll(() => glowOn(a.page), { timeout: 10_000 }).toEqual([WORKING]);
   await a.page.bringToFront();
+  await expect.poll(() => glowOn(a.page), { timeout: 10_000 }).toEqual([WORKING]);
   // A framework that renders the whole document (React 18) rebuilds the page, typed text and all, over an extra root node.
   expect(await a.page.evaluate(() => [...document.documentElement.children].map((e) => e.localName))).toEqual(['head', 'body']);
   // A high-contrast theme and a page that moves its body leave it where it was.
@@ -3810,16 +3828,17 @@ test('J52 a glow whose agent is gone without a word fades by itself; Stop remove
   expect(await glowOn(a.page)).toEqual([WORKING]);
   expect(await a.page.evaluate(() => (window as unknown as { __changes: number }).__changes)).toBe(0);
 
-  await goTo(sb);
-  await sb.getByRole('button', { name: 'Stop', exact: true }).click();
+  // Clicked without leaving the tab, as in the real sidebar beside it.
+  await sb.getByRole('button', { name: 'Stop', exact: true }).evaluate((el) => (el as HTMLElement).click());
   await expect.poll(() => glowOn(a.page), { timeout: 1_500 }).toEqual([]); // the model request is still open
   late.release();
   await expect(statusOf(sb)).toHaveText(/Stopped/, { timeout: 20_000 });
 
   const again = hold('Too late.');
+  await goTo(sb);
   await sb.getByRole('button', { name: 'Resume', exact: true }).click();
-  await expect.poll(() => glowOn(a.page), { timeout: 10_000 }).toEqual([WORKING]);
   await a.page.bringToFront();
+  await expect.poll(() => glowOn(a.page), { timeout: 10_000 }).toEqual([WORKING]);
   // The connection drops with nobody told, as when the browser replaces the worker.
   await ext.sw.evaluate((tabId) => chrome.debugger.detach({ tabId }), a.tabId);
   await expect.poll(() => glowOn(a.page), { timeout: 8_000 }).toEqual([]);
@@ -3832,15 +3851,16 @@ test('J53 a new run on a page that still has the glow of a lost one shows one gl
   await ensureReady(sb);
   const late = hold('Too late.');
   await startTask(sb, 'Look at the form.');
+  await a.page.bringToFront();
   await expect.poll(() => glowOn(a.page), { timeout: 10_000 }).toEqual([WORKING]);
   await ext.sw.evaluate((tabId) => chrome.debugger.detach({ tabId }), a.tabId);
-  await goTo(sb);
-  await sb.getByRole('button', { name: 'Stop', exact: true }).click();
+  const click = (name: string) => sb.getByRole('button', { name, exact: true }).evaluate((el) => (el as HTMLElement).click());
+  await click('Stop');
   late.release();
   await expect(statusOf(sb)).toHaveText(/Stopped/, { timeout: 20_000 });
   expect(await glowOn(a.page)).toEqual([WORKING]); // nobody could tell the page
   const again = hold('Done.');
-  await sb.getByRole('button', { name: 'Resume', exact: true }).click();
+  await click('Resume');
   await expect.poll(() => again.request(), { timeout: 10_000 }).toBeDefined();
   expect(await glowOn(a.page)).toEqual([WORKING]);
   again.release();
@@ -3869,6 +3889,7 @@ test('J54 a page cannot tell from the glow when the agent takes a screenshot or 
     done(),
   );
   await startTask(sb, 'What colour is the task page?');
+  await a.page.bringToFront();
   await expect.poll(() => glowOn(a.page), { timeout: 10_000 }).toEqual([WORKING]);
   // Everything a page can see of an element that is not its own: changes, attributes, styles, size, shadow root.
   const visible = () =>
@@ -3895,4 +3916,41 @@ test('J54 a page cannot tell from the glow when the agent takes a screenshot or 
   await card(sb).getByRole('button', { name: 'Send answer' }).click();
   await expect(statusOf(sb)).toHaveText(/Completed/, { timeout: 20_000 });
   stub!.rethrow();
+});
+
+// Security review: a page that takes the glow out itself must learn nothing from when it comes back.
+test('J55 a page that keeps removing the glow gets it back on a steady beat, whatever the agent does', async ({ ext }) => {
+  const a = await tab(ext, 'capture.html');
+  const sb = track(await sidebarFor(ext, a.tabId));
+  await ensureReady(sb);
+  const look = gate();
+  stub!.script(
+    async () => {
+      await look.wait;
+      return callTool('capture_page', {});
+    },
+    () => callTool('request_user_input', { kind: 'information', question: 'Which colour?', reason: 'There are two.' }),
+    done(),
+  );
+  await startTask(sb, 'What colour is the task page?');
+  await a.page.bringToFront();
+  await expect.poll(() => glowOn(a.page), { timeout: 10_000 }).toEqual([WORKING]);
+  await a.page.evaluate(() => {
+    const w = window as unknown as { __back: number[] };
+    w.__back = [];
+    new MutationObserver((all) => {
+      for (const n of all.flatMap((m) => [...m.addedNodes])) {
+        w.__back.push(performance.now());
+        (n as Element).remove();
+      }
+    }).observe(document.body, { childList: true });
+    document.querySelector('body > aside')!.remove();
+  });
+  const back = () => a.page.evaluate(() => (window as unknown as { __back: number[] }).__back);
+  await expect.poll(async () => (await back()).length, { timeout: 5_000 }).toBe(1);
+  look.release(); // right after a beat: the screenshot and the question both fall before the next one
+  await expect(card(sb)).toContainText('Which colour?', { timeout: 20_000 });
+  await expect.poll(async () => (await back()).length, { timeout: 8_000 }).toBeGreaterThanOrEqual(3);
+  const at = await back();
+  expect(Math.min(...at.slice(1).map((t, i) => t - at[i]!))).toBeGreaterThan(1_000);
 });

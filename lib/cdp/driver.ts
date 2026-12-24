@@ -201,7 +201,7 @@ async function attachOnce(tabId: number, onSignal: (s: TargetSignal) => void, pa
     if (sid) return; // navigation state below tracks the tab's main frame only
     switch (method) {
       case 'Page.domContentEventFired':
-        return glow.loaded();
+        return glow.refresh(true);
       case 'Page.frameRequestedNavigation':
         if (p.frameId === mainFrameId && p.disposition === 'currentTab') requestedAt = Date.now();
         return;
@@ -249,6 +249,7 @@ async function attachOnce(tabId: number, onSignal: (s: TargetSignal) => void, pa
     frames.clear();
     browser.debugger.onEvent.removeListener(onEvent);
     browser.debugger.onDetach.removeListener(onDetach);
+    browser.tabs.onActivated.removeListener(onActivated);
     if (live.get(tabId) === target) live.delete(tabId);
   }
 
@@ -316,11 +317,17 @@ async function attachOnce(tabId: number, onSignal: (s: TargetSignal) => void, pa
       return ring.slice();
     },
   };
-  const glow = pageGlow(target, () => !!dialog);
+  const glow = pageGlow(
+    target,
+    () => !!dialog,
+    async () => !!(await browser.tabs.get(tabId).catch(() => null))?.active,
+  );
+  const onActivated = (tab: { tabId: number }) => glow.refresh(tab.tabId === tabId);
   frameSessions.set(target, frames);
 
   browser.debugger.onEvent.addListener(onEvent);
   browser.debugger.onDetach.addListener(onDetach);
+  browser.tabs.onActivated.addListener(onActivated);
   let didAttach = false;
   try {
     try {

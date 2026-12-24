@@ -255,12 +255,13 @@ messages stream events. Such a request's body (`messages`) is also given a `prom
 | J44 | A59 A60 | One order of 30 is changed while recording; the steps are sent "for every contact" and the scripted model works from what it is sent. The first-entry card holds the next click; each row is saved exactly once, across a compaction. |
 | J45 | A62 | A model that never reports is paused after 30 actions; Stop ends the task and the 31st click never goes out. |
 | J46 | A63 | A recording sent as a follow-up, Stop, Resume: the new conversation gets the whole message, and its first entry is checked again. |
-| J49 | §14 | The task tab glows blue while the agent works, again after a navigation, red while a question waits, and not after the task. The user's tab has none; a point at the edge still hits the page. |
+| J49 | §14 | In the background the task tab gets no element. Brought to the front it glows blue while the agent works, and stops when the user leaves it; again after a navigation, red while a question waits, and not after the task. The user's tab has none; a point at the edge still hits the page. |
 | J50 | §14 | The user sees blue at every edge; the screenshot the model gets has the page's own pixels there; the glow is back after it. |
-| J51 | §14 §3.7 | The glow moves to a helper tab and back with the agent. |
+| J51 | §14 §3.7 | Of the task's tabs, only the one the agent works in glows when it is in front. |
 | J52 | §14 | It outlasts its own lifetime while the agent works and changes nothing in the document meanwhile; it adds nothing to the root element, keeps its colour in a high-contrast theme and its place when the body moves; Stop removes it at once; it fades by itself when the connection is lost. |
 | J53 | §14 | A run started on a page that still has a lost run's glow shows one, and removes it. |
 | J54 | §14 | A page watching its own document sees no change while the agent takes a screenshot and then waits for the user. |
+| J55 | §14 | A page that keeps removing the glow gets it back on the beat only, not around a screenshot or a change of state. |
 
 `recorder.spec.ts` runs the recorder's own page script on real pages without the extension: each kind of step, the secret
 rules, and that scripted events add nothing (A56).

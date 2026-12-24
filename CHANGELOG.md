@@ -9,11 +9,16 @@ Versions below 1.0 are a preview: behaviour can change between minor versions, a
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-12-24
+
+See when the agent is at work in the tab you are looking at. Still a preview: tested in Chromium and Microsoft Edge 159
+with a scripted model, not yet with a live one or in branded Chrome.
+
 ### Added
 
-- **A glow around the page the agent works in.** Blue while it works, red when it needs you, gone when the task ends or
-  stops. It follows the agent into the tabs it opens, never takes a click, and is left out of the agent's screenshots. It is
-  an element in the page, so a site's own scripts can tell it is there.
+- **A glow around the page the agent works in,** while its tab is in front: blue while it works, red when it needs you, gone
+  when the task ends or stops. It never takes a click and is left out of the agent's screenshots. It is an element in the
+  page, so a site's own scripts can tell it is there. Tabs in the background have none.
 
 ## [0.2.0] — 2026-12-24
 
@@ -107,6 +112,7 @@ See [README.md § Known limitations](README.md#known-limitations). The most rele
   the live APIs.
 - No web search; PDF and other binary attachments are refused.
 
-[Unreleased]: https://github.com/prasanjit101/sidehands-ai/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/prasanjit101/sidehands-ai/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/prasanjit101/sidehands-ai/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/prasanjit101/sidehands-ai/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/prasanjit101/sidehands-ai/releases/tag/v0.1.0

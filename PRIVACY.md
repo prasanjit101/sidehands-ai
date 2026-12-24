@@ -128,7 +128,7 @@ Each permission is requested for one stated purpose. The extension requests noth
 
 | Permission | Why it is needed |
 | --- | --- |
-| `debugger` | The only supported way to read and operate a page in a background tab: it drives the task's tabs over the Chrome DevTools Protocol (snapshot, click, type, scroll, scripts, screenshots), and draws a glow around the page the agent works in, which that page's scripts can see. It attaches to those tabs during a task, and to a tab you record while you record it. |
+| `debugger` | The only supported way to read and operate a page in a background tab: it drives the task's tabs over the Chrome DevTools Protocol (snapshot, click, type, scroll, scripts, screenshots), and draws a glow around the page the agent works in while you have its tab in front; that page's scripts can tell it is there. It attaches to those tabs during a task, and to a tab you record while you record it. |
 | `sidePanel` | To show the agent in the browser's sidebar, per tab. |
 | `storage` | To keep your settings and your API key. |
 | `tabs` | To know the URL and title of the task's tabs, to open the agent's own background tabs, to detect when you close or navigate one, and to show the toolbar badge. |
